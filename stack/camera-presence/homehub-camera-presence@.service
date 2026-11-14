@@ -32,6 +32,9 @@ AssertPathExists=/opt/homehub-presence/venv/bin/python
 
 [Service]
 Type=simple
+# One CPU budget for the room's services and their containers (system-livingroom.slice;
+# HomeHub DECISIONS_RATIFIED 2026-11-13).
+Slice=system-%i.slice
 WorkingDirectory=/opt/homehub/stack
 ExecCondition=/usr/bin/python3 /opt/homehub/stack/camera-presence/camera_presence.py --camera %i condition
 ExecStart=/opt/homehub-presence/venv/bin/python /opt/homehub/stack/camera-presence/camera_presence.py --camera %i run

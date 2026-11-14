@@ -44,6 +44,9 @@ Verbs (all take --camera C):
                    against CAMERA_<C>_LISTENER_BUDGET_ARMED_PCT.
     levels         what the microphone hears, as loudness numbers only (behind
                    the same locks as the room's sound; no engine, no post).
+    probe          while MINI-SERV plays a known schedule: the room held in
+                   memory, then numbers only (the room's effect, signal over
+                   the room, the wake word's verdict and score); same locks.
     import-token   MINISERV_ACTION_TOKEN from STDIN into the stack .env.
 
 Python 3.8-compatible (the dev PC's test runner imports this module).
@@ -60,6 +63,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -132,12 +136,14 @@ class ListenerSettings:
                _PRESENCE_STALE_SEC (150); _PEER_POLL_SEC (5);
                _WAKE_TOKENS ("^HE Y ^B RU N O"), _WAKE_LABEL (HEY_BRUNO),
                _WAKE_THRESHOLD (0.25), _WAKE_SCORE (1.0), _WAKE_STREAMS (1),
-               _WAKE_STAGGER_MS (800), _WAKE_DITHER_DBFS (-70);
+               _WAKE_STAGGER_MS (800), _WAKE_DITHER_DBFS (-70), _WAKE_PRIME_MS
+               (0), _WAKE_MAX_PATHS (4), _WAKE_TRAILING_BLANKS (1);
                _GATE (true), _GATE_MIN_SPEECH_DBFS (-50), _GATE_OVER_NOISE_DB
                (8), _GATE_HANG_MS (1200), _GATE_PRE_ROLL_MS (480),
                _NOISE_RISE_SEC (10), _NOISE_FALL_SEC (1); _DUTY_MAX_PCT (100);
                _PRE_ROLL_MS (0), _END_SILENCE_MS (700), _NO_SPEECH_MS (3000),
-               _MAX_UTTERANCE_MS (8000), _HOLD_AFTER_POST_MS (3000);
+               _MAX_UTTERANCE_MS (8000), _HOLD_AFTER_POST_MS (3000),
+               _SPEECH_START_FRAMES (3: of 4 frames after the wake phrase);
                _STT_THREADS (1); _STALL_SEC (20); _FEED_PORT (0 = off),
                _FEED_PEERS (default MAIN_BOX_IP); _BUDGET_PCT (5: a day's
                average), _BUDGET_ARMED_PCT (20: while hearing); _MODEL_DIR.
@@ -202,6 +208,9 @@ class ListenerSettings:
         self.wake_streams = int(number("WAKE_STREAMS", 1, 1, 4))
         self.wake_stagger_ms = int(number("WAKE_STAGGER_MS", 800, 0, 5000))
         self.wake_dither_dbfs = number("WAKE_DITHER_DBFS", -70, -120, -30)
+        self.wake_prime_ms = int(number("WAKE_PRIME_MS", 0, 0, 3000))
+        self.wake_max_paths = int(number("WAKE_MAX_PATHS", 4, 1, 32))
+        self.wake_trailing_blanks = int(number("WAKE_TRAILING_BLANKS", 1, 1, 8))
         self.gate = flag("GATE", True)
         self.gate_min_speech_dbfs = number("GATE_MIN_SPEECH_DBFS", -50, -90, -10)
         self.gate_over_noise_db = number("GATE_OVER_NOISE_DB", 8, 1, 40)
@@ -215,6 +224,7 @@ class ListenerSettings:
         self.no_speech_ms = int(number("NO_SPEECH_MS", 3000, 200, 30000))
         self.max_utterance_ms = int(number("MAX_UTTERANCE_MS", 8000, 1000, 30000))
         self.hold_after_post_ms = int(number("HOLD_AFTER_POST_MS", 3000, 0, 60000))
+        self.speech_start_frames = int(number("SPEECH_START_FRAMES", 3, 1, 4))
         self.stt_threads = int(number("STT_THREADS", 1, 1, 4))
         self.stall_sec = number("STALL_SEC", 20, 5, 600)
         self.budget_pct = number("BUDGET_PCT", 5, 0.1, 400)
@@ -259,7 +269,7 @@ class ListenerSettings:
 
     def session_options(self) -> vs.SessionOptions:
         return vs.SessionOptions(self.pre_roll_ms, self.end_silence_ms, self.no_speech_ms, self.max_utterance_ms,
-                                 2000, self.hold_after_post_ms)
+                                 2000, self.hold_after_post_ms, self.speech_start_frames, 4)
 
     def new_gate(self) -> vg.ActivityGate:
         return vg.ActivityGate(self.gate_min_speech_dbfs, self.gate_over_noise_db, 2, 3, self.gate_hang_ms,
@@ -346,7 +356,8 @@ def decoder_command(relay: camera_relay.CameraRelaySettings, camera: str, query:
     return door_relay.relay_consumer(
         asking, name or container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-fflags", "nobuffer"],
         ["-vn", "-sn", "-dn", "-ac", "1", "-ar", str(vg.SAMPLE_RATE), "-f", "s16le", "pipe:1"],
-        docker_extra=["--cpus", "0.05", "--cpu-shares", "2"], timeout_us=10000000)
+        docker_extra=["--cpus", "0.05", "--cpu-shares", "2"] + camera_presence.room_slice(camera),
+        timeout_us=10000000)
 
 
 class FrameQueue:
@@ -673,6 +684,8 @@ class Listener:
         never what was said."""
         if "outcome" in event:
             self.log("voice listener [%s]: a request was sent to MINI-SERV: %s" % (self.s.camera, event["outcome"]))
+        elif event.get("reason") == vs.END_WAKE_ONLY:
+            self.log("voice listener [%s]: the wake phrase alone was heard; nothing was sent" % self.s.camera)
         elif event.get("reason") in (vs.END_ENGINE_ERROR,):
             self.log("voice listener [%s]: an engine failed; the request was dropped" % self.s.camera, warning=True)
         elif event.get("show") == vs.SHOW_LISTENING:
@@ -751,7 +764,8 @@ def build_engines(s: ListenerSettings, keywords_dir: str):
     os.makedirs(keywords_dir, mode=0o750, exist_ok=True)
     wake = ve.SherpaWakeWord(wake_files, s.wake_tokens, s.wake_label, os.path.join(keywords_dir, "keywords.txt"),
                              threshold=s.wake_threshold, score=s.wake_score, streams=s.wake_streams,
-                             stagger_ms=s.wake_stagger_ms, dither_dbfs=s.wake_dither_dbfs)
+                             stagger_ms=s.wake_stagger_ms, dither_dbfs=s.wake_dither_dbfs, prime_ms=s.wake_prime_ms,
+                             max_active_paths=s.wake_max_paths, trailing_blanks=s.wake_trailing_blanks)
     return wake, ve.SherpaSpeechToText(stt_files, s.stt_threads)
 
 
@@ -1109,6 +1123,184 @@ def levels(env_file: str, camera: str, seconds: float, sleep: Callable[[float], 
     return 0 if heard else 1
 
 
+# ── a known clip through the room, scored (numbers only) ─────────────────────
+
+PROBE_MAX_SEC = 300
+PROBE_MIN_CORRELATION = 0.3       # below it the schedule was not found in the capture: the run says so and exits 1
+VARIANT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,23}(:[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*(;[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*)*)?")
+
+
+def read_reference(text: str) -> Dict[str, object]:
+    """The played schedule's numbers (voice_wake_eval.py --schedule-out): its
+    envelope and events. Refused unless it is that shape; it holds no audio."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        raise Invalid("the reference is not JSON")
+    if not isinstance(doc, dict) or doc.get("schema") != "voice-probe-reference/1":
+        raise Invalid("the reference is not schema voice-probe-reference/1")
+    env, events = doc.get("envelope"), doc.get("events")
+    if not isinstance(env, list) or not 10 <= len(env) <= 40000 or \
+            any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in env):
+        raise Invalid("the reference's envelope must be 10 to 40000 numbers")
+    if not isinstance(events, list) or not 1 <= len(events) <= 200:
+        raise Invalid("the reference must name 1 to 200 events")
+    for event in events:
+        if not isinstance(event, dict) or not all(isinstance(event.get(k), int) for k in ("start_ms", "end_ms")) \
+                or not 0 <= event["start_ms"] < event["end_ms"] or event.get("kind") not in ("wake", "other") \
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", str(event.get("label", "x"))):
+            raise Invalid("each reference event needs start_ms < end_ms, kind wake|other and a plain label")
+    if doc.get("env_ms") not in (10, 20, 40, 80):
+        raise Invalid("the reference's env_ms must be 10, 20, 40 or 80")
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    for event in events:
+        if event.get("played_dbfs") is not None and not number(event["played_dbfs"]):
+            raise Invalid("an event's played_dbfs must be a number")
+    bands = doc.get("bands") or []
+    if not isinstance(bands, list) or any(b and (not isinstance(b, dict) or not all(number(v) for v in b.values()))
+                                          for b in bands):
+        raise Invalid("the reference's bands must be a list of {band: dB}")
+    return doc
+
+
+def probe_variants(s: ListenerSettings, env: Dict[str, str], specs: Sequence[str]) -> Dict[str, ListenerSettings]:
+    """{name: settings} for each `name:KNOB=V;KNOB=V` (wake and gate knobs over the .env's)."""
+    out = {"shipped": s}
+    for spec in specs:
+        if not VARIANT_RE.fullmatch(spec):
+            raise Invalid("a variant is name:KNOB=VALUE;KNOB=VALUE (wake and gate knobs)")
+        name, _, body = spec.partition(":")
+        if name in out:
+            raise Invalid("a variant's name must be unique and not 'shipped'")
+        over = dict(env)
+        for item in filter(None, body.split(";")):
+            key, _, value = item.partition("=")
+            if key != "GATE" and not key.startswith(("WAKE_", "GATE_", "NOISE_", "SPEECH_")):
+                raise Invalid("a variant may change only WAKE_, GATE_, NOISE_ and SPEECH_ knobs")
+            over[knob(s.camera, key)] = value
+        out[name] = ListenerSettings(over, s.camera)
+    return out
+
+
+def probe(env_file: str, camera: str, reference_text: str, seconds: float, source_wav: str = "",
+          front_ends: Sequence[str] = ("none",), variants: Sequence[str] = (), work_dir: str = "",
+          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+          build=None) -> int:
+    """`probe`: while MINI-SERV plays a known schedule, hold the room's sound IN
+    MEMORY for `seconds`, then print numbers only: where the schedule was found,
+    the room's impulse numbers (with a synthetic source WAV), per event the
+    level, the room before and after it, signal over room, clipping, bands and
+    their change from what was played, and the wake word's verdict and score
+    for each variant and front end. Behind the same three locks as `levels`
+    and the service; nothing is written but the probe's keyword lines
+    (configuration) in a folder it removes, and the capture is zeroed before
+    the numbers are printed. Implements: LLR-1556."""
+    import voice_probe as vpr
+    try:
+        s = load(env_file, camera)
+        env = mc.read_knobs(env_file)
+        reference = read_reference(reference_text)
+        if not 5 <= seconds <= PROBE_MAX_SEC:
+            raise Invalid("--seconds must be 5..%d" % PROBE_MAX_SEC)
+        if any(fe not in vpr.FRONT_ENDS for fe in front_ends):
+            raise Invalid("--front-end must be one of %s" % ", ".join(sorted(vpr.FRONT_ENDS)))
+        settings_by_name = probe_variants(s, env, variants)
+        problem = wav_problem(source_wav) if source_wav else None
+        if problem:
+            raise Invalid("--source-wav %s" % problem)
+    except Invalid as exc:
+        return refuse(camera, str(exc))
+    locked = [r for r in refusals(s, env) if TOKEN_KEY not in r and PORT_KEY not in r and PEER_KEY not in r]
+    if not s.hears_room:
+        locked = ["%s is not relay: there is no room sound to measure" % knob(camera, "SOURCE")]
+    if locked:
+        return refuse(camera, "; ".join(locked))
+    try:
+        relay = camera_relay.CameraRelaySettings(env_file, s.relay_camera)
+    except Invalid as exc:
+        return refuse(camera, str(exc))
+    work = work_dir or tempfile.mkdtemp(prefix="voice-probe-")
+    capture = bytearray()
+    held = source = None
+    try:
+        try:
+            scorers = (build or build_probe_scorers)(settings_by_name, work)
+        except (ve.Invalid, Invalid) as exc:
+            return refuse(camera, str(exc))
+        except ImportError as exc:
+            return refuse(camera, "the voice runtime is not importable (%s)" % exc.name)
+        if source_wav:                   # the played schedule itself: synthetic speech only
+            try:
+                raw = bytearray(read_wav(source_wav))
+            except Invalid as exc:
+                return refuse(camera, "--source-wav %s" % exc)
+            except (wave.Error, EOFError, OSError) as exc:
+                return refuse(camera, "--source-wav could not be read (%s)" % type(exc).__name__)
+            try:
+                source = vpr.to_float(raw)   # a new array (frombuffer, then astype copies)
+            finally:
+                vg.wipe_bytes(raw)
+        source_audio = RelayAudio(relay, camera, s.relay_query, name="homehub-voice-probe-%s" % camera)
+        limit = vg.bytes_for(seconds * 1000)
+        mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; numbers only, nothing is "
+               "kept" % (camera, seconds))
+        started = clock()
+        source_audio.start()
+        try:
+            while clock() - started < seconds and len(capture) < limit:
+                sleep(BATCH_SEC)
+                try:
+                    frames = source_audio.read_frames(MAX_FRAMES_PER_STEP)
+                except (EOFError, OSError):
+                    break
+                for frame in frames:
+                    capture.extend(frame[:max(0, limit - len(capture))])
+                    vg.wipe_bytes(frame)
+        finally:
+            source_audio.stop()
+        held = vpr.to_float(capture)
+        vg.wipe_bytes(capture)
+        result = vpr.analyse_capture(held, reference, source, scorers, front_ends)
+    finally:
+        vg.wipe_bytes(capture)
+        if held is not None:
+            held.fill(0)
+        if source is not None:
+            source.fill(0)
+        if not work_dir:
+            shutil.rmtree(work, ignore_errors=True)
+    found = bool(result.get("seconds_heard")) and float(result.get("envelope_correlation") or 0) >= PROBE_MIN_CORRELATION
+    door_relay.emit(dict(result, camera=camera, variants=sorted(settings_by_name), front_ends=list(front_ends),
+                         schedule_found=found))
+    if not found:
+        mc.log("voice listener [%s]: probe - the played schedule was not found in what was heard (envelope "
+               "correlation under %.2f); the numbers above do not describe it" % (camera, PROBE_MIN_CORRELATION),
+               warning=True)
+    return 0 if found else 1
+
+
+def build_probe_scorers(settings_by_name: Dict[str, ListenerSettings], work: str):
+    """{variant: WindowScorer} on the pinned model files."""
+    import voice_probe as vpr
+    manifest = ve.read_manifest()
+    out = {}
+    for name, vs_ in settings_by_name.items():
+        files = ve.model_files(vs_.model_dir, manifest, ve.WAKE_MODEL, ("encoder", "decoder", "joiner", "tokens"))
+        folder = os.path.join(work, name)
+        os.makedirs(folder, mode=0o750, exist_ok=True)
+        wake = ve.SherpaWakeWord(files, vs_.wake_tokens, vs_.wake_label, os.path.join(folder, "keywords.txt"),
+                                 threshold=vs_.wake_threshold, score=vs_.wake_score, streams=vs_.wake_streams,
+                                 stagger_ms=vs_.wake_stagger_ms, dither_dbfs=vs_.wake_dither_dbfs,
+                                 prime_ms=vs_.wake_prime_ms, max_active_paths=vs_.wake_max_paths,
+                                 trailing_blanks=vs_.wake_trailing_blanks)
+        sweep = vpr.ThresholdSweep(files, vs_.wake_tokens, os.path.join(folder, "probe-keywords.txt"),
+                                   boost=vs_.wake_score, dither_dbfs=vs_.wake_dither_dbfs, prime_ms=vs_.wake_prime_ms,
+                                   max_active_paths=vs_.wake_max_paths, trailing_blanks=vs_.wake_trailing_blanks)
+        out[name] = vpr.WindowScorer(
+            lambda wake_, vs_=vs_: new_pipeline(vs_, wake_, vpr.NoText(), dry_post), wake, sweep)
+    return out
+
+
 # ── cost, token ──────────────────────────────────────────────────────────────
 
 
@@ -1194,6 +1386,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     me.add_argument("--seconds", type=float, default=420)
     me.add_argument("--fast", action="store_true", help="not paced to the clock: CPU per minute of audio only")
     me.add_argument("--work-dir", default="")
+    pr = sub.add_parser("probe")
+    pr.add_argument("--reference", required=True, help="the schedule's numbers (JSON); - reads stdin")
+    pr.add_argument("--seconds", type=float, default=120)
+    pr.add_argument("--source-wav", default="", help="the played schedule itself (synthetic speech only)")
+    pr.add_argument("--front-end", action="append", default=[])
+    pr.add_argument("--variant", action="append", default=[], help="name:KNOB=VALUE;KNOB=VALUE")
     co = sub.add_parser("cost")
     co.add_argument("--seconds", type=int, default=1800)
     args = p.parse_args(argv)
@@ -1215,6 +1413,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cost(args.env_file, camera, args.seconds)
     if args.verb == "levels":
         return levels(args.env_file, camera, args.seconds)
+    if args.verb == "probe":
+        try:
+            if args.reference == "-":
+                text = sys.stdin.read(1 << 20)
+            else:
+                with open(args.reference, encoding="utf-8") as handle:
+                    text = handle.read(1 << 20)
+        except OSError as exc:
+            return refuse(camera, "the reference could not be read (%s)" % type(exc).__name__)
+        return probe(args.env_file, camera, text, args.seconds, args.source_wav, args.front_end or ["none"],
+                     args.variant)
     if args.verb == "import-token":
         try:
             key = import_token(args.env_file, sys.stdin.buffer.read(2048))
@@ -1237,6 +1446,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             mc.log("voice listener [%s]: REFUSED - the voice runtime is not importable (%s)" % (camera, exc.name),
                    warning=True)
             return EXIT_REFUSED
+        finally:
+            if not args.work_dir:          # a folder this run made is this run's to remove (2026-11-13: seven were left)
+                shutil.rmtree(work, ignore_errors=True)
     p.print_help()
     return 2
 

@@ -43,6 +43,9 @@ AssertPathExists=/opt/homehub-voice/venv/bin/python
 
 [Service]
 Type=simple
+# One CPU budget for the room's services and their containers (system-livingroom.slice;
+# HomeHub DECISIONS_RATIFIED 2026-11-13).
+Slice=system-%i.slice
 WorkingDirectory=/opt/homehub/stack
 ExecCondition=/usr/bin/python3 /opt/homehub/stack/voice-listener/voice_listener.py --camera %i condition
 ExecStart=/opt/homehub-voice/venv/bin/python /opt/homehub/stack/voice-listener/voice_listener.py --camera %i run
@@ -63,7 +66,7 @@ ProtectSystem=full
 ProtectHome=true
 RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
 IPAddressDeny=any
-IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
 Nice=19
 CPUAccounting=true
 CPUWeight=1

@@ -1,0 +1,29 @@
+# system-livingroom.slice - the living room's hub services as ONE CPU budget.
+#
+# The Owner's ruling (HomeHub DECISIONS_RATIFIED, "Ratified 2026-11-13 - The
+# living room's CPU budget is one combined budget"): presence with its couch
+# check, the voice listener, the listener's audio reader and the living-room
+# relay together stay under 100 % of one hub core at every moment.
+#
+# What is in here: homehub-camera-presence@livingroom and
+# homehub-voice-listener@livingroom (their templates say Slice=system-%i.slice)
+# and the docker containers they start - presence's two decoders and the
+# listener's reader - which are started with --cgroup-parent
+# system-livingroom.slice, so docker puts their scopes under this slice too.
+# What is not: the camera's relay (homehub-camera-relay-livingroom), which other
+# consumers share (the camera page) and which has its own 3 % budget; hence 97 %.
+#
+# A child of system.slice (the name's "system-" prefix), so the room competes
+# with the hub's other services exactly as presence did before; inside it the
+# listener (CPUWeight=1) yields to presence (the default 100).
+# Implements: LLR-1558.
+[Unit]
+Description=The living room's hub services together: at most one core (presence, listener, their containers)
+Documentation=file:///opt/homehub/stack/camera-presence/README.md
+Before=slices.target
+
+[Slice]
+CPUAccounting=true
+CPUQuota=97%
+CPUQuotaPeriodSec=1s
+MemoryAccounting=true

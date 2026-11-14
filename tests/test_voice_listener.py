@@ -635,6 +635,64 @@ def test_tc1788_nothing_heard_posts_nothing():
     assert posts == [] and p.counts["nothing_heard"] == 1 and events[-1] == {"show": "armed", "reason": "nothing_heard"}
 
 
+def test_tc1788_the_wake_phrase_alone_is_not_sent_even_with_pre_roll():
+    """2026-11-13 on the hub: a lone "hey Bruno" was posted (the 1.5 s pre-roll put
+    the phrase into the request). A transcript that is the wake phrase and nothing
+    more is dropped; one word more and it is sent."""
+    for said in ("Hey Bruno.", "hey, bruno!", "Bruno?", "Hey.", "Hi Bruno", "Hey Brunel.", "  "):
+        posts = Posts()
+        p = pipeline(stt=FakeStt(said), post=posts, pre_roll_ms=1500)
+        events, _ = play(p, REQUEST)
+        assert posts == [], said
+        expected = "nothing_heard" if not said.strip() else "wake_only"
+        assert p.counts[expected] == 1 and events[-1] == {"show": "armed", "reason": expected}, said
+        assert p.session.state == vs.IDLE and len(p.session._request) == 0
+    for said in ("Hey Bruno, show games.", "hey bruno tv", "Bruno, stop", "show games"):
+        posts = Posts()
+        play(pipeline(stt=FakeStt(said), post=posts, pre_roll_ms=1500), REQUEST)
+        assert posts == [(said, False)], said
+    assert vs.only_wake_phrase("") and not vs.only_wake_phrase("hey bruno, a game")
+
+
+def test_tc1787_a_noisy_room_after_the_wake_word_is_not_a_request():
+    """The room's own fluctuations (single frames over the speech level) do not
+    start a request: three of four frames must be speech. Core's rule (one frame)
+    is still available as 1 of 1."""
+    session = vs.ListenSession()
+    session.wake(0)
+    flicker = [True, False, False, True, False, False, False, True, False, True, False, False] * 4
+    now, end = 0, None
+    for speech in flicker:
+        now += vg.FRAME_MS
+        end = session.capture(bytes(vg.FRAME_BYTES), speech, now) or end
+        if end:
+            break
+    assert end is not None and end.reason == vs.END_NO_SPEECH and end.audio is None
+    session.wake(10000)
+    for speech, state in ((True, vs.WAKE_HEARD), (False, vs.WAKE_HEARD), (True, vs.WAKE_HEARD),
+                          (True, vs.LISTENING)):
+        session.capture(bytes(vg.FRAME_BYTES), speech, 10080)
+        assert session.state == state
+    core = vs.ListenSession(vs.SessionOptions(speech_start_frames=1, speech_start_window=1))
+    core.wake(0)
+    core.capture(bytes(vg.FRAME_BYTES), True, 80)
+    assert core.state == vs.LISTENING
+    with pytest.raises(ValueError):
+        vs.SessionOptions(speech_start_frames=5, speech_start_window=4)
+    assert settings().session_options().speech_start_frames == 3
+    assert settings(SPEECH_START_FRAMES="1").session_options().speech_start_frames == 1
+
+
+def test_tc1788_a_noisy_room_after_a_lone_wake_phrase_sends_nothing():
+    """The 5.9 case end to end with stand-ins: the wake phrase, then a room that
+    flickers just over the speech level, frame by frame: no request at all."""
+    posts, stt = Posts(), FakeStt("Hey Bruno.")
+    p = pipeline(stt=stt, post=posts, pre_roll_ms=1500)
+    room = b"".join(tone(vg.FRAME_MS, -30.0 if i % 3 == 0 else -60.0, 300.0) for i in range(60))
+    events, _ = play(p, quiet(1600) + tone(320, -22.0) + MARK + room + quiet(3200))
+    assert posts == [] and stt.audio_bytes == [] and p.counts["no_speech"] == 1
+
+
 def test_tc1788_after_a_post_bruno_s_own_reply_is_not_heard():
     wake, posts = FakeWake(), Posts()
     p = pipeline(wake, post=posts, hold_after_post_ms=3000)
@@ -1382,9 +1440,12 @@ def test_tc1797_the_unit_is_knob_gated_low_priority_and_keeps_nothing():
     for line in ("Nice=19", "CPUWeight=1", "CPUQuota=100%", "MemoryMax=512M", "MemorySwapMax=0", "LimitCORE=0",
                  "NoNewPrivileges=true", "PrivateTmp=true", "ProtectHome=true", "StateDirectory=homehub-voice",
                  "RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK", "IPAddressDeny=any",
-                 "IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
+                 "IPAddressAllow=127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
                  "RuntimeDirectory=homehub-voice", "ExecStopPost=-/usr/bin/docker rm -f homehub-voice-listener-%i"):
         assert re.search("^" + re.escape(line) + "$", unit, re.M), line
+    # Explicit prefixes, not `localhost`: `systemd-run -p IPAddressAllow=localhost` is refused
+    # ("Failed to parse IP address prefix"), so the test plan's step 2.8 can copy this line as is.
+    assert "localhost" not in unit
     assert "StandardOutput" not in unit and "StandardError" not in unit      # the journal, by sd-daemon prefixes
 
 
@@ -1457,7 +1518,8 @@ def test_tc1799_the_only_files_written_are_configuration_and_state():
         for forbidden in ("pickle", "shelve", "sqlite3", "logging", "soundfile", "sounddevice", "tempfile.NamedTemporaryFile"):
             assert not re.search(r"^\s*(import|from)\s+" + re.escape(forbidden.split(".")[0]) + r"\b", text, re.M) \
                 or forbidden.startswith("tempfile"), "%s imports %s" % (path.name, forbidden)
-    assert set(writers) == {"voice_engines.py", "voice_listener.py"}
+    assert set(writers) == {"voice_engines.py", "voice_listener.py", "voice_probe.py"}
+    assert writers["voice_probe.py"] == writers["voice_engines.py"]           # the probe's dummy keyword line
     assert writers["voice_engines.py"] == ['with open(keywords_path, "w", encoding="utf-8", newline="\\n") as handle:']
     assert sorted(writers["voice_listener.py"]) == sorted([
         'with open(tmp, "w", encoding="utf-8") as handle:',                       # the status file
@@ -1531,6 +1593,37 @@ def test_tc1807_levels_reads_the_room_as_numbers_only_and_behind_the_same_locks(
     assert vl.percentile([], 50) is None and vl.percentile([3.0, 1.0, 2.0], 50) == 2.0
 
 
+def test_tc1807_measure_and_clips_remove_the_work_folder_they_made(tmp_path, monkeypatch):
+    """2026-11-13: every `measure` left /tmp/voice-listener-* (with keywords.txt) behind."""
+    made = []
+
+    def fake(*args):
+        work = args[-1]
+        Path(work, "keywords.txt").write_text("x", encoding="utf-8")
+        made.append(work)
+        return 0
+    monkeypatch.setattr(vl, "measure", fake)
+    monkeypatch.setattr(vl, "clips", fake)
+    monkeypatch.setattr(vl.tempfile, "mkdtemp", lambda prefix="": str(Path(tmp_path, prefix + "x").mkdir() or
+                                                                     Path(tmp_path, prefix + "x")))
+    env = write_env(tmp_path)
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav"]) == 0
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "clips", "--wav", "x.wav"]) == 0
+    assert len(made) == 2 and not any(Path(w).exists() for w in made)
+
+    def failing(*args):
+        made.append(args[-1])
+        raise vl.Invalid("no")
+    monkeypatch.setattr(vl, "measure", failing)
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav"]) == vl.EXIT_REFUSED
+    assert not Path(made[-1]).exists()
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    monkeypatch.setattr(vl, "measure", fake)
+    vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav", "--work-dir", str(kept)])
+    assert (kept / "keywords.txt").exists()                        # a folder the caller named is the caller's
+
+
 # ── TC-1803 the cost verdict ─────────────────────────────────────────────────
 
 
@@ -1552,3 +1645,30 @@ def test_tc1803_cost_is_reader_plus_listener_against_the_armed_budget(tmp_path, 
     monkeypatch.setattr(vl.door_relay, "cost", lambda g, s: {"detector": {"cpu_pct_one_core": 1.0},
                                                              "decoder": {"missing": "x"}})
     assert vl.cost(write_env(tmp_path), "livingroom", 60) == 1      # not hearing is not a pass
+
+
+# ── TC-1812 the living room's one CPU budget ─────────────────────────────────
+
+
+def test_tc1812_the_room_s_services_and_their_containers_share_one_slice_under_a_core(tmp_path):
+    """HomeHub DECISIONS_RATIFIED 2026-11-13: presence, the listener, the reader and
+    the relay together under 100 % of one core. The two units run in
+    system-<camera>.slice, their containers are put under it by docker, and the
+    slice's quota leaves the relay's own 3 % budget inside the core."""
+    import camera_presence as cp
+    slice_text = (STACK / "camera-presence" / "system-livingroom.slice").read_text(encoding="utf-8")
+    assert "\r" not in slice_text
+    for line in ("[Slice]", "CPUAccounting=true", "CPUQuota=97%", "CPUQuotaPeriodSec=1s"):
+        assert re.search("^" + re.escape(line) + "$", slice_text, re.M), line
+    presence_unit = (STACK / "camera-presence" / "homehub-camera-presence@.service").read_text(encoding="utf-8")
+    for unit in (unit_text(), presence_unit):
+        assert re.search(r"^Slice=system-%i\.slice$", unit, re.M)
+    assert re.search(r"^CPUQuota=75%$", presence_unit, re.M)       # presence's own ceiling stays inside it
+    import camera_relay
+    relay = camera_relay.CameraRelaySettings(relay_env(tmp_path), "livingroom")
+    for argv, _payload in (vl.decoder_command(relay, "livingroom"), cp.decoder_command(relay, "livingroom")):
+        at = argv.index("--cgroup-parent")
+        assert argv[at + 1] == "system-livingroom.slice" and argv.index("--entrypoint") > at
+    reader, _ = vl.decoder_command(relay, "livingroom")
+    assert reader[reader.index("--cpus") + 1] == "0.05"
+

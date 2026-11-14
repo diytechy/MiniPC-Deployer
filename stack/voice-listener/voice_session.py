@@ -30,7 +30,9 @@ Implements: SR-165, SR-166, SR-167, LLR-1536, LLR-1537.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional
+import collections
+import re
+from typing import Callable, Deque, Dict, List, Optional
 
 import voice_gate as vg
 
@@ -43,6 +45,25 @@ END_NO_SPEECH = "no_speech"
 END_AUDIO_STALLED = "audio_stalled"
 END_NOTHING_HEARD = "nothing_heard"
 END_ENGINE_ERROR = "engine_error"
+END_WAKE_ONLY = "wake_only"          # the transcript was the wake phrase and nothing else: nothing is sent
+
+# What a transcript may begin with and still be nothing but the wake phrase.
+# Only consulted to DROP a request; any other word means the request is sent.
+_GREETINGS = frozenset(("hey", "hay", "hi", "high", "a", "eh", "ay", "ok", "okay", "oh", "hello"))
+_WORD_RE = re.compile(r"[a-z']+")
+
+
+def only_wake_phrase(text: str) -> bool:
+    """Whether a transcript holds the wake phrase and nothing more ("Hey Bruno.",
+    "hey, bruno!", "Bruno?"): greetings and words that begin "brun" are
+    stripped from its front, and nothing is left. A request said after the
+    phrase leaves words, so it is never caught here. (2026-11-13: with the
+    1.5 s pre-roll a lone "hey Bruno" was sent to MINI-SERV as a request.)
+    Implements: LLR-1536."""
+    words = _WORD_RE.findall((text or "").lower())
+    while words and (words[0] in _GREETINGS or words[0].startswith("brun")):
+        words.pop(0)
+    return not words
 
 # What the household is shown (Core's VoiceIndicator, plus the hub's gate).
 SHOW_ARMED = "armed"          # the microphone is read; the wake word is not being run (quiet)
@@ -55,7 +76,8 @@ class SessionOptions:
     """Core's VoiceSessionOptions, by the same names and defaults."""
 
     def __init__(self, pre_roll_ms: int = 0, end_silence_ms: int = 700, no_speech_timeout_ms: int = 3000,
-                 max_utterance_ms: int = 8000, stall_timeout_ms: int = 2000, hold_after_post_ms: int = 3000):
+                 max_utterance_ms: int = 8000, stall_timeout_ms: int = 2000, hold_after_post_ms: int = 3000,
+                 speech_start_frames: int = 3, speech_start_window: int = 4):
         if not 0 <= pre_roll_ms <= 3000:
             raise ValueError("pre_roll_ms must be 0..3000")
         if not 1000 <= max_utterance_ms <= 30000:
@@ -66,6 +88,15 @@ class SessionOptions:
         self.max_utterance_ms = max_utterance_ms
         self.stall_timeout_ms = stall_timeout_ms
         self.hold_after_post_ms = max(0, hold_after_post_ms)
+        # After the wake phrase, a request starts only when `speech_start_frames`
+        # of the last `speech_start_window` frames are speech: a single loud frame
+        # of a noisy room is not someone talking (2026-11-13, the hub: the room's
+        # own sound, about -40 dBFS with peaks 8 dB over it, started a request
+        # after a lone "hey Bruno"). 1 of 1 is Core's rule.
+        if not 1 <= speech_start_frames <= speech_start_window <= 12:
+            raise ValueError("speech_start_frames must be 1..speech_start_window, and the window 1..12")
+        self.speech_start_frames = speech_start_frames
+        self.speech_start_window = speech_start_window
 
 
 class RequestEnd:
@@ -100,6 +131,7 @@ class ListenSession:
         self._quiet_ms = 0.0
         self._speech_seen = False
         self._last_audio_ms = 0
+        self._onset = collections.deque(maxlen=self.o.speech_start_window)   # type: Deque[bool]
 
     @property
     def includes_wake_phrase(self) -> bool:
@@ -123,6 +155,7 @@ class ListenSession:
         self._request = bytearray(held)
         vg.wipe_bytes(held)
         self._captured_ms, self._quiet_ms, self._speech_seen = 0.0, 0.0, False
+        self._onset.clear()
         self._last_audio_ms = now_ms
         self.state = WAKE_HEARD
 
@@ -133,10 +166,15 @@ class ListenSession:
         ms = vg.ms_for(len(frame))
         self._captured_ms += ms
         self._last_audio_ms = now_ms
-        if is_speech:
+        if self.state == WAKE_HEARD:
+            self._onset.append(bool(is_speech))
+            if sum(self._onset) >= self.o.speech_start_frames:
+                self.state = LISTENING
+                self._speech_seen = True
+                self._quiet_ms = 0.0
+        elif is_speech:
             self._quiet_ms = 0.0
             self._speech_seen = True
-            self.state = LISTENING
         else:
             self._quiet_ms += ms
         if self.state == WAKE_HEARD:
@@ -167,6 +205,7 @@ class ListenSession:
         vg.wipe_bytes(self._request)
         del self._request[:]
         self._captured_ms, self._quiet_ms, self._speech_seen = 0.0, 0.0, False
+        self._onset.clear()
         self.state = IDLE
 
 
@@ -210,7 +249,8 @@ class Pipeline:
         self._request_ended = False      # within the frame being fed: the rest of its batch is not heard
         self.engine_errors_in_a_row = 0
         self.counts = {"frames": 0, "gate_opens": 0, "wake_fires": 0, "requests": 0, "posted": 0,
-                       "no_speech": 0, "nothing_heard": 0, "engine_errors": 0, "duty_stops": 0}   # type: Dict[str, int]
+                       "no_speech": 0, "nothing_heard": 0, "wake_only": 0, "engine_errors": 0,
+                       "duty_stops": 0}   # type: Dict[str, int]
         self.outcomes = {}   # type: Dict[str, int]
 
     # -- the household-visible state --------------------------------------
@@ -333,6 +373,11 @@ class Pipeline:
         if not text:
             self.counts["nothing_heard"] += 1
             self._to_idle(events, reason=END_NOTHING_HEARD)
+            return
+        if only_wake_phrase(text):
+            text = ""                                  # noqa: F841 - nothing to send, nothing kept
+            self.counts["wake_only"] += 1
+            self._to_idle(events, reason=END_WAKE_ONLY)
             return
         outcome = self.post(text, not self.session.includes_wake_phrase)
         text = ""                                      # noqa: F841 - the only reference is dropped here

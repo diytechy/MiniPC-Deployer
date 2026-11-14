@@ -66,7 +66,7 @@ stopped and removed: no sound reaches the listener at all. First match wins:
 | Activity gate | open when two of three frames stand out by 8 dB; the 480 ms before come first; closed 1.2 s after the last sound. Steady sound becomes background in about 5 s | the wake word runs only while open |
 | Duty ceiling | `DUTY_MAX_PCT` below 100: a hard share of the time for the engine; deaf while spent | optional |
 | Wake word | sherpa-onnx keyword spotting, the phrase as the model's own tokens; one stream as shipped (`WAKE_STREAMS=2` hears a phrase said straight after other speech more reliably, at about twice the engine's cost) | |
-| Request | EntertainmentPC Core's timings: ends 0.7 s after speech stops, at 8 s, or after 3 s of nothing | |
+| Request | EntertainmentPC Core's timings: ends 0.7 s after speech stops, at 8 s, or after 3 s of nothing; it starts only when 3 of 4 frames after the phrase are speech (`SPEECH_START_FRAMES`), and a transcript that is the wake phrase alone is not sent (2026-11-13: a lone "hey Bruno" was) | |
 | Text | Moonshine tiny; the audio is zeroed | a burst of about half a second on the hub |
 | Post | one `POST /v1/utterance` to MINI-SERV with the token; a 503 or a lost answer is retried with the **same** `request_id` for 8 s in all (an answer that arrives too slowly is cut off at that deadline); then dropped, never queued | |
 | Hold | nothing is heard for 3 s after the post call returns, whatever its outcome, however long it took (the reply is not a request) | |
@@ -159,6 +159,36 @@ opened. It reads the room, so it sits behind the same three keys as the service
 (`ENABLED=true`, `SOURCE=relay`, the ruling's date); it needs no MINI-SERV, loads no engine, posts nothing
 and keeps nothing. It is the level test nobody has run: can this microphone
 tell speech from the room, with the television on?
+
+## A known clip through the room, scored (`probe`)
+
+```sh
+sudo systemd-run --wait --pipe --collect -p Nice=19 -p CPUWeight=1 -p CPUQuota=100%   /opt/homehub-voice/venv/bin/python /opt/homehub/stack/voice-listener/voice_listener.py --camera livingroom   probe --reference /tmp/x/reference.json --seconds 180 [--source-wav /tmp/x/schedule.wav]   [--variant proposed:GATE_PRE_ROLL_MS=1000;WAKE_MAX_PATHS=8] [--front-end hp100]
+```
+
+While MINI-SERV plays a known schedule, the room is held **in memory** for at most 300 s, then only numbers are
+printed: where the schedule was found, the room's direct-to-reverberant ratio, C50 and early decay (with a
+synthetic `--source-wav` only), and per event the level, the room before and after it, signal over the room,
+clipping, five bands and their change from what was played, and the wake word's verdict and **score** (the highest
+trigger threshold at which the phrase still fires; the listener fires at 0.25) for the shipped settings and each
+`--variant`. Same three locks as `levels`; exits 1 when the schedule is not found. The schedule and its reference
+come from `voice_wake_eval.py --schedule-out`; HomeHub `scripts/voice/Invoke-RoomWakeProbe.ps1` does the whole
+run (MINI-SERV plays, the hub listens, the locks are put back). Its findings: HomeHub
+`docs/HUB_VOICE_WAKE_GAP_2026-11-13.md`.
+
+## Recordings on the dev PC (`voice_wake_eval.py`)
+
+Stages a (files) and b (a model of the room and the camera) for a folder of recordings, scored the same way;
+HomeHub `scripts/voice/Test-OwnerWake.ps1` runs it in WSL with the pinned engine. The Owner's recordings stay
+outside every repository (`%LOCALAPPDATA%\HomeHuboice-owner\`).
+
+## The living room's one CPU budget
+
+`../camera-presence/system-livingroom.slice` (`CPUQuota=97%`, 1 s period): this unit and presence run in
+`system-<camera>.slice`, and their containers (this reader, presence's two decoders) are started with
+`--cgroup-parent` the same slice, so together they stay under one core with the relay's own 3 % outside (HomeHub
+DECISIONS_RATIFIED 2026-11-13). Install the slice with the unit files:
+`sudo install -m 0644 ../camera-presence/system-livingroom.slice /etc/systemd/system/`.
 
 ## Trying it without a hub
 

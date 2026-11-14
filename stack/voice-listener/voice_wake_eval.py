@@ -68,10 +68,37 @@ CHANNELS = {
                "aac_kbps": 32},
     "camera-far": {"rt60": 0.7, "drr_db": -6, "hp_hz": 150, "lp_hz": 7000, "snr_db": 12, "noise": "pink",
                    "aac_kbps": 32},
+    # Measured through the room on 2026-11-14 (`probe`, MINI-SERV's loudspeaker to the living-room camera):
+    # direct-to-reverberant -9.7 dB, C50 -4.7 dB, early decay about 1.6 s; 4-8 kHz about 25 dB below the
+    # mid bands (the path ends near 4 kHz); speech 14-25 dB over the room; no automatic gain seen.
+    # The model's own RT60/DRR are not the deconvolution's numbers: a synthetic tail at RT60 1.0 s / DRR -10 dB
+    # loses everything, while 0.7 s / -3 dB reproduces what the room did to the same ten clips (dev PC 5 and 6 of
+    # 10 shipped / proposed, against 3 and 5 of 10 through the room).
+    "room": {"rt60": 0.7, "drr_db": -3, "hp_hz": 150, "lp_hz": 4000, "snr_db": 20, "noise": "pink", "aac_kbps": 32},
+    "room-reverb": {"rt60": 0.7, "drr_db": -3},
+    "room-band": {"hp_hz": 150, "lp_hz": 4000, "aac_kbps": 32},
 }
 
 
 # ── decoding (in memory) ─────────────────────────────────────────────────────
+
+
+CHANNEL_KEYS = {"rt60": "rt60", "drr": "drr_db", "hp": "hp_hz", "lp": "lp_hz", "snr": "snr_db", "noise": "noise",
+                "aac": "aac_kbps", "agc": "agc_dbfs"}
+
+
+def channel_spec(name: str) -> Dict[str, object]:
+    """A preset name, or an ad-hoc channel: "rt60=0.6,drr=-6,lp=4000,snr=20,aac=32"."""
+    if name in CHANNELS:
+        return CHANNELS[name]
+    out = {}   # type: Dict[str, object]
+    for item in name.split(","):
+        key, _, value = item.partition("=")
+        if key not in CHANNEL_KEYS or not value:
+            raise ValueError("a channel is one of %s or key=value,... with keys %s"
+                             % (", ".join(CHANNELS), ", ".join(CHANNEL_KEYS)))
+        out[CHANNEL_KEYS[key]] = value if key == "noise" else float(value)
+    return out
 
 
 def find_ffmpeg(given: str = "") -> Optional[str]:
@@ -396,7 +423,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for path in files:
             pcm = pad(decode(path, ffmpeg))
             for channel in channels:
-                heard = simulate(pcm, CHANNELS[channel], ffmpeg) if channel != "clean" else pcm
+                heard = simulate(pcm, channel_spec(channel), ffmpeg) if channel != "clean" else pcm
                 row = dict(ev.run(heard, score=not args.no_score), file=os.path.join(os.path.basename(os.path.dirname(path)), os.path.basename(path)),
                            channel=channel, set=args.tag)
                 results[channel].append(row)

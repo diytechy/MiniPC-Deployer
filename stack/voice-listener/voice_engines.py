@@ -173,7 +173,10 @@ class SherpaWakeWord:
                keyword line to (configuration; the runtime directory);
                threshold, score, trailing_blanks, max_active_paths: the
                spotter's own settings, at sherpa-onnx's defaults; threads;
-               streams (1..4), stagger_ms; dither_dbfs (-120: none).
+               streams (1..4), stagger_ms; dither_dbfs (-120: none);
+               prime_ms: synthetic quiet fed to every new stream before
+               any sound (a phrase at the very start of a stream scores
+               lower: HomeHub docs/HUB_VOICE_WAKE_GAP_2026-11-13.md).
       Outputs: process: True when the phrase completed in this frame (one
                phrase, one fire). fires, samples: counters.
     Implements: LLR-1542.
@@ -182,9 +185,11 @@ class SherpaWakeWord:
     def __init__(self, files: Dict[str, str], wake_tokens: str, label: str, keywords_path: str,
                  threshold: float = 0.25, score: float = 1.0, trailing_blanks: int = 1,
                  max_active_paths: int = 4, threads: int = 1, streams: int = 1, stagger_ms: int = 800,
-                 dither_dbfs: float = -70.0):
+                 dither_dbfs: float = -70.0, prime_ms: int = 0):
         if not 1 <= streams <= 4:
             raise Invalid("streams must be 1..4")
+        if not 0 <= prime_ms <= 3000:
+            raise Invalid("prime_ms must be 0..3000")
         if not 0 <= stagger_ms <= 5000:
             raise Invalid("stagger_ms must be 0..5000")
         import numpy as np
@@ -198,7 +203,7 @@ class SherpaWakeWord:
             keywords_file=keywords_path, num_threads=threads, max_active_paths=max_active_paths,
             keywords_score=score, keywords_threshold=threshold, num_trailing_blanks=trailing_blanks,
             provider="cpu")
-        self.stream_count, self.stagger_ms = streams, stagger_ms
+        self.stream_count, self.stagger_ms, self.prime_ms = streams, stagger_ms, prime_ms
         # One second of fixed hiss, tiled: the same input every run.
         peak = 0.0 if dither_dbfs <= -120 else float(10 ** (dither_dbfs / 20.0) * 3 ** 0.5)
         self._hiss = (np.random.RandomState(0x9E3779B9 & 0x7FFFFFFF).uniform(-peak, peak, vg.SAMPLE_RATE)
@@ -242,7 +247,7 @@ class SherpaWakeWord:
         self._streams = []
         for index in range(self.stream_count):
             stream = self._spotter.create_stream()
-            for _ in range(int(index * self.stagger_ms / vg.FRAME_MS)):
+            for _ in range(int((self.prime_ms + index * self.stagger_ms) / vg.FRAME_MS)):
                 self._feed(stream, quiet)     # synthetic quiet (the hiss alone): no room audio primes a stream
             self._streams.append(stream)
 

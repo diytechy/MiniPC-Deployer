@@ -635,6 +635,64 @@ def test_tc1788_nothing_heard_posts_nothing():
     assert posts == [] and p.counts["nothing_heard"] == 1 and events[-1] == {"show": "armed", "reason": "nothing_heard"}
 
 
+def test_tc1788_the_wake_phrase_alone_is_not_sent_even_with_pre_roll():
+    """2026-11-13 on the hub: a lone "hey Bruno" was posted (the 1.5 s pre-roll put
+    the phrase into the request). A transcript that is the wake phrase and nothing
+    more is dropped; one word more and it is sent."""
+    for said in ("Hey Bruno.", "hey, bruno!", "Bruno?", "Hey.", "Hi Bruno", "Hey Brunel.", "  "):
+        posts = Posts()
+        p = pipeline(stt=FakeStt(said), post=posts, pre_roll_ms=1500)
+        events, _ = play(p, REQUEST)
+        assert posts == [], said
+        expected = "nothing_heard" if not said.strip() else "wake_only"
+        assert p.counts[expected] == 1 and events[-1] == {"show": "armed", "reason": expected}, said
+        assert p.session.state == vs.IDLE and len(p.session._request) == 0
+    for said in ("Hey Bruno, show games.", "hey bruno tv", "Bruno, stop", "show games"):
+        posts = Posts()
+        play(pipeline(stt=FakeStt(said), post=posts, pre_roll_ms=1500), REQUEST)
+        assert posts == [(said, False)], said
+    assert vs.only_wake_phrase("") and not vs.only_wake_phrase("hey bruno, a game")
+
+
+def test_tc1787_a_noisy_room_after_the_wake_word_is_not_a_request():
+    """The room's own fluctuations (single frames over the speech level) do not
+    start a request: three of four frames must be speech. Core's rule (one frame)
+    is still available as 1 of 1."""
+    session = vs.ListenSession()
+    session.wake(0)
+    flicker = [True, False, False, True, False, False, False, True, False, True, False, False] * 4
+    now, end = 0, None
+    for speech in flicker:
+        now += vg.FRAME_MS
+        end = session.capture(bytes(vg.FRAME_BYTES), speech, now) or end
+        if end:
+            break
+    assert end is not None and end.reason == vs.END_NO_SPEECH and end.audio is None
+    session.wake(10000)
+    for speech, state in ((True, vs.WAKE_HEARD), (False, vs.WAKE_HEARD), (True, vs.WAKE_HEARD),
+                          (True, vs.LISTENING)):
+        session.capture(bytes(vg.FRAME_BYTES), speech, 10080)
+        assert session.state == state
+    core = vs.ListenSession(vs.SessionOptions(speech_start_frames=1, speech_start_window=1))
+    core.wake(0)
+    core.capture(bytes(vg.FRAME_BYTES), True, 80)
+    assert core.state == vs.LISTENING
+    with pytest.raises(ValueError):
+        vs.SessionOptions(speech_start_frames=5, speech_start_window=4)
+    assert settings().session_options().speech_start_frames == 3
+    assert settings(SPEECH_START_FRAMES="1").session_options().speech_start_frames == 1
+
+
+def test_tc1788_a_noisy_room_after_a_lone_wake_phrase_sends_nothing():
+    """The 5.9 case end to end with stand-ins: the wake phrase, then a room that
+    flickers just over the speech level, frame by frame: no request at all."""
+    posts, stt = Posts(), FakeStt("Hey Bruno.")
+    p = pipeline(stt=stt, post=posts, pre_roll_ms=1500)
+    room = b"".join(tone(vg.FRAME_MS, -30.0 if i % 3 == 0 else -60.0, 300.0) for i in range(60))
+    events, _ = play(p, quiet(1600) + tone(320, -22.0) + MARK + room + quiet(3200))
+    assert posts == [] and stt.audio_bytes == [] and p.counts["no_speech"] == 1
+
+
 def test_tc1788_after_a_post_bruno_s_own_reply_is_not_heard():
     wake, posts = FakeWake(), Posts()
     p = pipeline(wake, post=posts, hold_after_post_ms=3000)
@@ -1457,7 +1515,8 @@ def test_tc1799_the_only_files_written_are_configuration_and_state():
         for forbidden in ("pickle", "shelve", "sqlite3", "logging", "soundfile", "sounddevice", "tempfile.NamedTemporaryFile"):
             assert not re.search(r"^\s*(import|from)\s+" + re.escape(forbidden.split(".")[0]) + r"\b", text, re.M) \
                 or forbidden.startswith("tempfile"), "%s imports %s" % (path.name, forbidden)
-    assert set(writers) == {"voice_engines.py", "voice_listener.py"}
+    assert set(writers) == {"voice_engines.py", "voice_listener.py", "voice_probe.py"}
+    assert writers["voice_probe.py"] == writers["voice_engines.py"]           # the probe's dummy keyword line
     assert writers["voice_engines.py"] == ['with open(keywords_path, "w", encoding="utf-8", newline="\\n") as handle:']
     assert sorted(writers["voice_listener.py"]) == sorted([
         'with open(tmp, "w", encoding="utf-8") as handle:',                       # the status file
@@ -1529,6 +1588,37 @@ def test_tc1807_levels_reads_the_room_as_numbers_only_and_behind_the_same_locks(
     assert made[0].starts == 1 and made[0].stops == 1 and made[0].query == "?audio"
     assert made[0].name == "homehub-voice-levels-livingroom"         # never the running listener's own reader
     assert vl.percentile([], 50) is None and vl.percentile([3.0, 1.0, 2.0], 50) == 2.0
+
+
+def test_tc1807_measure_and_clips_remove_the_work_folder_they_made(tmp_path, monkeypatch):
+    """2026-11-13: every `measure` left /tmp/voice-listener-* (with keywords.txt) behind."""
+    made = []
+
+    def fake(*args):
+        work = args[-1]
+        Path(work, "keywords.txt").write_text("x", encoding="utf-8")
+        made.append(work)
+        return 0
+    monkeypatch.setattr(vl, "measure", fake)
+    monkeypatch.setattr(vl, "clips", fake)
+    monkeypatch.setattr(vl.tempfile, "mkdtemp", lambda prefix="": str(Path(tmp_path, prefix + "x").mkdir() or
+                                                                     Path(tmp_path, prefix + "x")))
+    env = write_env(tmp_path)
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav"]) == 0
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "clips", "--wav", "x.wav"]) == 0
+    assert len(made) == 2 and not any(Path(w).exists() for w in made)
+
+    def failing(*args):
+        made.append(args[-1])
+        raise vl.Invalid("no")
+    monkeypatch.setattr(vl, "measure", failing)
+    assert vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav"]) == vl.EXIT_REFUSED
+    assert not Path(made[-1]).exists()
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    monkeypatch.setattr(vl, "measure", fake)
+    vl.main(["--env-file", env, "--camera", "livingroom", "measure", "--wav", "x.wav", "--work-dir", str(kept)])
+    assert (kept / "keywords.txt").exists()                        # a folder the caller named is the caller's
 
 
 # ── TC-1803 the cost verdict ─────────────────────────────────────────────────

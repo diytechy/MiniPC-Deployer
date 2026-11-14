@@ -1642,3 +1642,30 @@ def test_tc1803_cost_is_reader_plus_listener_against_the_armed_budget(tmp_path, 
     monkeypatch.setattr(vl.door_relay, "cost", lambda g, s: {"detector": {"cpu_pct_one_core": 1.0},
                                                              "decoder": {"missing": "x"}})
     assert vl.cost(write_env(tmp_path), "livingroom", 60) == 1      # not hearing is not a pass
+
+
+# ── TC-1812 the living room's one CPU budget ─────────────────────────────────
+
+
+def test_tc1812_the_room_s_services_and_their_containers_share_one_slice_under_a_core(tmp_path):
+    """HomeHub DECISIONS_RATIFIED 2026-11-13: presence, the listener, the reader and
+    the relay together under 100 % of one core. The two units run in
+    system-<camera>.slice, their containers are put under it by docker, and the
+    slice's quota leaves the relay's own 3 % budget inside the core."""
+    import camera_presence as cp
+    slice_text = (STACK / "camera-presence" / "system-livingroom.slice").read_text(encoding="utf-8")
+    assert "\r" not in slice_text
+    for line in ("[Slice]", "CPUAccounting=true", "CPUQuota=97%", "CPUQuotaPeriodSec=1s"):
+        assert re.search("^" + re.escape(line) + "$", slice_text, re.M), line
+    presence_unit = (STACK / "camera-presence" / "homehub-camera-presence@.service").read_text(encoding="utf-8")
+    for unit in (unit_text(), presence_unit):
+        assert re.search(r"^Slice=system-%i\.slice$", unit, re.M)
+    assert re.search(r"^CPUQuota=75%$", presence_unit, re.M)       # presence's own ceiling stays inside it
+    import camera_relay
+    relay = camera_relay.CameraRelaySettings(relay_env(tmp_path), "livingroom")
+    for argv, _payload in (vl.decoder_command(relay, "livingroom"), cp.decoder_command(relay, "livingroom")):
+        at = argv.index("--cgroup-parent")
+        assert argv[at + 1] == "system-livingroom.slice" and argv.index("--entrypoint") > at
+    reader, _ = vl.decoder_command(relay, "livingroom")
+    assert reader[reader.index("--cpus") + 1] == "0.05"
+

@@ -356,7 +356,8 @@ def decoder_command(relay: camera_relay.CameraRelaySettings, camera: str, query:
     return door_relay.relay_consumer(
         asking, name or container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-fflags", "nobuffer"],
         ["-vn", "-sn", "-dn", "-ac", "1", "-ar", str(vg.SAMPLE_RATE), "-f", "s16le", "pipe:1"],
-        docker_extra=["--cpus", "0.05", "--cpu-shares", "2"], timeout_us=10000000)
+        docker_extra=["--cpus", "0.05", "--cpu-shares", "2"] + camera_presence.room_slice(camera),
+        timeout_us=10000000)
 
 
 class FrameQueue:

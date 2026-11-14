@@ -864,6 +864,13 @@ def container_name(camera: str) -> str:
     return "homehub-camera-presence-%s" % camera
 
 
+def room_slice(camera: str) -> List[str]:
+    """docker's --cgroup-parent for this camera's containers: the room's one CPU
+    budget (system-<camera>.slice, which the unit itself runs in; HomeHub
+    DECISIONS_RATIFIED 2026-11-13). Implements: LLR-1558."""
+    return ["--cgroup-parent", "system-%s.slice" % camera]
+
+
 def decoder_command(relay: camera_relay.CameraRelaySettings, camera: str, fps: float = 0.5):
     """The room decoder: video only, FPS frames a second, 640x360 RGB24 on stdout.
 
@@ -873,7 +880,7 @@ def decoder_command(relay: camera_relay.CameraRelaySettings, camera: str, fps: f
         relay, container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-fflags", "nobuffer"],
         ["-an", "-sn", "-dn", "-vf", "fps=%g,scale=%d:%d:flags=area" % (fps, FRAME_W, FRAME_H),
          "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
-        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"], timeout_us=10000000)
+        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"] + room_slice(camera), timeout_us=10000000)
 
 
 def couch_container_name(camera: str) -> str:
@@ -893,7 +900,7 @@ def couch_decoder_command(main: camera_relay.CameraRelaySettings, camera: str, c
         main, couch_container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-skip_frame", "nokey"],
         ["-an", "-sn", "-dn", "-vf", vf, "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo",
          "pipe:1"],
-        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"], timeout_us=10000000)
+        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"] + room_slice(camera), timeout_us=10000000)
 
 
 def load(env_file: str, camera: str) -> Tuple[PresenceSettings, camera_relay.CameraRelaySettings]:

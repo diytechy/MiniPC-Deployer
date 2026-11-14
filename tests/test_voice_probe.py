@@ -324,3 +324,24 @@ def test_tc1813_the_evaluator_decodes_only_through_pipes(tmp_path):
     assert "pipe:0" in text and "pipe:1" in text and "-show-text" not in text
     assert vwe.ffmpeg_path_arg("C:/x/ffmpeg.exe", "/mnt/c/Users/a/b.m4a") == "C:\\Users\\a\\b.m4a"
     assert vwe.ffmpeg_path_arg("/usr/bin/ffmpeg", "/mnt/c/Users/a/b.m4a") == "/mnt/c/Users/a/b.m4a"
+
+
+def test_tc1809_review_fixes_variants_a_missed_schedule_and_the_reference_shape(tmp_path, monkeypatch, capsys):
+    """DeepSeek 2026-11-14: gate variants take true/false; 'shipped' and repeated names are refused;
+    a capture in which the schedule is not found exits 1 and says so; bands are checked."""
+    s = vl.ListenerSettings({}, "livingroom")
+    assert vl.probe_variants(s, {}, ["nogate:GATE=false"])["nogate"].gate is False
+    for specs in (["shipped:WAKE_MAX_PATHS=8"], ["a:WAKE_MAX_PATHS=8", "a:WAKE_PRIME_MS=0"]):
+        with pytest.raises(vl.Invalid):
+            vl.probe_variants(s, {}, specs)
+    whole, ref = schedule()
+    env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
+    FakeRelayAudio.capture = (np.random.RandomState(3).randn(20 * RATE) * 0.001).astype(np.float32)
+    code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref))
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 1 and out["schedule_found"] is False
+    for bad in (dict(ref, bands=[{"0-150": "x"}]), dict(ref, events=[dict(ref["events"][0], played_dbfs="loud")])):
+        with pytest.raises(vl.Invalid):
+            vl.read_reference(json.dumps(bad))
+    code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), source_wav=str(tmp_path / "missing.wav"))
+    assert code == vl.EXIT_REFUSED

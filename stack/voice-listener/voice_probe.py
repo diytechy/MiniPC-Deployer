@@ -349,8 +349,11 @@ def denoise(x, floor_frames: int = 25, over: float = 1.5, keep: float = 0.15, si
         out[i * hop:i * hop + size] += frames[i]
         norm[i * hop:i * hop + size] += window * window
     out /= np.maximum(norm, 1e-6)
-    spec[:] = 0
-    return out.astype(np.float32)
+    for array in (spec, frames, mag, gain):
+        array.fill(0)
+    result = out.astype(np.float32)
+    out.fill(0)
+    return result
 
 
 FRONT_ENDS = {
@@ -410,13 +413,21 @@ class WindowScorer:
                 now += vg.FRAME_MS
                 recorder.now_ms = now
                 frame = bytearray(pcm[at:at + vg.FRAME_BYTES])
-                for event in pipeline.feed(frame, now):
-                    if event.get("show") == vs.SHOW_LISTENING:
-                        fired_at.append(now - lead_ms)
-                vg.wipe_bytes(frame)
+                try:
+                    for event in pipeline.feed(frame, now):
+                        if event.get("show") == vs.SHOW_LISTENING:
+                            fired_at.append(now - lead_ms)
+                finally:
+                    vg.wipe_bytes(frame)
             recorder.finish()
-            scores = [self.sweep.score(to_float(e["audio"])) for e in recorder.epochs
-                      if score and len(e["audio"])]          # type: ignore[arg-type]
+            scores = []
+            for epoch in recorder.epochs:
+                if score and len(epoch["audio"]):          # type: ignore[arg-type]
+                    x = to_float(epoch["audio"])
+                    try:
+                        scores.append(self.sweep.score(x))
+                    finally:
+                        x.fill(0)
         finally:
             recorder.wipe()
             pipeline.disarm()
@@ -435,11 +446,17 @@ def refine_lag(capture, source, coarse: int, search: int = 1600) -> int:
     hi = min(len(capture), coarse + len(source) + search)
     seg = capture[lo:hi].astype(np.float64)
     src = source.astype(np.float64)
-    if len(seg) < len(src):
-        return coarse
-    size = 1 << int(math.ceil(math.log2(len(seg) + len(src))))
-    corr = np.fft.irfft(np.fft.rfft(seg, size) * np.conj(np.fft.rfft(src, size)), size)[:len(seg) - len(src) + 1]
-    return lo + int(np.argmax(np.abs(corr)))
+    try:
+        if len(seg) < len(src) or not len(src):
+            return coarse
+        size = 1 << int(math.ceil(math.log2(len(seg) + len(src))))
+        corr = np.fft.irfft(np.fft.rfft(seg, size) * np.conj(np.fft.rfft(src, size)), size)[:len(seg) - len(src) + 1]
+        best = lo + int(np.argmax(np.abs(corr)))
+        corr.fill(0)
+        return best
+    finally:
+        seg.fill(0)                 # a copy of the room
+        src.fill(0)
 
 
 def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str, object]:
@@ -451,7 +468,8 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
     np = _np()
     n = len(source)
     seg = capture[offset:offset + n].astype(np.float64)
-    if len(seg) < n // 2:
+    if len(seg) < max(vg.SAMPLE_RATE, n // 2):
+        seg.fill(0)
         return {}
     src = source[:len(seg)].astype(np.float64)
     size = 1 << int(math.ceil(math.log2(len(seg) * 2)))
@@ -459,10 +477,11 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
     C = np.fft.rfft(seg, size)
     power = np.abs(S) ** 2
     H = C * np.conj(S) / (power + 1e-3 * power.mean())
-    h = np.fft.irfft(H, size)
+    full = np.fft.irfft(H, size)
     keep = int(ir_ms * vg.SAMPLE_RATE / 1000)
     pre = int(0.02 * vg.SAMPLE_RATE)
-    h = np.concatenate([h[-pre:], h[:keep]])          # 20 ms before the alignment point too
+    h = np.concatenate([full[-pre:], full[:keep]])    # 20 ms before the alignment point too
+    full.fill(0)
     peak = int(np.argmax(np.abs(h)))
     energy = h * h
     w = int(0.0025 * vg.SAMPLE_RATE)
@@ -489,10 +508,12 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
 def mask_from_envelope(env, env_ms: int, frames: int, over_db: float = 15.0):
     """Per-80 ms-frame speech mask from a source envelope: within `over_db` of its loudest."""
     np = _np()
+    out = np.zeros(frames, dtype=bool)
+    if not len(env) or env_ms <= 0 or vg.FRAME_MS % env_ms:
+        return out
     e = 20.0 * np.log10(np.maximum(np.asarray(env, dtype=np.float64), 1e-6))
     on = e >= e.max() - over_db
     step = vg.FRAME_MS // env_ms
-    out = np.zeros(frames, dtype=bool)
     for i in range(min(frames, len(on) // step)):
         out[i] = bool(on[i * step:(i + 1) * step].any())
     return out
@@ -550,43 +571,48 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
         before = window(capture, start - vg.SAMPLE_RATE, start - vg.SAMPLE_RATE // 10)
         after1 = window(capture, end + vg.SAMPLE_RATE * 3 // 10, end + vg.SAMPLE_RATE * 13 // 10)
         after3 = window(capture, end + vg.SAMPLE_RATE * 3, end + vg.SAMPLE_RATE * 4)
-        lv = frame_levels(clip)
-        ev_env = src_env[int(event["start_ms"]) // env_ms:int(event["end_ms"]) // env_ms]
-        mask = mask_from_envelope(ev_env, env_ms, len(lv)) if len(ev_env) else np.zeros(len(lv), dtype=bool)
-        p = 10.0 ** (lv / 10.0) if len(lv) else np.zeros(0)
-        speech_db = db(float(p[mask].mean())) if mask.any() else None
-        room_db = db(float((before.astype(np.float64) ** 2).mean())) if len(before) else None
-        row = {"label": event.get("label", "event-%d" % (index + 1)), "kind": event.get("kind", "other"),
-               "speech_dbfs": round(speech_db, 1) if speech_db is not None else None,
-               "room_before_dbfs": round(room_db, 1) if room_db is not None else None,
-               "snr_db": round(speech_db - room_db, 1) if speech_db is not None and room_db is not None else None,
-               "room_after_0_3s_dbfs": round(db(float((after1.astype(np.float64) ** 2).mean())), 1),
-               "room_after_3s_dbfs": round(db(float((after3.astype(np.float64) ** 2).mean())), 1),
-               "clipped_pct": clipped_pct(clip), "bands_dbfs": band_db(clip),
-               "room_bands_dbfs": band_db(before)}   # type: Dict[str, object]
-        if index < len(played_bands) and played_bands[index]:
-            row["bands_change_db"] = {k: round(row["bands_dbfs"][k] - v, 1)        # type: ignore[index]
-                                      for k, v in played_bands[index].items()}       # type: ignore[union-attr]
-        if speech_db is not None and event.get("played_dbfs") is not None:
-            row["gain_db"] = round(speech_db - float(event["played_dbfs"]), 1)
-        if scorers:
-            ctx = window(capture, start - lead_ms * vg.SAMPLE_RATE // 1000, end + tail_ms * vg.SAMPLE_RATE // 1000)
-            scores = {}
-            for name, scorer in scorers.items():
-                for fe in front_ends:
-                    shaped = FRONT_ENDS[fe](ctx)
-                    pcm = pcm_of(shaped)
-                    got = scorer.run(pcm, lead_ms, score=row["kind"] == "wake")
-                    vg.wipe_bytes(pcm)
-                    shaped.fill(0)
-                    key = name if fe == "none" else "%s+%s" % (name, fe)
-                    scores[key] = {"fired": got["fired"], "score": got["score"], "fire_ms": got["fire_ms"]}
-                    if row["kind"] != "wake" and got["fired"]:
-                        fires_outside[key] = fires_outside.get(key, 0) + got["fires"]
-            ctx.fill(0)
-            row["wake"] = scores
-        for array in (clip, before, after1, after3):
-            array.fill(0)
+        ctx = None
+        try:
+            lv = frame_levels(clip)
+            ev_env = src_env[int(event["start_ms"]) // env_ms:int(event["end_ms"]) // env_ms]
+            mask = mask_from_envelope(ev_env, env_ms, len(lv)) if len(ev_env) else np.zeros(len(lv), dtype=bool)
+            p = 10.0 ** (lv / 10.0) if len(lv) else np.zeros(0)
+            speech_db = db(float(p[mask].mean())) if mask.any() else None
+            room_db = db(float((before.astype(np.float64) ** 2).mean())) if len(before) else None
+            row = {"label": event.get("label", "event-%d" % (index + 1)), "kind": event.get("kind", "other"),
+                   "speech_dbfs": round(speech_db, 1) if speech_db is not None else None,
+                   "room_before_dbfs": round(room_db, 1) if room_db is not None else None,
+                   "snr_db": round(speech_db - room_db, 1) if speech_db is not None and room_db is not None else None,
+                   "room_after_0_3s_dbfs": round(db(float((after1.astype(np.float64) ** 2).mean())), 1),
+                   "room_after_3s_dbfs": round(db(float((after3.astype(np.float64) ** 2).mean())), 1),
+                   "clipped_pct": clipped_pct(clip), "bands_dbfs": band_db(clip),
+                   "room_bands_dbfs": band_db(before)}   # type: Dict[str, object]
+            if index < len(played_bands) and played_bands[index]:
+                row["bands_change_db"] = {k: round(row["bands_dbfs"][k] - v, 1)        # type: ignore[index]
+                                          for k, v in played_bands[index].items()        # type: ignore[union-attr]
+                                          if k in row["bands_dbfs"]}                     # type: ignore[operator]
+            if speech_db is not None and event.get("played_dbfs") is not None:
+                row["gain_db"] = round(speech_db - float(event["played_dbfs"]), 1)
+            if scorers:
+                ctx = window(capture, start - lead_ms * vg.SAMPLE_RATE // 1000, end + tail_ms * vg.SAMPLE_RATE // 1000)
+                scores = {}
+                for name, scorer in scorers.items():
+                    for fe in front_ends:
+                        shaped = FRONT_ENDS[fe](ctx)            # always a new array, never ctx itself
+                        pcm = pcm_of(shaped)
+                        try:
+                            got = scorer.run(pcm, lead_ms, score=row["kind"] == "wake")
+                        finally:
+                            vg.wipe_bytes(pcm)
+                            shaped.fill(0)
+                        key = name if fe == "none" else "%s+%s" % (name, fe)
+                        scores[key] = {"fired": got["fired"], "score": got["score"], "fire_ms": got["fire_ms"]}
+                        if row["kind"] != "wake" and got["fired"]:
+                            fires_outside[key] = fires_outside.get(key, 0) + got["fires"]
+                row["wake"] = scores
+        finally:
+            for array in (clip, before, after1, after3) + ((ctx,) if ctx is not None else ()):
+                array.fill(0)
         result["events"].append(row)                     # type: ignore[union-attr]
     if scorers:
         summary = {}

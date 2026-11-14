@@ -1126,7 +1126,8 @@ def levels(env_file: str, camera: str, seconds: float, sleep: Callable[[float], 
 # ── a known clip through the room, scored (numbers only) ─────────────────────
 
 PROBE_MAX_SEC = 300
-VARIANT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,23}(:[A-Z][A-Z0-9_]*=[-0-9.^A-Z ']*(;[A-Z][A-Z0-9_]*=[-0-9.^A-Z ']*)*)?")
+PROBE_MIN_CORRELATION = 0.3       # below it the schedule was not found in the capture: the run says so and exits 1
+VARIANT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,23}(:[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*(;[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*)*)?")
 
 
 def read_reference(text: str) -> Dict[str, object]:
@@ -1139,9 +1140,9 @@ def read_reference(text: str) -> Dict[str, object]:
     if not isinstance(doc, dict) or doc.get("schema") != "voice-probe-reference/1":
         raise Invalid("the reference is not schema voice-probe-reference/1")
     env, events = doc.get("envelope"), doc.get("events")
-    if not isinstance(env, list) or not 10 <= len(env) <= 20000 or \
+    if not isinstance(env, list) or not 10 <= len(env) <= 40000 or \
             any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in env):
-        raise Invalid("the reference's envelope must be 10 to 20000 numbers")
+        raise Invalid("the reference's envelope must be 10 to 40000 numbers")
     if not isinstance(events, list) or not 1 <= len(events) <= 200:
         raise Invalid("the reference must name 1 to 200 events")
     for event in events:
@@ -1151,6 +1152,14 @@ def read_reference(text: str) -> Dict[str, object]:
             raise Invalid("each reference event needs start_ms < end_ms, kind wake|other and a plain label")
     if doc.get("env_ms") not in (10, 20, 40, 80):
         raise Invalid("the reference's env_ms must be 10, 20, 40 or 80")
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    for event in events:
+        if event.get("played_dbfs") is not None and not number(event["played_dbfs"]):
+            raise Invalid("an event's played_dbfs must be a number")
+    bands = doc.get("bands") or []
+    if not isinstance(bands, list) or any(b and (not isinstance(b, dict) or not all(number(v) for v in b.values()))
+                                          for b in bands):
+        raise Invalid("the reference's bands must be a list of {band: dB}")
     return doc
 
 
@@ -1161,10 +1170,12 @@ def probe_variants(s: ListenerSettings, env: Dict[str, str], specs: Sequence[str
         if not VARIANT_RE.fullmatch(spec):
             raise Invalid("a variant is name:KNOB=VALUE;KNOB=VALUE (wake and gate knobs)")
         name, _, body = spec.partition(":")
+        if name in out:
+            raise Invalid("a variant's name must be unique and not 'shipped'")
         over = dict(env)
         for item in filter(None, body.split(";")):
             key, _, value = item.partition("=")
-            if not key.startswith(("WAKE_", "GATE_", "NOISE_", "SPEECH_")):
+            if key != "GATE" and not key.startswith(("WAKE_", "GATE_", "NOISE_", "SPEECH_")):
                 raise Invalid("a variant may change only WAKE_, GATE_, NOISE_ and SPEECH_ knobs")
             over[knob(s.camera, key)] = value
         out[name] = ListenerSettings(over, s.camera)
@@ -1194,9 +1205,8 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         if any(fe not in vpr.FRONT_ENDS for fe in front_ends):
             raise Invalid("--front-end must be one of %s" % ", ".join(sorted(vpr.FRONT_ENDS)))
         settings_by_name = probe_variants(s, env, variants)
-        source = None
-        if source_wav:
-            source = vpr.to_float(read_wav(source_wav))
+        if source_wav and wav_problem(source_wav):
+            raise Invalid("--source-wav %s" % wav_problem(source_wav))
     except Invalid as exc:
         return refuse(camera, str(exc))
     locked = [r for r in refusals(s, env) if TOKEN_KEY not in r and PORT_KEY not in r and PEER_KEY not in r]
@@ -1210,12 +1220,18 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         return refuse(camera, str(exc))
     work = work_dir or tempfile.mkdtemp(prefix="voice-probe-")
     capture = bytearray()
-    held = None
+    held = source = None
     try:
         try:
             scorers = (build or build_probe_scorers)(settings_by_name, work)
+            if source_wav:               # the played schedule itself: synthetic speech only
+                raw = bytearray(read_wav(source_wav))
+                source = vpr.to_float(raw)
+                vg.wipe_bytes(raw)
         except (ve.Invalid, Invalid) as exc:
             return refuse(camera, str(exc))
+        except (wave.Error, EOFError, OSError) as exc:
+            return refuse(camera, "--source-wav could not be read (%s)" % type(exc).__name__)
         except ImportError as exc:
             return refuse(camera, "the voice runtime is not importable (%s)" % exc.name)
         source_audio = RelayAudio(relay, camera, s.relay_query, name="homehub-voice-probe-%s" % camera)
@@ -1247,8 +1263,14 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
             source.fill(0)
         if not work_dir:
             shutil.rmtree(work, ignore_errors=True)
-    door_relay.emit(dict(result, camera=camera, variants=sorted(settings_by_name), front_ends=list(front_ends)))
-    return 0 if result.get("seconds_heard") else 1
+    found = bool(result.get("seconds_heard")) and float(result.get("envelope_correlation") or 0) >= PROBE_MIN_CORRELATION
+    door_relay.emit(dict(result, camera=camera, variants=sorted(settings_by_name), front_ends=list(front_ends),
+                         schedule_found=found))
+    if not found:
+        mc.log("voice listener [%s]: probe - the played schedule was not found in what was heard (envelope "
+               "correlation under %.2f); the numbers above do not describe it" % (camera, PROBE_MIN_CORRELATION),
+               warning=True)
+    return 0 if found else 1
 
 
 def build_probe_scorers(settings_by_name: Dict[str, ListenerSettings], work: str):

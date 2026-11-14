@@ -345,3 +345,17 @@ def test_tc1809_review_fixes_variants_a_missed_schedule_and_the_reference_shape(
             vl.read_reference(json.dumps(bad))
     code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), source_wav=str(tmp_path / "missing.wav"))
     assert code == vl.EXIT_REFUSED
+
+
+def test_tc1808_each_event_is_found_again_when_the_capture_drifts():
+    """2026-11-14 on the hub: later events of a schedule fell beside their windows (the relay's audio is not
+    sample-locked to MINI-SERV's player). With 0.7 s of extra time before the second event, the second and
+    third are still found and their shift is reported."""
+    whole, ref = schedule()
+    cut = ref["events"][1]["start_ms"] * RATE // 1000 - RATE // 2
+    drifted = np.concatenate([whole[:cut], np.zeros(int(0.7 * RATE), np.float32), whole[cut:]])
+    got = vpr.analyse_capture(room(drifted, delay=3 * RATE, noise_dbfs=-70), ref)
+    shifts = [e["shift_ms"] for e in got["events"]]
+    assert abs((shifts[1] - shifts[0]) - 700) <= 40 and abs(shifts[2] - shifts[1]) <= 40, shifts   # relative: the whole-schedule fit may sit on either side
+    assert all(e["snr_db"] > 20 for e in got["events"])
+    assert all(e["local_correlation"] > 0.5 for e in got["events"])

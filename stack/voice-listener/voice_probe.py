@@ -36,6 +36,8 @@ import voice_gate as vg
 # The bands the EntertainmentPC lane U diagnostic used, so the two read alike.
 BANDS = ((0, 150), (150, 500), (500, 1500), (1500, 4000), (4000, 8000))
 ENV_MS = 20                       # envelope resolution for finding a clip in a capture
+LOCAL_SEARCH_MS = 2000            # each event is found again within this of where the schedule puts it
+LOCAL_MIN_CORRELATION = 0.5       # below it an event keeps the running correction
 PROBE_LABEL = "PROBE"
 # A keyword nobody in a living room says, so the spotter's own file never
 # competes with the phrase under test (the threshold is per stream, below).
@@ -566,9 +568,22 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
         result["channel"] = channel_estimate(capture, source, offset)
     played_bands = reference.get("bands") or []
     fires_outside = {}   # type: Dict[str, int]
+    step = env_ms * vg.SAMPLE_RATE // 1000
+    shift = 0                                         # samples: the last event's local correction carries on
     for index, event in enumerate(reference["events"]):     # type: ignore[union-attr]
-        start = offset + int(event["start_ms"]) * vg.SAMPLE_RATE // 1000
-        end = offset + int(event["end_ms"]) * vg.SAMPLE_RATE // 1000
+        # The capture's timeline can drift or drop against the schedule's (the relay's audio is not
+        # sample-locked to MINI-SERV's player), so each event is found again within +-LOCAL_SEARCH_MS of where
+        # the whole-schedule alignment (plus the previous event's correction) puts it, by its own envelope.
+        e0, e1 = int(event["start_ms"]) // env_ms, int(event["end_ms"]) // env_ms
+        lo_ms = int(event["start_ms"]) - LOCAL_SEARCH_MS
+        expected = offset + shift + lo_ms * vg.SAMPLE_RATE // 1000
+        local_lag, local_corr = align(cap_env[max(0, expected // step):max(0, expected // step) + (e1 - e0)
+                                              + 2 * LOCAL_SEARCH_MS // env_ms], src_env[e0:e1])
+        if local_corr >= LOCAL_MIN_CORRELATION and expected >= 0:
+            shift = expected // step * step + local_lag * step - (offset + int(event["start_ms"]) * vg.SAMPLE_RATE
+                                                                  // 1000)
+        start = offset + shift + int(event["start_ms"]) * vg.SAMPLE_RATE // 1000
+        end = offset + shift + int(event["end_ms"]) * vg.SAMPLE_RATE // 1000
         clip = window(capture, start, end)
         before = window(capture, start - vg.SAMPLE_RATE, start - vg.SAMPLE_RATE // 10)
         after1 = window(capture, end + vg.SAMPLE_RATE * 3 // 10, end + vg.SAMPLE_RATE * 13 // 10)
@@ -582,6 +597,7 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
             speech_db = db(float(p[mask].mean())) if mask.any() else None
             room_db = db(float((before.astype(np.float64) ** 2).mean())) if len(before) else None
             row = {"label": event.get("label", "event-%d" % (index + 1)), "kind": event.get("kind", "other"),
+                   "shift_ms": round(1000.0 * shift / vg.SAMPLE_RATE), "local_correlation": local_corr,
                    "speech_dbfs": round(speech_db, 1) if speech_db is not None else None,
                    "room_before_dbfs": round(room_db, 1) if room_db is not None else None,
                    "snr_db": round(speech_db - room_db, 1) if speech_db is not None and room_db is not None else None,

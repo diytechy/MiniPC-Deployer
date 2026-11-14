@@ -359,3 +359,12 @@ def test_tc1808_each_event_is_found_again_when_the_capture_drifts():
     assert abs((shifts[1] - shifts[0]) - 700) <= 40 and abs(shifts[2] - shifts[1]) <= 40, shifts   # relative: the whole-schedule fit may sit on either side
     assert all(e["snr_db"] > 20 for e in got["events"])
     assert all(e["local_correlation"] > 0.5 for e in got["events"])
+
+
+def test_tc1808_an_event_near_the_capture_s_start_or_cut_off_at_its_end_is_handled():
+    whole, ref = schedule()
+    early = vpr.analyse_capture(room(whole, delay=RATE // 5, noise_dbfs=-70), ref)     # first search window before 0
+    assert early["events"][0]["shift_applied"] and abs(early["events"][0]["shift_ms"]) <= 40
+    short = room(whole, delay=RATE, noise_dbfs=-70)[:ref["events"][2]["start_ms"] * RATE // 1000 + RATE // 2]
+    cut = vpr.analyse_capture(short, ref)                                                # the last event runs off the end
+    assert cut["events"][2]["shift_applied"] is False and len(cut["events"]) == 3

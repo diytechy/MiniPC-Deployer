@@ -577,11 +577,14 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
         e0, e1 = int(event["start_ms"]) // env_ms, int(event["end_ms"]) // env_ms
         lo_ms = int(event["start_ms"]) - LOCAL_SEARCH_MS
         expected = offset + shift + lo_ms * vg.SAMPLE_RATE // 1000
-        local_lag, local_corr = align(cap_env[max(0, expected // step):max(0, expected // step) + (e1 - e0)
-                                              + 2 * LOCAL_SEARCH_MS // env_ms], src_env[e0:e1])
-        if local_corr >= LOCAL_MIN_CORRELATION and expected >= 0:
-            shift = expected // step * step + local_lag * step - (offset + int(event["start_ms"]) * vg.SAMPLE_RATE
-                                                                  // 1000)
+        origin = max(0, expected // step)             # the search window's first envelope step
+        span = cap_env[origin:origin + (e1 - e0) + 2 * LOCAL_SEARCH_MS // env_ms]
+        local_lag, local_corr, applied = 0, 0.0, False
+        if e1 > e0 and len(span) >= e1 - e0:          # the window can hold the whole event
+            local_lag, local_corr = align(span, src_env[e0:e1])
+            if local_corr >= LOCAL_MIN_CORRELATION:   # align's lag is 0..len(span)-len(event): inside the window
+                shift = (origin + local_lag) * step - (offset + int(event["start_ms"]) * vg.SAMPLE_RATE // 1000)
+                applied = True
         start = offset + shift + int(event["start_ms"]) * vg.SAMPLE_RATE // 1000
         end = offset + shift + int(event["end_ms"]) * vg.SAMPLE_RATE // 1000
         clip = window(capture, start, end)
@@ -598,6 +601,7 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
             room_db = db(float((before.astype(np.float64) ** 2).mean())) if len(before) else None
             row = {"label": event.get("label", "event-%d" % (index + 1)), "kind": event.get("kind", "other"),
                    "shift_ms": round(1000.0 * shift / vg.SAMPLE_RATE), "local_correlation": local_corr,
+                   "shift_applied": applied,
                    "speech_dbfs": round(speech_db, 1) if speech_db is not None else None,
                    "room_before_dbfs": round(room_db, 1) if room_db is not None else None,
                    "snr_db": round(speech_db - room_db, 1) if speech_db is not None and room_db is not None else None,

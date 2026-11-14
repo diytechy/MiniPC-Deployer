@@ -1205,8 +1205,9 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         if any(fe not in vpr.FRONT_ENDS for fe in front_ends):
             raise Invalid("--front-end must be one of %s" % ", ".join(sorted(vpr.FRONT_ENDS)))
         settings_by_name = probe_variants(s, env, variants)
-        if source_wav and wav_problem(source_wav):
-            raise Invalid("--source-wav %s" % wav_problem(source_wav))
+        problem = wav_problem(source_wav) if source_wav else None
+        if problem:
+            raise Invalid("--source-wav %s" % problem)
     except Invalid as exc:
         return refuse(camera, str(exc))
     locked = [r for r in refusals(s, env) if TOKEN_KEY not in r and PORT_KEY not in r and PEER_KEY not in r]
@@ -1224,16 +1225,17 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
     try:
         try:
             scorers = (build or build_probe_scorers)(settings_by_name, work)
-            if source_wav:               # the played schedule itself: synthetic speech only
-                raw = bytearray(read_wav(source_wav))
-                source = vpr.to_float(raw)
-                vg.wipe_bytes(raw)
         except (ve.Invalid, Invalid) as exc:
             return refuse(camera, str(exc))
-        except (wave.Error, EOFError, OSError) as exc:
-            return refuse(camera, "--source-wav could not be read (%s)" % type(exc).__name__)
         except ImportError as exc:
             return refuse(camera, "the voice runtime is not importable (%s)" % exc.name)
+        if source_wav:                   # the played schedule itself: synthetic speech only
+            try:
+                raw = bytearray(read_wav(source_wav))
+            except (Invalid, wave.Error, EOFError, OSError) as exc:
+                return refuse(camera, "--source-wav could not be read (%s)" % type(exc).__name__)
+            source = vpr.to_float(raw)   # a new array (frombuffer, then astype copies)
+            vg.wipe_bytes(raw)
         source_audio = RelayAudio(relay, camera, s.relay_query, name="homehub-voice-probe-%s" % camera)
         limit = vg.bytes_for(seconds * 1000)
         mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; numbers only, nothing is "

@@ -446,17 +446,18 @@ def refine_lag(capture, source, coarse: int, search: int = 1600) -> int:
     hi = min(len(capture), coarse + len(source) + search)
     seg = capture[lo:hi].astype(np.float64)
     src = source.astype(np.float64)
+    corr = None
     try:
         if len(seg) < len(src) or not len(src):
             return coarse
         size = 1 << int(math.ceil(math.log2(len(seg) + len(src))))
         corr = np.fft.irfft(np.fft.rfft(seg, size) * np.conj(np.fft.rfft(src, size)), size)[:len(seg) - len(src) + 1]
-        best = lo + int(np.argmax(np.abs(corr)))
-        corr.fill(0)
-        return best
+        return lo + int(np.argmax(np.abs(corr)))
     finally:
         seg.fill(0)                 # a copy of the room
         src.fill(0)
+        if corr is not None:
+            corr.fill(0)
 
 
 def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str, object]:
@@ -471,38 +472,40 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
     if len(seg) < max(vg.SAMPLE_RATE, n // 2):
         seg.fill(0)
         return {}
-    src = source[:len(seg)].astype(np.float64)
-    size = 1 << int(math.ceil(math.log2(len(seg) * 2)))
-    S = np.fft.rfft(src, size)
-    C = np.fft.rfft(seg, size)
-    power = np.abs(S) ** 2
-    H = C * np.conj(S) / (power + 1e-3 * power.mean())
-    full = np.fft.irfft(H, size)
-    keep = int(ir_ms * vg.SAMPLE_RATE / 1000)
-    pre = int(0.02 * vg.SAMPLE_RATE)
-    h = np.concatenate([full[-pre:], full[:keep]])    # 20 ms before the alignment point too
-    full.fill(0)
-    peak = int(np.argmax(np.abs(h)))
-    energy = h * h
-    w = int(0.0025 * vg.SAMPLE_RATE)
-    direct = float(energy[max(0, peak - w):peak + w + 1].sum())
-    late = float(energy[peak + w + 1:].sum())
-    e50 = float(energy[max(0, peak - w):peak + int(0.05 * vg.SAMPLE_RATE)].sum())
-    after50 = float(energy[peak + int(0.05 * vg.SAMPLE_RATE):].sum())
-    tail = energy[peak:]
-    schroeder = np.cumsum(tail[::-1])[::-1]
-    schroeder_db = 10.0 * np.log10(np.maximum(schroeder / max(schroeder[0], 1e-20), 1e-12))
-    below10 = np.nonzero(schroeder_db <= -10.0)[0]
-    edt = (6.0 * below10[0] / vg.SAMPLE_RATE) if len(below10) else None
-    out = {"drr_db": round(db(direct) - db(late), 1) if late > 0 else None,
-           "c50_db": round(db(e50) - db(after50), 1) if after50 > 0 else None,
-           "edt_s": round(edt, 2) if edt is not None else None,
-           "peak_ms": round(1000.0 * (peak - pre) / vg.SAMPLE_RATE, 1)}
-    for array in (h, energy, seg, src):
-        array.fill(0)
-    H[:] = 0
-    C[:] = 0
-    return out
+    src = H = C = full = h = energy = None
+    try:
+        src = source[:len(seg)].astype(np.float64)
+        size = 1 << int(math.ceil(math.log2(len(seg) * 2)))
+        S = np.fft.rfft(src, size)
+        C = np.fft.rfft(seg, size)
+        power = np.abs(S) ** 2
+        H = C * np.conj(S) / (power + 1e-3 * power.mean())
+        full = np.fft.irfft(H, size)
+        keep = int(ir_ms * vg.SAMPLE_RATE / 1000)
+        pre = int(0.02 * vg.SAMPLE_RATE)
+        h = np.concatenate([full[-pre:], full[:keep]])    # 20 ms before the alignment point too
+        full.fill(0)
+        peak = int(np.argmax(np.abs(h)))
+        energy = h * h
+        w = int(0.0025 * vg.SAMPLE_RATE)
+        direct = float(energy[max(0, peak - w):peak + w + 1].sum())
+        late = float(energy[peak + w + 1:].sum())
+        e50 = float(energy[max(0, peak - w):peak + int(0.05 * vg.SAMPLE_RATE)].sum())
+        after50 = float(energy[peak + int(0.05 * vg.SAMPLE_RATE):].sum())
+        tail = energy[peak:]
+        schroeder = np.cumsum(tail[::-1])[::-1]
+        schroeder_db = 10.0 * np.log10(np.maximum(schroeder / max(schroeder[0], 1e-20), 1e-12))
+        below10 = np.nonzero(schroeder_db <= -10.0)[0]
+        edt = (6.0 * below10[0] / vg.SAMPLE_RATE) if len(below10) else None
+        out = {"drr_db": round(db(direct) - db(late), 1) if late > 0 else None,
+               "c50_db": round(db(e50) - db(after50), 1) if after50 > 0 else None,
+               "edt_s": round(edt, 2) if edt is not None else None,
+               "peak_ms": round(1000.0 * (peak - pre) / vg.SAMPLE_RATE, 1)}
+        return out
+    finally:
+        for array in (seg, src, H, C, full, h, energy):
+            if array is not None:
+                array.fill(0)
 
 
 def mask_from_envelope(env, env_ms: int, frames: int, over_db: float = 15.0):

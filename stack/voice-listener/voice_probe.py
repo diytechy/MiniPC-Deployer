@@ -451,8 +451,8 @@ def refine_lag(capture, source, coarse: int, search: int = 1600) -> int:
         if len(seg) < len(src) or not len(src):
             return coarse
         size = 1 << int(math.ceil(math.log2(len(seg) + len(src))))
-        corr = np.fft.irfft(np.fft.rfft(seg, size) * np.conj(np.fft.rfft(src, size)), size)[:len(seg) - len(src) + 1]
-        return lo + int(np.argmax(np.abs(corr)))
+        corr = np.fft.irfft(np.fft.rfft(seg, size) * np.conj(np.fft.rfft(src, size)), size)   # the whole buffer
+        return lo + int(np.argmax(np.abs(corr[:len(seg) - len(src) + 1])))
     finally:
         seg.fill(0)                 # a copy of the room
         src.fill(0)
@@ -472,7 +472,7 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
     if len(seg) < max(vg.SAMPLE_RATE, n // 2):
         seg.fill(0)
         return {}
-    src = H = C = full = h = energy = None
+    src = H = C = full = h = energy = schroeder = None
     try:
         src = source[:len(seg)].astype(np.float64)
         size = 1 << int(math.ceil(math.log2(len(seg) * 2)))
@@ -484,7 +484,6 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
         keep = int(ir_ms * vg.SAMPLE_RATE / 1000)
         pre = int(0.02 * vg.SAMPLE_RATE)
         h = np.concatenate([full[-pre:], full[:keep]])    # 20 ms before the alignment point too
-        full.fill(0)
         peak = int(np.argmax(np.abs(h)))
         energy = h * h
         w = int(0.0025 * vg.SAMPLE_RATE)
@@ -503,7 +502,7 @@ def channel_estimate(capture, source, offset: int, ir_ms: int = 600) -> Dict[str
                "peak_ms": round(1000.0 * (peak - pre) / vg.SAMPLE_RATE, 1)}
         return out
     finally:
-        for array in (seg, src, H, C, full, h, energy):
+        for array in (seg, src, H, C, full, h, energy, schroeder):
             if array is not None:
                 array.fill(0)
 

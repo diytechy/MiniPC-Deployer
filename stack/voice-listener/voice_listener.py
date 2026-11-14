@@ -1232,10 +1232,14 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         if source_wav:                   # the played schedule itself: synthetic speech only
             try:
                 raw = bytearray(read_wav(source_wav))
-            except (Invalid, wave.Error, EOFError, OSError) as exc:
+            except Invalid as exc:
+                return refuse(camera, "--source-wav %s" % exc)
+            except (wave.Error, EOFError, OSError) as exc:
                 return refuse(camera, "--source-wav could not be read (%s)" % type(exc).__name__)
-            source = vpr.to_float(raw)   # a new array (frombuffer, then astype copies)
-            vg.wipe_bytes(raw)
+            try:
+                source = vpr.to_float(raw)   # a new array (frombuffer, then astype copies)
+            finally:
+                vg.wipe_bytes(raw)
         source_audio = RelayAudio(relay, camera, s.relay_query, name="homehub-voice-probe-%s" % camera)
         limit = vg.bytes_for(seconds * 1000)
         mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; numbers only, nothing is "

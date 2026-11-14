@@ -1440,9 +1440,12 @@ def test_tc1797_the_unit_is_knob_gated_low_priority_and_keeps_nothing():
     for line in ("Nice=19", "CPUWeight=1", "CPUQuota=100%", "MemoryMax=512M", "MemorySwapMax=0", "LimitCORE=0",
                  "NoNewPrivileges=true", "PrivateTmp=true", "ProtectHome=true", "StateDirectory=homehub-voice",
                  "RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK", "IPAddressDeny=any",
-                 "IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
+                 "IPAddressAllow=127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
                  "RuntimeDirectory=homehub-voice", "ExecStopPost=-/usr/bin/docker rm -f homehub-voice-listener-%i"):
         assert re.search("^" + re.escape(line) + "$", unit, re.M), line
+    # Explicit prefixes, not `localhost`: `systemd-run -p IPAddressAllow=localhost` is refused
+    # ("Failed to parse IP address prefix"), so the test plan's step 2.8 can copy this line as is.
+    assert "localhost" not in unit
     assert "StandardOutput" not in unit and "StandardError" not in unit      # the journal, by sd-daemon prefixes
 
 

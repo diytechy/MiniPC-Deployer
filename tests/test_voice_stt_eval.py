@@ -76,13 +76,14 @@ def test_variants_come_from_dev_misses_and_never_from_a_dev_negative_opening():
     positive = [[{"text": "Hey Brunos show games"}], [{"text": "hey brunos open music"}],
                 [{"text": "Hey Bruno show"}]]                          # the last one is already heard
     negative = [[{"text": "Hey buddy show the piano"}]]
-    got = se.learn_variants(positive, negative)
+    got = se.learn_variants(positive, negative, min_clips=2)
     assert got["names"] == []          # "brunos" is one edit from bruno: the fuzzy matcher already takes it
     positive = [[{"text": "Hey Bruners show games"}], [{"text": "hey bruners open music"}]]
-    assert "bruners" in se.learn_variants(positive, negative)["names"]
+    assert "bruners" in se.learn_variants(positive, negative, min_clips=2)["names"]
+    assert se.learn_variants(positive, negative)["names"] == []        # the default wants three clips
     negative = [[{"text": "Bruners are a kind of shoe"}]]
-    assert "bruners" not in se.learn_variants(positive, negative)["names"]
-    assert se.learn_variants(positive[:1], [])["names"] == []          # one clip is not enough
+    assert "bruners" not in se.learn_variants(positive, negative, min_clips=2)["names"]
+    assert se.learn_variants(positive[:1], [], min_clips=2)["names"] == []          # one clip is not enough
 
 
 def burst(seconds, dbfs=-20.0, seed=1):
@@ -143,18 +144,28 @@ def test_score_counts_hits_by_voice_false_wakes_and_per_hour():
     assert fuzzy["hit"] == "2/2"
 
 
-def test_matcher_is_chosen_on_dev_only_and_a_dev_false_wake_disqualifies():
+def test_hey_words_a_transducer_drops_are_learned_on_dev():
+    positive = [[{"text": "Y BRUNO SHOW MOVIES"}], [{"text": "Y BRUNO OPEN MUSIC"}]]
+    negative = [[{"text": "Hey buddy show the piano"}]]
+    got = se.learn_variants(positive, negative, min_clips=2)
+    assert got["hey"] == ["y"] and got["names"] == []
+    assert se.Matcher("strict", hey_words=got["hey"]).find(words("Y BRUNO SHOW")) == 2
+    assert se.learn_variants(positive, [[{"text": "Y bruno was here"}]], min_clips=2)["hey"] == []     # a dev negative does it too
+
+
+def test_matcher_is_chosen_on_dev_only_and_two_dev_false_wakes_disqualify():
     by_file = {"p%d" % i: {"file": "p%d" % i, "split": "dev", "kind": "positive", "voice": "david", "request": "x", "form": "pause"}
                for i in range(3)}
     by_file["t"] = {"file": "t", "split": "test", "kind": "positive", "voice": "mark", "request": "x", "form": "pause"}
-    by_file["n"] = {"file": "n", "split": "dev", "kind": "negative", "voice": "david", "request": "", "form": "nowake"}
+    for k in ("n", "n2"):
+        by_file[k] = {"file": k, "split": "dev", "kind": "negative", "voice": "david", "request": "", "form": "nowake"}
     rows = [row("p0", "room", ["hey bruno"]), row("p1", "room", ["hey bruna"]), row("p2", "room", ["hey bruna"]),
-            row("t", "room", ["hey bruno"]), row("n", "room", ["hey bruna"])]
+            row("t", "room", ["hey bruno"]), row("n", "room", ["hey bruna"]), row("n2", "room", ["hey bruna"])]
     name, _, detail = se.choose_matcher(rows, by_file)
-    assert name == "strict"                                   # fuzzy woke the dev negative
-    assert detail["fuzzy"]["dev_false_wakes"] == 1
-    rows[-1] = row("n", "room", ["hey buddy"])
-    assert se.choose_matcher(rows, by_file)[0] == "fuzzy"
+    assert name == "strict"                                   # fuzzy woke two dev negatives
+    assert detail["fuzzy"]["dev_false_wakes"] == 2
+    rows[-1] = row("n2", "room", ["hey buddy"])
+    assert se.choose_matcher(rows, by_file)[0] == "fuzzy"     # one is within the allowance
 
 
 def test_evalset_refuses_a_checkout_and_verify_catches_an_edited_clip(tmp_path):

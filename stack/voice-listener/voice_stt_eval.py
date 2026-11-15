@@ -46,6 +46,7 @@ import voice_wake_eval as vwe  # noqa: E402
 DEFAULT_CHANNELS = ("clean", "room", "camera", "camera-far", "reverb07")
 HOTWORDS = ("▁HE Y ▁B RU N O", "▁B RU N O")      # the model's own BPE spelling (sentencepiece of its bpe.model)
 MAX_SEGMENT_SEC = 20.0
+DEV_FALSE_WAKES_ALLOWED = 1     # of ~735 dev negative clip-channel rows and 19 minutes of dev program audio
 
 
 # ── matching (pure: tested without any model) ────────────────────────────────
@@ -143,16 +144,25 @@ def wake_of(segments: Sequence[Dict[str, object]], matcher: Matcher) -> Optional
 
 
 def learn_variants(dev_positive: Sequence[Sequence[Dict[str, object]]],
-                   dev_negative: Sequence[Sequence[Dict[str, object]]], min_clips: int = 2) -> Dict[str, List[str]]:
+                   dev_negative: Sequence[Sequence[Dict[str, object]]], min_clips: int = 3,
+                   edits: int = 3) -> Dict[str, List[str]]:
     """The variant list, from the DEV split only (each argument: one list of segments per clip). In every dev positive
-    the fuzzy matcher still misses, the opening words (the first five) that look like the name (within 3 edits of
-    "bruno", 3+ letters) are name candidates and the word before one is a hey candidate. A candidate is kept when it
-    comes from at least `min_clips` clips and never opens a dev negative (first six words of any segment)."""
+    the fuzzy matcher still misses, each opening word (the first five) that looks like the name (within `edits` edits
+    of "bruno", 3+ letters; "bruno" itself counts) is a name candidate, the word before it a hey candidate (4 letters
+    at most: "Y BRUNO", "aim though"), and a hey word with the next two words run together within `edits - 1` edits
+    of "bruno" a joined name ("brewno"). A candidate is kept when it comes from at least `min_clips` clips and is not
+    what a dev negative does already: a name never opens a dev negative, a hey word never stands before a name-like
+    word there (4+ letters, within `edits - 1` edits)."""
     base = Matcher("fuzzy")
     openings = set()
+    before_name = set()
     for segs in dev_negative:
         for seg in segs:
-            openings.update(normalise(str(seg.get("text", "")))[:6])
+            ws = normalise(str(seg.get("text", "")))
+            openings.update(ws[:6])
+            for i in range(len(ws) - 1):
+                if len(ws[i + 1]) >= 4 and edit_distance(ws[i + 1], BRUNO) <= edits - 1:
+                    before_name.add(ws[i])
     names, heys = {}, {}   # type: Dict[str, set], Dict[str, set]
     for n, segs in enumerate(dev_positive):
         if not segs or wake_of(segs, base) is not None:
@@ -160,14 +170,15 @@ def learn_variants(dev_positive: Sequence[Sequence[Dict[str, object]]],
         for seg in segs:
             words = normalise(str(seg.get("text", "")))[:5]
             for i, w in enumerate(words):
-                if len(w) >= 3 and w != BRUNO and edit_distance(w, BRUNO) <= 3:
-                    names.setdefault(w, set()).add(n)
+                if len(w) >= 3 and edit_distance(w, BRUNO) <= edits:
+                    if w != BRUNO and len(w) >= 4:
+                        names.setdefault(w, set()).add(n)
                     if i > 0 and words[i - 1] not in HEY_LIKE:
                         heys.setdefault(words[i - 1], set()).add(n)
-                if i + 1 < len(words) and i > 0 and words[i - 1] in HEY_LIKE and edit_distance(w + words[i + 1], BRUNO) <= 2                         and w + words[i + 1] != BRUNO:
+                if i + 1 < len(words) and i > 0 and words[i - 1] in HEY_LIKE and edit_distance(w + words[i + 1], BRUNO) <= edits - 1                         and w + words[i + 1] != BRUNO:
                     names.setdefault(w + words[i + 1], set()).add(n)
     return {"names": sorted(w for w, c in names.items() if len(c) >= min_clips and w not in openings),
-            "hey": sorted(w for w, c in heys.items() if len(c) >= min_clips and w not in openings and len(w) <= 4)}
+            "hey": sorted(w for w, c in heys.items() if len(c) >= min_clips and w not in before_name and len(w) <= 4)}
 
 
 # ── segmentation (the hub's gate) ────────────────────────────────────────────
@@ -295,7 +306,18 @@ def shard_of(items: Sequence, spec: str) -> List:
     return [x for k, x in enumerate(items) if k % int(n or 1) == int(i or 0)]
 
 
+def aac_in_chunks(pcm: bytes, kbps: int, ffmpeg: str, chunk_sec: float = 30.0, _round_trip=vwe.aac_round_trip) -> bytes:
+    """The AAC round trip of voice_wake_eval, 30 s at a time: ten minutes in one ffmpeg call through a pipe timed out
+    (120 s) on the dev PC. Each chunk is coded on its own, so the codec restarts every 30 s (a transient there, in
+    audio the false-wake streams hold only as program material)."""
+    size = int(chunk_sec * vg.SAMPLE_RATE) * vg.SAMPLE_BYTES
+    if len(pcm) <= size:
+        return _round_trip(pcm, kbps, ffmpeg)
+    return b"".join(_round_trip(pcm[i:i + size], kbps, ffmpeg) for i in range(0, len(pcm), size))
+
+
 def cmd_channels(a) -> int:
+    vwe.aac_round_trip = aac_in_chunks
     ffmpeg = vwe.find_ffmpeg(a.ffmpeg)
     clips = shard_of(load_eval(a.eval), a.shard)
     channels = [c for c in a.channel.split(",") if c]
@@ -392,8 +414,13 @@ def cmd_bench(a) -> int:
         cand.transcribe(bytes(vg.bytes_for(1000)))
         times, secs = [], []
         for c in clips:
-            pcm = read_pcm(audio_path(a.audio, "clean", c["file"]))
-            for start, seg in gate_segments(pcm, a.pre_roll_ms, a.hang_ms):
+            if a.raw:    # the bare clip, as the hub's cost test fed it (no gate, no padding): the calibration pairs
+                pcm = read_pcm(os.path.join(a.eval, str(c["file"])))
+                pieces = [(0, pcm)]
+            else:
+                pcm = read_pcm(audio_path(a.audio, "clean", c["file"]))
+                pieces = gate_segments(pcm, a.pre_roll_ms, a.hang_ms)
+            for start, seg in pieces:
                 t0 = time.perf_counter()
                 cand.transcribe(seg)
                 times.append(time.perf_counter() - t0)
@@ -437,9 +464,10 @@ def choose_matcher(rows: Sequence[Dict[str, object]], by_file: Dict[str, Dict[st
         detail[name] = {"dev_hits": sum(1 for segs in pos if wake_of(segs, m) is not None), "dev_positives": len(pos),
                         "dev_false_wakes": sum(1 for segs in neg for seg in segs
                                                if m.find(normalise(str(seg.get("text", "")))) is not None)}
-    # no dev false wake first, then the most dev hits, then the simpler matcher
-    name, m = min(options, key=lambda o: (detail[o[0]]["dev_false_wakes"] > 0, -detail[o[0]]["dev_hits"],
-                                          [n for n, _ in options].index(o[0])))
+    # at most DEV_FALSE_WAKES_ALLOWED dev false wakes (all channels, clips and streams), then the most dev hits, then
+    # the simpler matcher
+    name, m = min(options, key=lambda o: (detail[o[0]]["dev_false_wakes"] > DEV_FALSE_WAKES_ALLOWED,
+                                          -detail[o[0]]["dev_hits"], [n for n, _ in options].index(o[0])))
     detail["variants"] = learned
     return name, m, detail
 
@@ -556,6 +584,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             r.add_argument("--threads-list", default="1,2")
             r.add_argument("--clips", type=int, default=40)
+            r.add_argument("--raw", action="store_true", help="bare clips, no gate (the hub cost test's input)")
     sc = sub.add_parser("score")
     sc.add_argument("--eval", default="/mnt/x/voice-lab/eval")
     sc.add_argument("--results", required=True)

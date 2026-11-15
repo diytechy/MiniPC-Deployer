@@ -1507,12 +1507,24 @@ def test_tc1798_the_installer_takes_nothing_from_a_network_and_checks_every_byte
 # ── TC-1799 no code path writes sound ────────────────────────────────────────
 
 
+#: Dev-PC evaluation tools that live beside the modules they import (SR-178, TC-1814): they write the
+#: evaluation set and its results on the dev PC, outside every repository. Nothing the hub runs imports them.
+DEV_PC_EVAL_WRITERS = {"voice_stt_eval.py", "voice_stt_evalset.py"}
+
+
 def test_tc1799_the_only_files_written_are_configuration_and_state():
+    assert all((HOME / tool).is_file() for tool in DEV_PC_EVAL_WRITERS)   # an exemption never outlives its file
     writers = {}
     for path in sorted(HOME.glob("*.py")):
         text = path.read_text(encoding="utf-8")
         assert "\r" not in text
+        if path.name not in DEV_PC_EVAL_WRITERS:
+            for tool in DEV_PC_EVAL_WRITERS:
+                assert not re.search(r"^\s*(import|from)\s+%s\b" % re.escape(tool[:-3]), text, re.M), \
+                    "%s imports the dev-PC tool %s" % (path.name, tool)
         for number, line in enumerate(text.splitlines(), 1):
+            if path.name in DEV_PC_EVAL_WRITERS:
+                break
             if re.search(r"""open\([^)]*["'](w|wb|a|ab|x|r\+)["']|\.tofile\(|wave\.open\([^)]*["']wb["']|os\.fdopen\(""", line):
                 writers.setdefault(path.name, []).append(line.strip())
         for forbidden in ("pickle", "shelve", "sqlite3", "logging", "soundfile", "sounddevice", "tempfile.NamedTemporaryFile"):

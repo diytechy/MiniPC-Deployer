@@ -405,6 +405,74 @@ def cmd_run(a) -> int:
     return 0
 
 
+REAL_NAME = re.compile(r"^\d+-test-([a-z]+)-(pause|nopause)-(\d+)\.wav$")
+
+
+def real_room_clips(room_dir: str, lead_ms: int = 2000, tail_ms: int = 2500):
+    """(eval file, pcm) for each test positive the room-capture lane played through the amp: the usable `amp` run
+    folders of X:/voice-lab/room (not SUPERSEDED, not PARTIAL), each event cut from room.wav with `lead_ms` before
+    and `tail_ms` after it (the capture's own room noise, as the hub heard it). A clip played in two runs is taken
+    from the earlier one."""
+    out, seen = [], set()
+    for run in sorted(os.listdir(room_dir)):
+        folder = os.path.join(room_dir, run)
+        ap = os.path.join(folder, "alignment.json")
+        if not os.path.exists(ap) or os.path.exists(os.path.join(folder, "SUPERSEDED.txt")) \
+                or os.path.exists(os.path.join(folder, "PARTIAL.txt")):
+            continue
+        with open(ap, encoding="utf-8") as handle:
+            al = json.load(handle)
+        if al.get("mode") != "amp":
+            continue
+        pcm = read_pcm(os.path.join(folder, "room.wav"))
+        for ev in al.get("events", []):
+            m = REAL_NAME.match(str(ev.get("file", "")))
+            if not m or not ev.get("in_capture"):
+                continue
+            file = "clips/%s/%s-%s.wav" % (m.group(1), m.group(2), m.group(3))
+            if file in seen:
+                continue
+            seen.add(file)
+            a0 = max(0, int((ev["room_start_ms"] - lead_ms) * 32)) // 2 * 2
+            a1 = min(len(pcm), int((ev["room_end_ms"] + tail_ms) * 32)) // 2 * 2
+            out.append((file, pcm[a0:a1]))
+    return out
+
+
+def cmd_roomreal(a) -> int:
+    """The candidate over the real room's captures (the room-capture lane's offline second round)."""
+    work = a.work or os.path.join(os.path.dirname(os.path.abspath(a.out)), "work")
+    os.makedirs(work, exist_ok=True)
+    kws = a.engine.startswith("kws")
+    if kws:
+        import voice_listener as vl
+        env = {"CAMERA_LIVINGROOM_LISTENER_MODEL_DIR": a.kws_models, "CAMERA_LIVINGROOM_LISTENER_WAKE_THRESHOLD": "0.25",
+               "CAMERA_LIVINGROOM_LISTENER_WAKE_TOKENS": "^HE Y ^B RU N O", "CAMERA_LIVINGROOM_LISTENER_GATE": "true",
+               "CAMERA_LIVINGROOM_LISTENER_PRE_ROLL_MS": "1500"}
+        if a.engine == "kws-proposed":
+            env["CAMERA_LIVINGROOM_LISTENER_GATE_PRE_ROLL_MS"] = "1000"
+            env["CAMERA_LIVINGROOM_LISTENER_WAKE_MAX_PATHS"] = "8"
+        ev = vwe.Evaluator(vl.ListenerSettings(env, "livingroom"), work)
+    else:
+        cand = Candidate(a.engine, [r for r in a.models.split(os.pathsep) if r], 1, work)
+        cand.transcribe(bytes(vg.bytes_for(1000)))
+    with open(a.out, "w", encoding="utf-8", newline="\n") as out:
+        for file, pcm in real_room_clips(a.room):
+            row = {"file": file, "channel": "real-room", "engine": a.engine, "audio_s": round(len(pcm) / 32000.0, 2)}
+            if kws:
+                row["fired"] = bool(ev.run(pcm, score=False)["fired"])
+            else:
+                segs = []
+                for start, seg in gate_segments(pcm, a.pre_roll_ms, a.hang_ms):
+                    t0 = time.perf_counter()
+                    text = cand.transcribe(seg)
+                    segs.append({"start_ms": start, "dur_ms": int(1000 * len(seg) / 32000), "text": text,
+                                 "decode_s": round(time.perf_counter() - t0, 4)})
+                row["segments"] = segs
+            out.write(json.dumps(row) + "\n")
+    return 0
+
+
 def cmd_bench(a) -> int:
     import resource
     clips = [c for c in load_eval(a.eval) if c["kind"] == "positive" and c["voice"] in ("david", "zira", "mark", "piper")
@@ -588,13 +656,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             r.add_argument("--threads-list", default="1,2")
             r.add_argument("--clips", type=int, default=40)
             r.add_argument("--raw", action="store_true", help="bare clips, no gate (the hub cost test's input)")
+    rr = sub.add_parser("roomreal")
+    common(rr)
+    rr.add_argument("--engine", required=True)
+    rr.add_argument("--room", default="/mnt/x/voice-lab/room")
+    rr.add_argument("--out", required=True)
+    rr.add_argument("--models", default=os.pathsep.join(["/mnt/x/voice-lab/models-stt",
+                                                         "/mnt/c/Users/Peter/AppData/Local/EntertainmentPC/models"]))
+    rr.add_argument("--kws-models", default="/mnt/c/Users/Peter/AppData/Local/EntertainmentPC/models")
+    rr.add_argument("--work", default="")
+    rr.add_argument("--pre-roll-ms", type=int, default=1000)
+    rr.add_argument("--hang-ms", type=int, default=1200)
     sc = sub.add_parser("score")
     sc.add_argument("--eval", default="/mnt/x/voice-lab/eval")
     sc.add_argument("--results", required=True)
     sc.add_argument("--engine", required=True, help="comma list")
     sc.add_argument("--out", default="")
     args = p.parse_args(argv)
-    return {"channels": cmd_channels, "run": cmd_run, "bench": cmd_bench, "score": cmd_score}[args.cmd](args)
+    return {"channels": cmd_channels, "run": cmd_run, "bench": cmd_bench, "score": cmd_score, "roomreal": cmd_roomreal}[args.cmd](args)
 
 
 if __name__ == "__main__":

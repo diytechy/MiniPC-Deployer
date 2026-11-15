@@ -501,7 +501,18 @@ def test_tc1819_write_kept_audio_removes_a_partial_file(tmp_path, monkeypatch):
             vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
     assert not target.exists()
     with monkeypatch.context() as m:
-        m.setattr(vl.os.path, "getsize", fail)                 # after the write: the read-back fails
+        m.setattr(vl.os.path, "getsize", fail)                 # after the write: the size read fails
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    assert not target.exists()
+    real_open = open
+
+    def open_fails_on_read(path, mode="r", *a, **k):
+        if mode == "rb":
+            raise Boom()
+        return real_open(path, mode, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(vl, "open", open_fails_on_read, raising=False)   # after the write: the hash read fails
         with pytest.raises(Boom):
             vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
     assert not target.exists()

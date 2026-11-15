@@ -44,9 +44,12 @@ Verbs (all take --camera C):
                    against CAMERA_<C>_LISTENER_BUDGET_ARMED_PCT.
     levels         what the microphone hears, as loudness numbers only (behind
                    the same locks as the room's sound; no engine, no post).
-    probe          while MINI-SERV plays a known schedule: the room held in
-                   memory, then numbers only (the room's effect, signal over
-                   the room, the wake word's verdict and score); same locks.
+    probe          while a known schedule plays: the room held in memory, then
+                   numbers only (the room's effect, signal over the room, the
+                   wake word's verdict and score); same locks. Only with
+                   --keep-audio (the Owner's ruling of 2026-11-14) is the
+                   capture also written, as a WAV in RAM (/dev/shm or /run),
+                   for the caller to take off the hub and delete.
     import-token   MINISERV_ACTION_TOKEN from STDIN into the stack .env.
 
 Python 3.8-compatible (the dev PC's test runner imports this module).
@@ -1127,6 +1130,8 @@ def levels(env_file: str, camera: str, seconds: float, sleep: Callable[[float], 
 
 PROBE_MAX_SEC = 300
 PROBE_MIN_CORRELATION = 0.3       # below it the schedule was not found in the capture: the run says so and exits 1
+# A kept capture (--keep-audio) goes to memory-backed folders only: the hub never writes the room to its disk.
+KEEP_AUDIO_ROOTS = ("/dev/shm/", "/run/")
 VARIANT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,23}(:[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*(;[A-Z][A-Z0-9_]*=[-0-9.^A-Za-z ']*)*)?")
 
 
@@ -1182,19 +1187,98 @@ def probe_variants(s: ListenerSettings, env: Dict[str, str], specs: Sequence[str
     return out
 
 
+KEEP_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.wav")
+
+
+def keep_audio_problem(path: str, roots: Optional[Sequence[str]] = None) -> Optional[str]:
+    """Why `--keep-audio PATH` is refused, or None: an absolute path to a new
+    plain-named .wav in an existing folder BELOW one of KEEP_AUDIO_ROOTS
+    (memory-backed: the hub never writes the room to its disk; a per-run folder,
+    so a caller that deletes the folder never deletes a root). Implements: LLR-1569."""
+    roots = KEEP_AUDIO_ROOTS if roots is None else roots
+    if not path or not os.path.isabs(path):
+        return "must be an absolute path"
+    if not KEEP_NAME_RE.fullmatch(os.path.basename(path)):
+        return "must name a plain .wav file"
+    folder = os.path.join(os.path.realpath(os.path.dirname(path)), "")
+    below = [os.path.join(os.path.realpath(root), "") for root in roots]
+    if not any(folder.startswith(root) and folder != root for root in below):
+        return "must be in a folder below %s (memory: the hub never writes the room to its disk)" % " or ".join(roots)
+    if not os.path.isdir(folder):
+        return "has no folder to be written in"
+    if os.path.lexists(path):
+        return "already exists (a kept capture is never overwritten)"
+    return None
+
+
+def write_kept_audio(path: str, pcm: bytearray) -> Dict[str, object]:
+    """The capture exactly as the relay delivered it (16 kHz mono 16-bit) as a
+    WAV, created new and private (O_EXCL, O_NOFOLLOW, mode 0600), then read back
+    for its size and SHA-256 so the caller can check its copy. A failure anywhere,
+    the read-back included, leaves no file: kept means written and verified.
+    Implements: LLR-1569."""
+    import hashlib
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as raw:
+            with wave.open(raw, "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(vg.SAMPLE_BYTES)
+                handle.setframerate(vg.SAMPLE_RATE)
+                handle.writeframes(pcm)              # a bytearray is written as it is: no copy of the room
+            raw.flush()
+            os.fsync(raw.fileno())
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        size = os.path.getsize(path)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return {"path": path, "bytes": size, "sha256": digest.hexdigest(),
+            "seconds": round(len(pcm) / float(vg.SAMPLE_RATE * vg.SAMPLE_BYTES), 2),
+            "sample_rate": vg.SAMPLE_RATE, "channels": 1}
+
+
+def keep_capture(path: str, pcm: bytearray, camera: str) -> Dict[str, object]:
+    """write_kept_audio, with a failure reported (never raised: MemoryError and the
+    like included, since the unit runs under MemoryMax): the numbers still follow."""
+    try:
+        kept = write_kept_audio(path, pcm)
+    except Exception as exc:  # noqa: BLE001 - any failure to keep is reported, never fatal to the numbers
+        mc.log("voice listener [%s]: probe - the capture could NOT be kept (%s); numbers only"
+               % (camera, type(exc).__name__), warning=True)
+        return {"path": path, "error": type(exc).__name__}
+    mc.log("voice listener [%s]: probe - the capture is kept in %s (%d bytes) for the caller to take and delete"
+           % (camera, path, kept["bytes"]))
+    return kept
+
+
 def probe(env_file: str, camera: str, reference_text: str, seconds: float, source_wav: str = "",
           front_ends: Sequence[str] = ("none",), variants: Sequence[str] = (), work_dir: str = "",
           sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-          build=None) -> int:
-    """`probe`: while MINI-SERV plays a known schedule, hold the room's sound IN
-    MEMORY for `seconds`, then print numbers only: where the schedule was found,
-    the room's impulse numbers (with a synthetic source WAV), per event the
-    level, the room before and after it, signal over room, clipping, bands and
-    their change from what was played, and the wake word's verdict and score
-    for each variant and front end. Behind the same three locks as `levels`
-    and the service; nothing is written but the probe's keyword lines
+          build=None, keep_audio: str = "") -> int:
+    """`probe`: while a known schedule plays (MINI-SERV through the amp, or a
+    phone in the room), hold the room's sound IN MEMORY for `seconds`, then
+    print numbers only: where the schedule was found, the room's impulse
+    numbers (with a synthetic source WAV), per event its place in the capture,
+    the level, the room before and after it, signal over room, clipping, bands
+    and their change from what was played, and the wake word's verdict and
+    score for each variant and front end. Behind the same three locks as
+    `levels` and the service; nothing is written but the probe's keyword lines
     (configuration) in a folder it removes, and the capture is zeroed before
-    the numbers are printed. Implements: LLR-1556."""
+    the numbers are printed.
+
+    `keep_audio` (opt-in, the Owner's ruling of 2026-11-14: room audio may be
+    kept on the household's own machines): the whole capture, exactly as the
+    relay delivered it, is also written to that path in RAM (keep_audio_problem)
+    and its size and SHA-256 are printed; taking it off the hub and deleting it
+    is the caller's. Implements: LLR-1556, LLR-1569."""
     import voice_probe as vpr
     try:
         s = load(env_file, camera)
@@ -1208,6 +1292,9 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         problem = wav_problem(source_wav) if source_wav else None
         if problem:
             raise Invalid("--source-wav %s" % problem)
+        problem = keep_audio_problem(keep_audio) if keep_audio else None
+        if problem:
+            raise Invalid("--keep-audio %s" % problem)
     except Invalid as exc:
         return refuse(camera, str(exc))
     locked = [r for r in refusals(s, env) if TOKEN_KEY not in r and PORT_KEY not in r and PEER_KEY not in r]
@@ -1221,7 +1308,7 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         return refuse(camera, str(exc))
     work = work_dir or tempfile.mkdtemp(prefix="voice-probe-")
     capture = bytearray()
-    held = source = None
+    held = source = kept = None
     try:
         try:
             scorers = (build or build_probe_scorers)(settings_by_name, work)
@@ -1242,8 +1329,12 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
                 vg.wipe_bytes(raw)
         source_audio = RelayAudio(relay, camera, s.relay_query, name="homehub-voice-probe-%s" % camera)
         limit = vg.bytes_for(seconds * 1000)
-        mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; numbers only, nothing is "
-               "kept" % (camera, seconds))
+        if keep_audio:
+            mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; the capture will be "
+                   "KEPT (--keep-audio, in RAM for the caller to take)" % (camera, seconds))
+        else:
+            mc.log("voice listener [%s]: probe - reading the microphone for %ds into memory; numbers only, nothing "
+                   "is kept" % (camera, seconds))
         started = clock()
         source_audio.start()
         try:
@@ -1258,6 +1349,8 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
                     vg.wipe_bytes(frame)
         finally:
             source_audio.stop()
+        if keep_audio:
+            kept = keep_capture(keep_audio, capture, camera)
         held = vpr.to_float(capture)
         vg.wipe_bytes(capture)
         result = vpr.analyse_capture(held, reference, source, scorers, front_ends)
@@ -1270,8 +1363,9 @@ def probe(env_file: str, camera: str, reference_text: str, seconds: float, sourc
         if not work_dir:
             shutil.rmtree(work, ignore_errors=True)
     found = bool(result.get("seconds_heard")) and float(result.get("envelope_correlation") or 0) >= PROBE_MIN_CORRELATION
+    extra = {"kept_audio": kept} if keep_audio else {}
     door_relay.emit(dict(result, camera=camera, variants=sorted(settings_by_name), front_ends=list(front_ends),
-                         schedule_found=found))
+                         schedule_found=found, **extra))
     if not found:
         mc.log("voice listener [%s]: probe - the played schedule was not found in what was heard (envelope "
                "correlation under %.2f); the numbers above do not describe it" % (camera, PROBE_MIN_CORRELATION),
@@ -1392,6 +1486,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pr.add_argument("--source-wav", default="", help="the played schedule itself (synthetic speech only)")
     pr.add_argument("--front-end", action="append", default=[])
     pr.add_argument("--variant", action="append", default=[], help="name:KNOB=VALUE;KNOB=VALUE")
+    pr.add_argument("--keep-audio", default="", help="also write the capture as a WAV to this new path in "
+                                                     "/dev/shm or /run (opt-in; the caller takes and deletes it)")
     co = sub.add_parser("cost")
     co.add_argument("--seconds", type=int, default=1800)
     args = p.parse_args(argv)
@@ -1423,7 +1519,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except OSError as exc:
             return refuse(camera, "the reference could not be read (%s)" % type(exc).__name__)
         return probe(args.env_file, camera, text, args.seconds, args.source_wav, args.front_end or ["none"],
-                     args.variant)
+                     args.variant, keep_audio=args.keep_audio)
     if args.verb == "import-token":
         try:
             key = import_token(args.env_file, sys.stdin.buffer.read(2048))

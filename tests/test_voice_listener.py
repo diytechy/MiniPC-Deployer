@@ -1523,7 +1523,10 @@ def test_tc1799_the_only_files_written_are_configuration_and_state():
     assert writers["voice_engines.py"] == ['with open(keywords_path, "w", encoding="utf-8", newline="\\n") as handle:']
     assert sorted(writers["voice_listener.py"]) == sorted([
         'with open(tmp, "w", encoding="utf-8") as handle:',                       # the status file
-        'with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:'])   # the token into .env
+        'with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:',    # the token into .env
+        # probe --keep-audio only (the Owner's ruling of 2026-11-14), to RAM: TC-1819
+        'with os.fdopen(fd, "wb") as raw:',
+        'with wave.open(raw, "wb") as handle:'])
     session = (HOME / "voice_session.py").read_text(encoding="utf-8")
     post = (HOME / "voice_post.py").read_text(encoding="utf-8")
     for name, text in (("voice_session.py", session), ("voice_post.py", post),

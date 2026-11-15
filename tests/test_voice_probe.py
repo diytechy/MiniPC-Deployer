@@ -6,10 +6,11 @@ by its envelope, the room's impulse numbers from a made-up room, band levels,
 clipping, signal over the room, the gain step an automatic gain would show,
 the epoch recorder's wiping, the probe's three locks and its refusal of a
 malformed reference, that it holds the room only in memory and prints numbers
-only, and the schedule a stage-c run plays. The engine-backed parts (the
+only, that it keeps a capture only when asked (in RAM, exactly as heard),
+and the schedule a stage-c run plays. The engine-backed parts (the
 threshold sweep, the window scorer on sherpa-onnx) are exercised by the
 opt-in engine runs (HomeHub docs/HUB_VOICE_WAKE_GAP_2026-11-13.md).
-Implements: TC-1808, TC-1809, TC-1813.
+Implements: TC-1808, TC-1809, TC-1813, TC-1819.
 """
 
 from __future__ import annotations
@@ -368,3 +369,222 @@ def test_tc1808_an_event_near_the_capture_s_start_or_cut_off_at_its_end_is_handl
     short = room(whole, delay=RATE, noise_dbfs=-70)[:ref["events"][2]["start_ms"] * RATE // 1000 + RATE // 2]
     cut = vpr.analyse_capture(short, ref)                                                # the last event runs off the end
     assert cut["events"][2]["shift_applied"] is False and len(cut["events"]) == 3
+
+
+def test_tc1808_each_event_says_where_it_sits_in_the_capture_and_one_cut_off_is_not_counted():
+    """2026-11-14: a kept capture is cut offline by each event's place in it; an event the capture does not hold
+    whole (the player's last ~10 s were cut on 11-14) is reported as outside and left out of the summary."""
+    whole, ref = schedule()
+    full = vpr.analyse_capture(room(whole, delay=2 * RATE, noise_dbfs=-70), ref)
+    for event, row in zip(ref["events"], full["events"]):
+        assert row["in_capture"] is True
+        assert abs(row["at_ms"] - (2000 + event["start_ms"] + row["shift_ms"])) <= 1
+        assert row["until_ms"] - row["at_ms"] == event["end_ms"] - event["start_ms"]
+
+    class Scorer:
+        def run(self, pcm, lead_ms, score=True):
+            return {"fired": True, "fires": 1, "fire_ms": 100, "score": 0.5, "epochs": 1}
+    short = room(whole, delay=RATE, noise_dbfs=-70)[:ref["events"][2]["start_ms"] * RATE // 1000 + RATE // 2]
+    cut = vpr.analyse_capture(short, ref, scorers={"shipped": Scorer()})
+    assert [e["in_capture"] for e in cut["events"]] == [True, True, False]
+    summary = cut["wake_summary"]["shipped"]
+    assert summary["of"] == 1 and summary["fired"] == 1 and summary["outside_capture"] == 1
+    assert summary["fires_on_other_events"] == 1                   # the second (other) event, inside: counted
+    # Every event outside (a capture that ended before the first event did): no exception, nothing counted
+    # (DeepSeek 2026-11-14: the empty summary's guard), and an other event outside fires nothing into the tally.
+    stub = room(whole, delay=0, noise_dbfs=-70)[:ref["events"][0]["end_ms"] * RATE // 1000 - RATE // 2]
+    none = vpr.analyse_capture(stub, ref, scorers={"shipped": Scorer()})
+    assert [e["in_capture"] for e in none["events"]] == [False, False, False]
+    summary = none["wake_summary"]["shipped"]
+    assert summary["of"] == 0 and summary["fired"] == 0 and summary["outside_capture"] == 2
+    assert summary["fires_on_other_events"] == 0
+
+
+# ── TC-1819 the probe keeps its capture only when asked, in RAM, exactly as heard ──
+
+
+def test_tc1819_a_keep_path_must_be_new_plain_and_in_memory(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    shm = root / "keep"
+    shm.mkdir(parents=True)
+    (shm / "old.wav").write_bytes(b"x")
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(root),))
+    assert vl.keep_audio_problem(str(shm / "room.wav")) is None
+    assert "absolute" in vl.keep_audio_problem("room.wav")
+    assert "plain" in vl.keep_audio_problem(str(shm / "room.mp3"))
+    assert "plain" in vl.keep_audio_problem(str(shm / ".." / "shm" / ".hidden.wav"))
+    assert "memory" in vl.keep_audio_problem(str(tmp_path / "room.wav"))           # the disk: refused
+    assert "memory" in vl.keep_audio_problem(str(root / ".." / "room.wav"))        # out by ..
+    assert "below" in vl.keep_audio_problem(str(root / "room.wav"))                # the root itself (DeepSeek)
+    assert "folder" in vl.keep_audio_problem(str(shm / "missing" / "room.wav"))
+    assert "never overwritten" in vl.keep_audio_problem(str(shm / "old.wav"))
+    assert vl.KEEP_AUDIO_ROOTS == (str(root),)
+    monkeypatch.undo()
+    assert vl.KEEP_AUDIO_ROOTS == ("/dev/shm/", "/run/")                            # the hub's: RAM only
+
+
+def test_tc1819_probe_keeps_the_capture_exactly_as_heard_only_when_asked(tmp_path, monkeypatch, capsys):
+    import hashlib
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
+    whole, ref = schedule()
+    FakeRelayAudio.capture = room(whole, delay=2 * RATE)
+    env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
+    target = shm / "room.wav"
+    code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=str(target))
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and out["schedule_found"] is True
+    heard = bytes(vpr.pcm_of(FakeRelayAudio.capture))
+    heard = heard[:len(heard) // vg.FRAME_BYTES * vg.FRAME_BYTES]                   # whole frames, as the relay gives
+    with wave.open(str(target), "rb") as handle:
+        assert (handle.getnchannels(), handle.getsampwidth(), handle.getframerate()) == (1, 2, RATE)
+        assert handle.readframes(handle.getnframes()) == heard
+    kept = out["kept_audio"]
+    assert kept["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest() and kept["bytes"] == target.stat().st_size
+    assert kept["sample_rate"] == RATE and kept["channels"] == 1 and kept["path"] == str(target)
+    if hasattr(__import__("os"), "fchmod"):
+        assert target.stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in shm.iterdir()) == ["room.wav"]                   # nothing else written
+    # Asked again for the same path: refused before any reader starts, and the kept file is untouched.
+    first = hashlib.sha256(target.read_bytes()).hexdigest()
+    code, built = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=str(target))
+    assert code == vl.EXIT_REFUSED and FakeRelayAudio.made == [] and built == []
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == first
+    for bad in (str(tmp_path / "disk.wav"), "relative.wav"):
+        code, built = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=bad)
+        assert code == vl.EXIT_REFUSED and FakeRelayAudio.made == [] and built == [], bad
+    assert not (tmp_path / "disk.wav").exists()
+    # Not asked: the writer is never called, no kept_audio in the result and nothing written (TC-1809's rule stands).
+    capsys.readouterr()
+    calls = []
+    monkeypatch.setattr(vl, "write_kept_audio", lambda *a: calls.append(a))
+    code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref))
+    assert calls == []
+    assert code == 0 and "kept_audio" not in json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert sorted(p.name for p in shm.iterdir()) == ["room.wav"]
+
+
+def test_tc1819_a_failed_keep_leaves_no_file_and_the_numbers_still_follow(tmp_path, monkeypatch, capsys):
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
+
+    def broken(path, pcm):
+        open(path, "wb").close()
+        import os
+        os.unlink(path)
+        raise OSError("disk full")
+    monkeypatch.setattr(vl, "write_kept_audio", broken)
+    whole, ref = schedule()
+    FakeRelayAudio.capture = room(whole, delay=2 * RATE)
+    env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
+    code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=str(shm / "room.wav"))
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and out["kept_audio"] == {"path": str(shm / "room.wav"), "error": "OSError"}
+    assert len(out["events"]) == 3 and list(shm.iterdir()) == []
+
+
+def test_tc1819_write_kept_audio_removes_a_partial_file(tmp_path, monkeypatch):
+    """A failure while writing or while reading the file back for its hash leaves no file (DeepSeek 2026-11-14:
+    kept means written and verified), and keep_capture reports any failure, MemoryError included, without raising."""
+    target = tmp_path / "room.wav"
+
+    class Boom(Exception):
+        pass
+
+    def fail(*_a, **_k):
+        raise Boom()
+    with monkeypatch.context() as m:
+        m.setattr(vl.os, "fsync", fail)
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    assert not target.exists()
+    with monkeypatch.context() as m:
+        m.setattr(vl.os.path, "getsize", fail)                 # after the write: the size read fails
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    assert not target.exists()
+    real_open = open
+
+    def open_fails_on_read(path, mode="r", *a, **k):
+        if mode == "rb":
+            raise Boom()
+        return real_open(path, mode, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(vl, "open", open_fails_on_read, raising=False)   # after the write: the hash read fails
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    assert not target.exists()
+    monkeypatch.setattr(vl.mc, "log", lambda *a, **k: None)
+
+    def oom(path, pcm):
+        raise MemoryError()
+    monkeypatch.setattr(vl, "write_kept_audio", oom)
+    assert vl.keep_capture(str(target), bytearray(4), "livingroom") == {"path": str(target), "error": "MemoryError"}
+
+
+def test_tc1819_the_command_line_passes_keep_audio_through(tmp_path, monkeypatch, capsys):
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
+    whole, ref = schedule()
+    FakeRelayAudio.capture = room(whole, delay=2 * RATE)
+    FakeRelayAudio.made = []
+    monkeypatch.setattr(vl, "RelayAudio", FakeRelayAudio)
+    monkeypatch.setattr(vl.camera_relay, "CameraRelaySettings", lambda path, camera: object())
+    monkeypatch.setattr(vl.mc, "log", lambda *a, **k: None)
+    monkeypatch.setattr(vl, "build_probe_scorers", lambda settings, work: {})
+    monkeypatch.setattr(vl, "BATCH_SEC", 0.0)
+    env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
+    (tmp_path / "ref.json").write_text(json.dumps(ref), encoding="utf-8")
+    code = vl.main(["--env-file", env, "--camera", "livingroom", "probe", "--reference", str(tmp_path / "ref.json"),
+                    "--seconds", "30", "--keep-audio", str(shm / "room.wav")])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and out["kept_audio"]["path"] == str(shm / "room.wav") and (shm / "room.wav").exists()
+
+
+def test_tc1813_a_jittered_schedule_has_no_alias_one_clip_off(tmp_path):
+    """2026-11-14: twenty look-alike clips 8 s apart were placed two clips late (the capture had started after the
+    schedule, and a fixed pitch correlates almost as well one or two clips off). With jittered gaps the true place
+    stands clear of its one- and two-pitch aliases by the hub's own statistic (voice_probe.align), the layout is the same every time,
+    and without jitter the pitch is fixed as before. The reference still agrees with the WAV."""
+    src = tmp_path / "in"
+    src.mkdir()
+    for i in range(12):
+        write_wav(src / ("c%02d.wav" % i), burst(1.0, 500.0, seed=0))         # all alike
+    files = vwe.gather([str(src)])
+
+    def starts_of(out, **kw):
+        vwe.make_schedule(files, str(out), None, gap_sec=3.0, **kw)
+        ref = vl.read_reference((out / "reference.json").read_text(encoding="utf-8"))
+        return ref, [e["start_ms"] for e in ref["events"]]
+    fixed_ref, fixed = starts_of(tmp_path / "fixed")
+    assert {b - a - 1000 for a, b in zip(fixed, fixed[1:])} == {3000}                  # default: the old fixed pitch
+    ref, starts = starts_of(tmp_path / "out", gap_jitter_sec=2.0)
+    assert starts_of(tmp_path / "again", gap_jitter_sec=2.0)[1] == starts                # seeded: the same layout
+    gaps = [b - a - 1000 for a, b in zip(starts, starts[1:])]
+    assert all(2900 <= g <= 5100 for g in gaps) and max(gaps) - min(gaps) > 500, gaps
+    with wave.open(str(tmp_path / "out" / "schedule.wav"), "rb") as handle:
+        whole = vpr.to_float(handle.readframes(handle.getnframes()))
+    for event in ref["events"]:
+        seg = whole[event["start_ms"] * RATE // 1000:event["end_ms"] * RATE // 1000]
+        assert float(np.abs(seg).max()) > 0.8
+
+    def alias_margin(x, ref_):
+        env = np.asarray(ref_["envelope"])
+        cap = vpr.envelope(room(x, delay=5 * RATE, noise_dbfs=-70, total=len(x) + 20 * RATE))
+        lag, corr = vpr.align(cap, env)
+        pitch = int(np.mean(np.diff([e["start_ms"] for e in ref_["events"]]))) // vpr.ENV_MS
+        aliases = []
+        for shift in (pitch, 2 * pitch):
+            seg = cap[lag + shift:lag + shift + len(env)]
+            assert len(seg) == len(env)
+            aliases.append(vpr.align(seg, env)[1])                  # the hub's statistic at that one lag
+        return lag, corr, max(aliases)
+    lag, corr, alias = alias_margin(whole, ref)
+    assert abs(lag * vpr.ENV_MS - 5000) <= 40 and corr > 0.8 and alias < corr - 0.3, (corr, alias)
+    with wave.open(str(tmp_path / "fixed" / "schedule.wav"), "rb") as handle:
+        flat = vpr.to_float(handle.readframes(handle.getnframes()))
+    _, fcorr, falias = alias_margin(flat, fixed_ref)
+    assert falias > fcorr - 0.15, (fcorr, falias)                   # the fixed pitch's alias is nearly as good

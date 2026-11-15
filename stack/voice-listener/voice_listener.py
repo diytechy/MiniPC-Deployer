@@ -1192,16 +1192,18 @@ KEEP_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.wav")
 
 def keep_audio_problem(path: str, roots: Optional[Sequence[str]] = None) -> Optional[str]:
     """Why `--keep-audio PATH` is refused, or None: an absolute path to a new
-    plain-named .wav in an existing folder under KEEP_AUDIO_ROOTS (memory-backed:
-    the hub never writes the room to its disk). Implements: LLR-1569."""
+    plain-named .wav in an existing folder BELOW one of KEEP_AUDIO_ROOTS
+    (memory-backed: the hub never writes the room to its disk; a per-run folder,
+    so a caller that deletes the folder never deletes a root). Implements: LLR-1569."""
     roots = KEEP_AUDIO_ROOTS if roots is None else roots
     if not path or not os.path.isabs(path):
         return "must be an absolute path"
     if not KEEP_NAME_RE.fullmatch(os.path.basename(path)):
         return "must name a plain .wav file"
     folder = os.path.join(os.path.realpath(os.path.dirname(path)), "")
-    if not any(folder.startswith(os.path.join(os.path.realpath(root), "")) for root in roots):
-        return "must be in %s (memory: the hub never writes the room to its disk)" % " or ".join(roots)
+    below = [os.path.join(os.path.realpath(root), "") for root in roots]
+    if not any(folder.startswith(root) and folder != root for root in below):
+        return "must be in a folder below %s (memory: the hub never writes the room to its disk)" % " or ".join(roots)
     if not os.path.isdir(folder):
         return "has no folder to be written in"
     if os.path.lexists(path):
@@ -1212,8 +1214,9 @@ def keep_audio_problem(path: str, roots: Optional[Sequence[str]] = None) -> Opti
 def write_kept_audio(path: str, pcm: bytearray) -> Dict[str, object]:
     """The capture exactly as the relay delivered it (16 kHz mono 16-bit) as a
     WAV, created new and private (O_EXCL, O_NOFOLLOW, mode 0600), then read back
-    for its size and SHA-256 so the caller can check its copy. A failed write
-    leaves no partial file. Implements: LLR-1569."""
+    for its size and SHA-256 so the caller can check its copy. A failure anywhere,
+    the read-back included, leaves no file: kept means written and verified.
+    Implements: LLR-1569."""
     import hashlib
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
@@ -1226,26 +1229,28 @@ def write_kept_audio(path: str, pcm: bytearray) -> Dict[str, object]:
                 handle.writeframes(pcm)              # a bytearray is written as it is: no copy of the room
             raw.flush()
             os.fsync(raw.fileno())
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        size = os.path.getsize(path)
     except BaseException:
         try:
             os.unlink(path)
         except OSError:
             pass
         raise
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return {"path": path, "bytes": os.path.getsize(path), "sha256": digest.hexdigest(),
+    return {"path": path, "bytes": size, "sha256": digest.hexdigest(),
             "seconds": round(len(pcm) / float(vg.SAMPLE_RATE * vg.SAMPLE_BYTES), 2),
             "sample_rate": vg.SAMPLE_RATE, "channels": 1}
 
 
 def keep_capture(path: str, pcm: bytearray, camera: str) -> Dict[str, object]:
-    """write_kept_audio, with a failure reported (never raised): the numbers still follow."""
+    """write_kept_audio, with a failure reported (never raised: MemoryError and the
+    like included, since the unit runs under MemoryMax): the numbers still follow."""
     try:
         kept = write_kept_audio(path, pcm)
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 - any failure to keep is reported, never fatal to the numbers
         mc.log("voice listener [%s]: probe - the capture could NOT be kept (%s); numbers only"
                % (camera, type(exc).__name__), warning=True)
         return {"path": path, "error": type(exc).__name__}

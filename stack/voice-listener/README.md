@@ -163,7 +163,7 @@ tell speech from the room, with the television on?
 ## A known clip through the room, scored (`probe`)
 
 ```sh
-sudo systemd-run --wait --pipe --collect -p Nice=19 -p CPUWeight=1 -p CPUQuota=100%   /opt/homehub-voice/venv/bin/python /opt/homehub/stack/voice-listener/voice_listener.py --camera livingroom   probe --reference /tmp/x/reference.json --seconds 180 [--source-wav /tmp/x/schedule.wav]   [--variant proposed:GATE_PRE_ROLL_MS=1000;WAKE_MAX_PATHS=8] [--front-end hp100]
+sudo systemd-run --wait --pipe --collect -p Nice=19 -p CPUWeight=1 -p CPUQuota=100% -p MemorySwapMax=0   /opt/homehub-voice/venv/bin/python /opt/homehub/stack/voice-listener/voice_listener.py --camera livingroom   probe --reference /tmp/x/reference.json --seconds 180 [--source-wav /tmp/x/schedule.wav]   [--variant proposed:GATE_PRE_ROLL_MS=1000;WAKE_MAX_PATHS=8] [--front-end hp100] [--keep-audio /dev/shm/<run folder>/room.wav]
 ```
 
 While a known schedule plays, the room is held **in memory** for at most 300 s, then only numbers are
@@ -176,14 +176,14 @@ come from `voice_wake_eval.py --schedule-out`; HomeHub `scripts/voice/Invoke-Roo
 run (MINI-SERV plays, or the Owner plays it from a phone at the couch with `-ListenOnly`; the hub listens; the locks
 are put back). The schedule is found by envelope correlation over the whole capture, so its start time need not be
 known. Each event reports its place in the capture (`at_ms`, `until_ms`); one the capture does not hold whole is
-marked `in_capture: false` and left out of the summary. Its findings: HomeHub
+marked `in_capture: false` and left out of the summary (its wake verdict and any fire on it). Its findings: HomeHub
 `docs/HUB_VOICE_WAKE_GAP_2026-11-13.md`, `docs/VOICE_ROOM_CAPTURE_2026-11-14.md`.
 
 **Keeping the capture (opt-in, `--keep-audio PATH`).** The Owner ruled on 2026-11-14 that room audio may be kept on
 the household's own machines (HomeHub `DECISIONS_RATIFIED.md`). With `--keep-audio` the whole capture, exactly as
 the relay delivered it (16 kHz mono 16-bit), is also written as a WAV to PATH: a new, plain-named file (created
-exclusively, mode 0600, never overwritten) in an existing folder under `/dev/shm` or `/run`, so it lives in RAM and
-never on the hub's disk; its size and SHA-256 are printed with the numbers. Taking it off the hub and deleting it is
+exclusively, mode 0600, never overwritten) in an existing per-run folder below `/dev/shm` or `/run` (never the root
+itself), so it lives in RAM and never on the hub's disk (run it with `MemorySwapMax=0`, as above, so not in swap either); its size and SHA-256 are printed with the numbers. Taking it off the hub and deleting it is
 the caller's: `Invoke-RoomWakeProbe.ps1 -KeepAudio` copies it to the dev PC (`X:\voice-lab\room\<run-id>\`, never a
 share, never a repository), checks the copy's SHA-256, deletes it on the hub, and leaves a 30-minute timer that
 deletes the folder anyway if the copy never happens. Without the switch nothing changes: memory only, numbers only.

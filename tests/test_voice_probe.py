@@ -389,34 +389,45 @@ def test_tc1808_each_event_says_where_it_sits_in_the_capture_and_one_cut_off_is_
     assert [e["in_capture"] for e in cut["events"]] == [True, True, False]
     summary = cut["wake_summary"]["shipped"]
     assert summary["of"] == 1 and summary["fired"] == 1 and summary["outside_capture"] == 1
+    assert summary["fires_on_other_events"] == 1                   # the second (other) event, inside: counted
+    # Every event outside (a capture that ended before the first event did): no exception, nothing counted
+    # (DeepSeek 2026-11-14: the empty summary's guard), and an other event outside fires nothing into the tally.
+    stub = room(whole, delay=0, noise_dbfs=-70)[:ref["events"][0]["end_ms"] * RATE // 1000 - RATE // 2]
+    none = vpr.analyse_capture(stub, ref, scorers={"shipped": Scorer()})
+    assert [e["in_capture"] for e in none["events"]] == [False, False, False]
+    summary = none["wake_summary"]["shipped"]
+    assert summary["of"] == 0 and summary["fired"] == 0 and summary["outside_capture"] == 2
+    assert summary["fires_on_other_events"] == 0
 
 
 # ── TC-1819 the probe keeps its capture only when asked, in RAM, exactly as heard ──
 
 
 def test_tc1819_a_keep_path_must_be_new_plain_and_in_memory(tmp_path, monkeypatch):
-    shm = tmp_path / "shm"
-    shm.mkdir()
+    root = tmp_path / "root"
+    shm = root / "keep"
+    shm.mkdir(parents=True)
     (shm / "old.wav").write_bytes(b"x")
-    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm),))
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(root),))
     assert vl.keep_audio_problem(str(shm / "room.wav")) is None
     assert "absolute" in vl.keep_audio_problem("room.wav")
     assert "plain" in vl.keep_audio_problem(str(shm / "room.mp3"))
     assert "plain" in vl.keep_audio_problem(str(shm / ".." / "shm" / ".hidden.wav"))
     assert "memory" in vl.keep_audio_problem(str(tmp_path / "room.wav"))           # the disk: refused
-    assert "memory" in vl.keep_audio_problem(str(shm / ".." / "room.wav"))         # out by ..
+    assert "memory" in vl.keep_audio_problem(str(root / ".." / "room.wav"))        # out by ..
+    assert "below" in vl.keep_audio_problem(str(root / "room.wav"))                # the root itself (DeepSeek)
     assert "folder" in vl.keep_audio_problem(str(shm / "missing" / "room.wav"))
     assert "never overwritten" in vl.keep_audio_problem(str(shm / "old.wav"))
-    assert vl.KEEP_AUDIO_ROOTS == (str(shm),)
+    assert vl.KEEP_AUDIO_ROOTS == (str(root),)
     monkeypatch.undo()
     assert vl.KEEP_AUDIO_ROOTS == ("/dev/shm/", "/run/")                            # the hub's: RAM only
 
 
 def test_tc1819_probe_keeps_the_capture_exactly_as_heard_only_when_asked(tmp_path, monkeypatch, capsys):
     import hashlib
-    shm = tmp_path / "shm"
-    shm.mkdir()
-    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm),))
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
     whole, ref = schedule()
     FakeRelayAudio.capture = room(whole, delay=2 * RATE)
     env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
@@ -436,23 +447,28 @@ def test_tc1819_probe_keeps_the_capture_exactly_as_heard_only_when_asked(tmp_pat
         assert target.stat().st_mode & 0o777 == 0o600
     assert sorted(p.name for p in shm.iterdir()) == ["room.wav"]                   # nothing else written
     # Asked again for the same path: refused before any reader starts, and the kept file is untouched.
+    first = hashlib.sha256(target.read_bytes()).hexdigest()
     code, built = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=str(target))
     assert code == vl.EXIT_REFUSED and FakeRelayAudio.made == [] and built == []
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == first
     for bad in (str(tmp_path / "disk.wav"), "relative.wav"):
         code, built = run_probe(tmp_path, monkeypatch, env, json.dumps(ref), keep_audio=bad)
         assert code == vl.EXIT_REFUSED and FakeRelayAudio.made == [] and built == [], bad
     assert not (tmp_path / "disk.wav").exists()
-    # Not asked: no kept_audio in the result and nothing written (TC-1809's rule stands).
+    # Not asked: the writer is never called, no kept_audio in the result and nothing written (TC-1809's rule stands).
     capsys.readouterr()
+    calls = []
+    monkeypatch.setattr(vl, "write_kept_audio", lambda *a: calls.append(a))
     code, _ = run_probe(tmp_path, monkeypatch, env, json.dumps(ref))
+    assert calls == []
     assert code == 0 and "kept_audio" not in json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert sorted(p.name for p in shm.iterdir()) == ["room.wav"]
 
 
 def test_tc1819_a_failed_keep_leaves_no_file_and_the_numbers_still_follow(tmp_path, monkeypatch, capsys):
-    shm = tmp_path / "shm"
-    shm.mkdir()
-    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm),))
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
 
     def broken(path, pcm):
         open(path, "wb").close()
@@ -470,6 +486,8 @@ def test_tc1819_a_failed_keep_leaves_no_file_and_the_numbers_still_follow(tmp_pa
 
 
 def test_tc1819_write_kept_audio_removes_a_partial_file(tmp_path, monkeypatch):
+    """A failure while writing or while reading the file back for its hash leaves no file (DeepSeek 2026-11-14:
+    kept means written and verified), and keep_capture reports any failure, MemoryError included, without raising."""
     target = tmp_path / "room.wav"
 
     class Boom(Exception):
@@ -477,7 +495,39 @@ def test_tc1819_write_kept_audio_removes_a_partial_file(tmp_path, monkeypatch):
 
     def fail(*_a, **_k):
         raise Boom()
-    monkeypatch.setattr(vl.os, "fsync", fail)
-    with pytest.raises(Boom):
-        vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    with monkeypatch.context() as m:
+        m.setattr(vl.os, "fsync", fail)
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
     assert not target.exists()
+    with monkeypatch.context() as m:
+        m.setattr(vl.os.path, "getsize", fail)                 # after the write: the read-back fails
+        with pytest.raises(Boom):
+            vl.write_kept_audio(str(target), bytearray(vg.FRAME_BYTES))
+    assert not target.exists()
+    monkeypatch.setattr(vl.mc, "log", lambda *a, **k: None)
+
+    def oom(path, pcm):
+        raise MemoryError()
+    monkeypatch.setattr(vl, "write_kept_audio", oom)
+    assert vl.keep_capture(str(target), bytearray(4), "livingroom") == {"path": str(target), "error": "MemoryError"}
+
+
+def test_tc1819_the_command_line_passes_keep_audio_through(tmp_path, monkeypatch, capsys):
+    shm = tmp_path / "shm" / "keep"
+    shm.mkdir(parents=True)
+    monkeypatch.setattr(vl, "KEEP_AUDIO_ROOTS", (str(shm.parent),))
+    whole, ref = schedule()
+    FakeRelayAudio.capture = room(whole, delay=2 * RATE)
+    FakeRelayAudio.made = []
+    monkeypatch.setattr(vl, "RelayAudio", FakeRelayAudio)
+    monkeypatch.setattr(vl.camera_relay, "CameraRelaySettings", lambda path, camera: object())
+    monkeypatch.setattr(vl.mc, "log", lambda *a, **k: None)
+    monkeypatch.setattr(vl, "build_probe_scorers", lambda settings, work: {})
+    monkeypatch.setattr(vl, "BATCH_SEC", 0.0)
+    env = probe_env(tmp_path, ENABLED="true", SOURCE="relay", ROOM_AUDIO_RULING="ratified-2026-11-12")
+    (tmp_path / "ref.json").write_text(json.dumps(ref), encoding="utf-8")
+    code = vl.main(["--env-file", env, "--camera", "livingroom", "probe", "--reference", str(tmp_path / "ref.json"),
+                    "--seconds", "30", "--keep-audio", str(shm / "room.wav")])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and out["kept_audio"]["path"] == str(shm / "room.wav") and (shm / "room.wav").exists()

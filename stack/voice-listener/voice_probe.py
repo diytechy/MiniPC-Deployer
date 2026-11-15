@@ -637,7 +637,7 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
                             shaped.fill(0)
                         key = name if fe == "none" else "%s+%s" % (name, fe)
                         scores[key] = {"fired": got["fired"], "score": got["score"], "fire_ms": got["fire_ms"]}
-                        if row["kind"] != "wake" and got["fired"]:
+                        if row["kind"] != "wake" and got["fired"] and row["in_capture"]:
                             fires_outside[key] = fires_outside.get(key, 0) + got["fires"]
                 row["wake"] = scores
         finally:

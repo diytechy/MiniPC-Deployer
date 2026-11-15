@@ -307,9 +307,12 @@ def summarise(rows: List[Dict[str, object]]) -> Dict[str, object]:
 
 def make_schedule(files: Sequence[str], out_dir: str, ffmpeg: Optional[str], gap_sec: float = 8.0,
                   lead_sec: float = 3.0, level_steps: Sequence[float] = (0.0,), kinds: Optional[Dict[str, str]] = None,
-                  peak_dbfs: float = -1.0) -> Dict[str, object]:
+                  peak_dbfs: float = -1.0, gap_jitter_sec: float = 0.0, seed: int = 20261114) -> Dict[str, object]:
     """One WAV for MINI-SERV to play (every recording, each brought to `peak_dbfs`
-    peak and then to each of `level_steps` dB, `gap_sec` apart), and the numbers
+    peak and then to each of `level_steps` dB, `gap_sec` apart, or with
+    `gap_jitter_sec` each gap gap_sec + a seeded draw in 0..jitter: a schedule of
+    look-alike clips at a fixed pitch correlates almost as well one clip early or
+    late, and the room capture of 2026-11-14 was placed on such an alias), and the numbers
     the hub's `probe` needs to find and judge each one: the envelope, the
     events, the level and bands as played. Writes out_dir/schedule.wav,
     out_dir/reference.json (numbers only, sent to the hub) and out_dir/labels.json
@@ -319,7 +322,7 @@ def make_schedule(files: Sequence[str], out_dir: str, ffmpeg: Optional[str], gap
     np = vpr._np()
     chunks, events, labels, bands = [np.zeros(int(lead_sec * vg.SAMPLE_RATE), dtype=np.float32)], [], {}, []
     at = len(chunks[0])
-    gap = np.zeros(int(gap_sec * vg.SAMPLE_RATE), dtype=np.float32)
+    rng = np.random.RandomState(seed)
     n = 0
     for path in files:
         x = vpr.to_float(decode(path, ffmpeg))
@@ -340,6 +343,8 @@ def make_schedule(files: Sequence[str], out_dir: str, ffmpeg: Optional[str], gap
                            "kind": (kinds or {}).get(name, "wake"), "label": label,
                            "played_dbfs": round(played, 1) if played is not None else None})
             bands.append(vpr.band_db(y))
+            gap = np.zeros(int((gap_sec + (rng.uniform(0.0, gap_jitter_sec) if gap_jitter_sec > 0 else 0.0))
+                               * vg.SAMPLE_RATE), dtype=np.float32)
             chunks += [y, gap]
             at += len(y) + len(gap)
     whole = np.concatenate(chunks)
@@ -383,6 +388,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                                      "(for stage c) instead of evaluating")
     p.add_argument("--level-steps", default="0", help="with --schedule-out: dB steps per clip, e.g. 0,-10,-20")
     p.add_argument("--gap-sec", type=float, default=8.0)
+    p.add_argument("--gap-jitter-sec", type=float, default=0.0, help="with --schedule-out: each gap gap-sec plus a "
+                                                                      "seeded draw in 0..this (a schedule with no alias)")
     args = p.parse_args(argv)
     import tempfile
     work = args.work_dir or tempfile.mkdtemp(prefix="voice-wake-eval-")
@@ -412,7 +419,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         kinds[os.path.basename(path)] = "wake" if json.load(handle).get("wake") else "other"
             steps = [float(v) for v in args.level_steps.split(",") if v.strip()]
             print(json.dumps(make_schedule(files, args.schedule_out, ffmpeg, args.gap_sec, level_steps=steps,
-                                           kinds=kinds)))
+                                           kinds=kinds, gap_jitter_sec=max(0.0, args.gap_jitter_sec))))
             return 0
         ev = Evaluator(s, work, front_end=args.front_end)
         stages = [x.strip() for x in args.stage.split(",") if x.strip()]

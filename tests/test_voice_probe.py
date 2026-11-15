@@ -542,3 +542,34 @@ def test_tc1819_the_command_line_passes_keep_audio_through(tmp_path, monkeypatch
                     "--seconds", "30", "--keep-audio", str(shm / "room.wav")])
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code == 0 and out["kept_audio"]["path"] == str(shm / "room.wav") and (shm / "room.wav").exists()
+
+
+def test_tc1813_a_jittered_schedule_has_no_alias_one_clip_off(tmp_path):
+    """2026-11-14: twenty look-alike clips 8 s apart were placed two clips late (the capture had started after the
+    schedule, and a fixed pitch correlates almost as well one or two clips off). With jittered gaps the true place
+    stands clear of every alias, and the reference still agrees with the WAV."""
+    src = tmp_path / "in"
+    src.mkdir()
+    for i in range(12):
+        write_wav(src / ("c%02d.wav" % i), burst(1.0, 500.0, seed=0))         # all alike
+    out = tmp_path / "out"
+    vwe.make_schedule(vwe.gather([str(src)]), str(out), None, gap_sec=3.0, gap_jitter_sec=2.0)
+    ref = vl.read_reference((out / "reference.json").read_text(encoding="utf-8"))
+    starts = [e["start_ms"] for e in ref["events"]]
+    gaps = [b - a - 1000 for a, b in zip(starts, starts[1:])]
+    assert all(2900 <= g <= 5100 for g in gaps) and max(gaps) - min(gaps) > 500, gaps
+    with wave.open(str(out / "schedule.wav"), "rb") as handle:
+        whole = vpr.to_float(handle.readframes(handle.getnframes()))
+    for event in ref["events"]:
+        seg = whole[event["start_ms"] * RATE // 1000:event["end_ms"] * RATE // 1000]
+        assert float(np.abs(seg).max()) > 0.8
+    env = np.asarray(ref["envelope"])
+    cap = vpr.envelope(room(whole, delay=5 * RATE, noise_dbfs=-70))
+    lag, corr = vpr.align(cap, env)
+    assert abs(lag * vpr.ENV_MS - 5000) <= 40 and corr > 0.8
+    # The best alias (the schedule moved by one mean pitch either way) correlates clearly worse.
+    pitch = int(np.mean(np.diff(starts))) // vpr.ENV_MS
+    for shift in (pitch, 2 * pitch):
+        seg = cap[lag + shift:lag + shift + len(env)]
+        if len(seg) == len(env):
+            assert np.corrcoef(seg, env)[0, 1] < corr - 0.2

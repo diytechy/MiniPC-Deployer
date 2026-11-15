@@ -11,7 +11,7 @@ harness's made-up music. Nothing is household audio. The set lives OUTSIDE every
 `build` expects scripts\\voice\\New-SttEvalSet.ps1 (HomeHub) to have rendered clips\\<voice>\\*.wav and
 render-windows.json already; it adds the Piper voice, the placeholder lines, the program audio and two false-wake
 streams, then writes eval.json (per clip: file, sha256, kind positive|negative, voice, speaker, text, request, source,
-split dev|test, form) and READY.txt. The split is by SPEAKER: david and zira are dev, mark and piper are test, so a
+split dev|test, form) and READY.txt. The split is by SPEAKER: david and zira are dev, mark and piper are test (but the Piper placeholder LINES, negatives only, alternate between dev and test: dev has heard that voice saying no wake phrase), so a
 variant list or threshold tuned on dev is judged on voices it has never heard. `verify` re-hashes every file.
 Python 3.8 compatible, standard library + numpy. Implements: SR-178.
 """
@@ -148,7 +148,8 @@ def build_streams(out: str, groups: Dict[str, List[str]], music: str, seed: int 
         whole = np.concatenate(parts)
         name = "clips/stream/program-%s.wav" % split
         write_wav(os.path.join(out, name), whole)
-        info[split] = {"file": name, "clips": n_clips, "seconds": round(len(whole) / float(RATE), 1)}
+        info[split] = {"file": name, "clips": n_clips, "seconds": round(len(whole) / float(RATE), 1),
+                       "seed": seed + (1 if split == "test" else 0)}
     return info
 
 
@@ -192,11 +193,14 @@ def build(args) -> int:
     # The streams are made from the negative clips of each split (never from a positive).
     groups = {s: [e["file"] for e in entries if e["split"] == s and e["kind"] == "negative" and e["form"] != "music"]
               for s in ("dev", "test")}
+    for split, files in groups.items():
+        if not files or not any(e["split"] == split and e["kind"] == "positive" for e in entries):
+            raise SystemExit("the %s split has no negatives or no positives: check the speaker names" % split)
     streams = build_streams(out, groups, music_dst)
     for split, s in streams.items():
         entries.append({"file": s["file"], "speaker": "program-stream", "voice": "program-stream", "rate": "normal",
                         "form": "stream", "text": "(false-wake stream: %d clips, %s s)" % (s["clips"], s["seconds"]),
-                        "request": "", "source": "built from this set's negatives, seed %d" % STREAM_SEED,
+                        "request": "", "source": "built from this set's negatives, seed %d" % s["seed"],
                         "split": split, "kind": "negative", "wake": False, "seconds": s["seconds"]})
     for e in entries:
         path = os.path.join(out, e["file"])
@@ -230,7 +234,17 @@ def verify(args) -> int:
     out = os.path.abspath(args.out)
     with open(os.path.join(out, "eval.json"), encoding="utf-8") as handle:
         manifest = json.load(handle)
-    bad = [e["file"] for e in manifest["clips"] if sha256_of(os.path.join(out, e["file"])) != e["sha256"]]
+    bad = []
+    for e in manifest["clips"]:
+        path = os.path.join(out, e["file"])
+        if not os.path.exists(path) or sha256_of(path) != e["sha256"]:
+            bad.append(e["file"])
+    ready = os.path.join(out, "READY.txt")
+    if os.path.exists(ready):      # the labels are frozen too: eval.json against the hash READY.txt recorded
+        with open(ready, encoding="utf-8") as handle:
+            stamped = [w for line in handle if line.startswith("eval.json sha256") for w in line.split()[2:3]]
+        if stamped and stamped[0] != sha256_of(os.path.join(out, "eval.json")):
+            bad.append("eval.json")
     print(json.dumps({"clips": len(manifest["clips"]), "mismatched": bad}))
     return 1 if bad else 0
 

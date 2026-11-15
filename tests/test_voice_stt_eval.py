@@ -193,3 +193,26 @@ def test_streams_are_seeded_and_built_from_the_negatives_only(tmp_path):
     assert ev.sha256_of(str(tmp_path / info["dev"]["file"])) == first
     with wave.open(str(tmp_path / info["dev"]["file"])) as w:
         assert w.getframerate() == 16000 and w.getnchannels() == 1
+
+
+def test_one_clip_heard_through_five_channels_counts_once_for_variants():
+    positive = [[{"text": "Hey Bruners show games"}]] * 5          # five rows of ONE clip
+    assert se.learn_variants(positive, [], min_clips=3, clip_ids=["a"] * 5)["names"] == []
+    assert "bruners" in se.learn_variants(positive, [], min_clips=3, clip_ids=list("abcde"))["names"]
+
+
+def test_verify_also_catches_an_edited_label_file(tmp_path):
+    ev.write_wav(str(tmp_path / "clips" / "a.wav"), np.zeros(1600, dtype="float32"))
+    path = tmp_path / "eval.json"
+    path.write_text(json.dumps({"clips": [{"file": "clips/a.wav", "sha256": ev.sha256_of(str(tmp_path / "clips" / "a.wav"))}]}),
+                    encoding="utf-8")
+    (tmp_path / "READY.txt").write_text("eval.json sha256 %s\n" % ev.sha256_of(str(path)), encoding="utf-8")
+
+    class A:
+        out = str(tmp_path)
+    assert ev.verify(A) == 0
+    path.write_text(json.dumps({"clips": [{"file": "clips/a.wav", "sha256": ev.sha256_of(str(tmp_path / "clips" / "a.wav")),
+                                           "split": "dev"}]}), encoding="utf-8")
+    assert ev.verify(A) == 1
+    (tmp_path / "clips" / "a.wav").unlink()
+    assert ev.verify(A) == 1

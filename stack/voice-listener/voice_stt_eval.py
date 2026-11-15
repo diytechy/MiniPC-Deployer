@@ -145,8 +145,9 @@ def wake_of(segments: Sequence[Dict[str, object]], matcher: Matcher) -> Optional
 
 def learn_variants(dev_positive: Sequence[Sequence[Dict[str, object]]],
                    dev_negative: Sequence[Sequence[Dict[str, object]]], min_clips: int = 3,
-                   edits: int = 3) -> Dict[str, List[str]]:
-    """The variant list, from the DEV split only (each argument: one list of segments per clip). In every dev positive
+                   edits: int = 3, clip_ids: Optional[Sequence[str]] = None) -> Dict[str, List[str]]:
+    """The variant list, from the DEV split only (each argument: one list of segments per recording; `clip_ids`, aligned
+    with dev_positive, names the clip each came from so that one clip heard through five channels counts once). In every dev positive
     the fuzzy matcher still misses, each opening word (the first five) that looks like the name (within `edits` edits
     of "bruno", 3+ letters; "bruno" itself counts) is a name candidate, the word before it a hey candidate (4 letters
     at most: "Y BRUNO", "aim though"), and a hey word with the next two words run together within `edits - 1` edits
@@ -164,7 +165,8 @@ def learn_variants(dev_positive: Sequence[Sequence[Dict[str, object]]],
                 if len(ws[i + 1]) >= 4 and edit_distance(ws[i + 1], BRUNO) <= edits - 1:
                     before_name.add(ws[i])
     names, heys = {}, {}   # type: Dict[str, set], Dict[str, set]
-    for n, segs in enumerate(dev_positive):
+    for k, segs in enumerate(dev_positive):
+        n = clip_ids[k] if clip_ids is not None else k
         if not segs or wake_of(segs, base) is not None:
             continue
         for seg in segs:
@@ -454,9 +456,10 @@ def choose_matcher(rows: Sequence[Dict[str, object]], by_file: Dict[str, Dict[st
     """Strict, fuzzy, or fuzzy with the dev-learned variants: the one with the most dev positives woken at no dev false
     wake (a dev stream counts as many wakes as it has segments that match). Ties go to the simpler. Dev only."""
     dev = [r for r in rows if by_file[str(r["file"])]["split"] == "dev"]
-    pos = [r["segments"] for r in dev if by_file[str(r["file"])]["kind"] == "positive"]
+    pos_rows = [r for r in dev if by_file[str(r["file"])]["kind"] == "positive"]
+    pos = [r["segments"] for r in pos_rows]
     neg = [r["segments"] for r in dev if by_file[str(r["file"])]["kind"] == "negative"]
-    learned = learn_variants(pos, neg)
+    learned = learn_variants(pos, neg, clip_ids=[str(r["file"]) for r in pos_rows])
     options = [("strict", Matcher("strict")), ("fuzzy", Matcher("fuzzy")),
                ("fuzzy+variants", Matcher("fuzzy", learned["names"], learned["hey"]))]
     detail = {}   # type: Dict[str, object]

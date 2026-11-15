@@ -547,29 +547,44 @@ def test_tc1819_the_command_line_passes_keep_audio_through(tmp_path, monkeypatch
 def test_tc1813_a_jittered_schedule_has_no_alias_one_clip_off(tmp_path):
     """2026-11-14: twenty look-alike clips 8 s apart were placed two clips late (the capture had started after the
     schedule, and a fixed pitch correlates almost as well one or two clips off). With jittered gaps the true place
-    stands clear of every alias, and the reference still agrees with the WAV."""
+    stands clear of every alias by the hub's own statistic (voice_probe.align), the layout is the same every time,
+    and without jitter the pitch is fixed as before. The reference still agrees with the WAV."""
     src = tmp_path / "in"
     src.mkdir()
     for i in range(12):
         write_wav(src / ("c%02d.wav" % i), burst(1.0, 500.0, seed=0))         # all alike
-    out = tmp_path / "out"
-    vwe.make_schedule(vwe.gather([str(src)]), str(out), None, gap_sec=3.0, gap_jitter_sec=2.0)
-    ref = vl.read_reference((out / "reference.json").read_text(encoding="utf-8"))
-    starts = [e["start_ms"] for e in ref["events"]]
+    files = vwe.gather([str(src)])
+
+    def starts_of(out, **kw):
+        vwe.make_schedule(files, str(out), None, gap_sec=3.0, **kw)
+        ref = vl.read_reference((out / "reference.json").read_text(encoding="utf-8"))
+        return ref, [e["start_ms"] for e in ref["events"]]
+    fixed_ref, fixed = starts_of(tmp_path / "fixed")
+    assert {b - a - 1000 for a, b in zip(fixed, fixed[1:])} == {3000}                  # default: the old fixed pitch
+    ref, starts = starts_of(tmp_path / "out", gap_jitter_sec=2.0)
+    assert starts_of(tmp_path / "again", gap_jitter_sec=2.0)[1] == starts                # seeded: the same layout
     gaps = [b - a - 1000 for a, b in zip(starts, starts[1:])]
     assert all(2900 <= g <= 5100 for g in gaps) and max(gaps) - min(gaps) > 500, gaps
-    with wave.open(str(out / "schedule.wav"), "rb") as handle:
+    with wave.open(str(tmp_path / "out" / "schedule.wav"), "rb") as handle:
         whole = vpr.to_float(handle.readframes(handle.getnframes()))
     for event in ref["events"]:
         seg = whole[event["start_ms"] * RATE // 1000:event["end_ms"] * RATE // 1000]
         assert float(np.abs(seg).max()) > 0.8
-    env = np.asarray(ref["envelope"])
-    cap = vpr.envelope(room(whole, delay=5 * RATE, noise_dbfs=-70))
-    lag, corr = vpr.align(cap, env)
-    assert abs(lag * vpr.ENV_MS - 5000) <= 40 and corr > 0.8
-    # The best alias (the schedule moved by one mean pitch either way) correlates clearly worse.
-    pitch = int(np.mean(np.diff(starts))) // vpr.ENV_MS
-    for shift in (pitch, 2 * pitch):
-        seg = cap[lag + shift:lag + shift + len(env)]
-        if len(seg) == len(env):
-            assert np.corrcoef(seg, env)[0, 1] < corr - 0.2
+
+    def alias_margin(x, ref_):
+        env = np.asarray(ref_["envelope"])
+        cap = vpr.envelope(room(x, delay=5 * RATE, noise_dbfs=-70, total=len(x) + 20 * RATE))
+        lag, corr = vpr.align(cap, env)
+        pitch = int(np.mean(np.diff([e["start_ms"] for e in ref_["events"]]))) // vpr.ENV_MS
+        aliases = []
+        for shift in (pitch, 2 * pitch):
+            seg = cap[lag + shift:lag + shift + len(env)]
+            assert len(seg) == len(env)
+            aliases.append(vpr.align(seg, env)[1])                  # the hub's statistic at that one lag
+        return lag, corr, max(aliases)
+    lag, corr, alias = alias_margin(whole, ref)
+    assert abs(lag * vpr.ENV_MS - 5000) <= 40 and corr > 0.8 and alias < corr - 0.3, (corr, alias)
+    with wave.open(str(tmp_path / "fixed" / "schedule.wav"), "rb") as handle:
+        flat = vpr.to_float(handle.readframes(handle.getnframes()))
+    _, fcorr, falias = alias_margin(flat, fixed_ref)
+    assert falias > fcorr - 0.15, (fcorr, falias)                   # the fixed pitch's alias is nearly as good

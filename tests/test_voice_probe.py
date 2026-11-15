@@ -547,7 +547,7 @@ def test_tc1819_the_command_line_passes_keep_audio_through(tmp_path, monkeypatch
 def test_tc1813_a_jittered_schedule_has_no_alias_one_clip_off(tmp_path):
     """2026-11-14: twenty look-alike clips 8 s apart were placed two clips late (the capture had started after the
     schedule, and a fixed pitch correlates almost as well one or two clips off). With jittered gaps the true place
-    stands clear of every alias by the hub's own statistic (voice_probe.align), the layout is the same every time,
+    stands clear of its one- and two-pitch aliases by the hub's own statistic (voice_probe.align), the layout is the same every time,
     and without jitter the pitch is fixed as before. The reference still agrees with the WAV."""
     src = tmp_path / "in"
     src.mkdir()

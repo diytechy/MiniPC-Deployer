@@ -18,6 +18,10 @@ ROOM AUDIO. Every function here takes an array it is handed and returns
 numbers. Nothing is written; no array outlives the call except where the
 caller owns it (`EpochRecorder` keeps what the engine was fed, in memory, until
 `wipe()`, and the caller must wipe it: the hub verb does so in a `finally`).
+Keeping a capture is the hub verb's opt-in alone (`voice_listener.py probe
+--keep-audio`, HomeHub ruling 2026-11-14), never this module's: each event's
+position in the capture (`at_ms`, `until_ms`) is reported so a kept capture
+can be cut and re-scored offline.
 
 numpy and sherpa_onnx are imported only where needed, so the pure parts are
 tested without the runtime. Python 3.8-compatible.
@@ -602,6 +606,10 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
             row = {"label": event.get("label", "event-%d" % (index + 1)), "kind": event.get("kind", "other"),
                    "shift_ms": round(1000.0 * shift / vg.SAMPLE_RATE), "local_correlation": local_corr,
                    "shift_applied": applied,
+                   # Where the event sits in the capture, so a kept capture can be cut offline; an event that
+                   # runs off either end was not heard whole and is left out of the summary.
+                   "at_ms": round(1000.0 * start / vg.SAMPLE_RATE), "until_ms": round(1000.0 * end / vg.SAMPLE_RATE),
+                   "in_capture": bool(start >= 0 and end <= len(capture)),
                    "speech_dbfs": round(speech_db, 1) if speech_db is not None else None,
                    "room_before_dbfs": round(room_db, 1) if room_db is not None else None,
                    "snr_db": round(speech_db - room_db, 1) if speech_db is not None and room_db is not None else None,
@@ -639,11 +647,13 @@ def analyse_capture(capture, reference: Dict[str, object], source=None, scorers=
     if scorers:
         summary = {}
         wake_rows = [r for r in result["events"] if r["kind"] == "wake"]    # type: ignore[union-attr]
+        heard = [r for r in wake_rows if r["in_capture"]]
         for key in (wake_rows[0]["wake"] if wake_rows else {}):
-            got = [r["wake"][key] for r in wake_rows]
-            scores = sorted(g["score"] for g in got)
+            got = [r["wake"][key] for r in heard]
+            scores = sorted(g["score"] for g in got) or [0.0]
             summary[key] = {"fired": sum(1 for g in got if g["fired"]), "of": len(got),
                             "score_median": scores[len(scores) // 2], "score_min": scores[0],
-                            "fires_on_other_events": fires_outside.get(key, 0)}
+                            "fires_on_other_events": fires_outside.get(key, 0),
+                            "outside_capture": len(wake_rows) - len(heard)}
         result["wake_summary"] = summary
     return result

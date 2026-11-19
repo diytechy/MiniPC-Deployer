@@ -29,7 +29,8 @@
 #   WALL_HOST (the kiosk site — the panel resolves it through this box),
 #   OTTERTUBE_SITE_ENABLED (empty: OTTERTUBE_ENABLED) + OTTERTUBE_SUBDOMAIN
 #   (the OtterTube site and update channel, SN-051, SR-126),
-#   CAMERA_VIEW_ENABLED + CAMERA_VIEW_SUBDOMAIN (the camera page, SN-057).
+#   CAMERA_VIEW_ENABLED + CAMERA_VIEW_SUBDOMAIN (the camera page, SN-057),
+#   MACGAMES_SITE_ENABLED (the macgames site, SR-179, SR-180; its name is fixed).
 #
 # Exit codes: 0 success; nonzero (with a message) on any API failure — so the
 # first-boot unit is marked failed and the operator can see it, rather than the
@@ -392,6 +393,15 @@ main() {
     local __ot_site="${OTTERTUBE_SITE_ENABLED:-${OTTERTUBE_ENABLED:-}}"
     if [ "$__ot_site" = true ]; then
         add_a "$TOKEN" "${OTTERTUBE_SUBDOMAIN:-ottertube}.${DOMAIN}" "$LAN_IP"
+    fi
+
+    # MACGAMES (SR-179, SR-180): macgames.<DOMAIN>, a FIXED name (OtterTube binds
+    # the add-ons' saves to its origin, so there is no subdomain knob), answers
+    # on the LAN only while the knob is EXACTLY `true`, as caddy reads it. A hub
+    # with it off or unset gets no record rather than one for a site that
+    # answers 404. A pinpoint zone like every hub name; never a wildcard.
+    if [ "${MACGAMES_SITE_ENABLED:-}" = true ]; then
+        add_a "$TOKEN" "macgames.${DOMAIN}" "$LAN_IP"
     fi
 
     # THE CAMERA PAGE (SN-057, SR-171): an A record only, and only while the

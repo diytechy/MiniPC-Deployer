@@ -318,13 +318,14 @@ fi
 : "${SLEEP_RTC_WAKE:=true}"
 : "${WALL_ABSENCE_ENABLED:=false}"
 # SLEEP_END is ONE value doing three jobs (the RTC wake, the wake timer, and the
-# start of the on-period), with ONE default, 06:45, whichever power path is
+# start of the on-period), with ONE default, 06:55, whichever power path is
 # live. It briefly defaulted per path (06:45 on / 06:30 off); the Owner
-# collapsed that on 2026-09-09 — see wall-sleep.sh's block and docs/status.md.
+# collapsed that on 2026-09-09 — see wall-sleep.sh's block and docs/status.md —
+# and moved it 06:45 -> 06:55 on 2026-11-11.
 # Keep this line identical to wall-sleep.sh's — a panel whose wall.env predates
 # the knob must get the same answer from both scripts, and this one renders the
 # timers.
-: "${SLEEP_END:=06:45}"
+: "${SLEEP_END:=06:55}"
 : "${WALL_ABSENCE_TIMEOUT_MIN:=60}"
 : "${WALL_PRESENCE_FILE:=/run/wall-presence/state.json}"
 : "${WALL_PORT:=8443}"

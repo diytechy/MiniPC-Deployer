@@ -94,8 +94,10 @@ load_env_file "$ENV_FILE"
 # before this feature existed.
 : "${WALL_ABSENCE_ENABLED:=false}"
 # SLEEP_END — ONE knob doing all three jobs (the RTC alarm target, the morning
-# wake timer, and the start of the on-period), with ONE default, 06:45, on both
-# power paths.
+# wake timer, and the start of the on-period), with ONE default, 06:55, on both
+# power paths. The Owner moved the morning wake 06:45 -> 06:55 on 2026-11-11
+# (HomeHub DECISIONS_RATIFIED, the power ruling as amended); the live panel's
+# wall.env carries 06:55 since 2026-11-19 (Sleep B v5 step R0).
 #
 # History, so nobody re-derives a rule that no longer exists: this briefly
 # defaulted to 06:45 with absence detection on and 06:30 with it off, so that
@@ -108,7 +110,7 @@ load_env_file "$ENV_FILE"
 # Keep this line identical to wall-firstboot.sh's — a panel whose wall.env
 # predates the knob must get the same answer from both scripts, and A12 asserts
 # that the two agree.
-: "${SLEEP_END:=06:45}"
+: "${SLEEP_END:=06:55}"
 : "${WALL_ABSENCE_TIMEOUT_MIN:=60}"
 : "${WALL_PRESENCE_FILE:=/run/wall-presence/state.json}"
 

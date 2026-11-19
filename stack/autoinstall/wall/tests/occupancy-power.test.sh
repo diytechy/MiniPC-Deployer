@@ -336,7 +336,8 @@ eq "100" "$(brightness)" "A1 detection off: the backlight is untouched by an occ
 eq "no" "$(suspended)" "A1 detection off: no suspend, after 10 h of absence"
 eq "NONE" "$(armed_hhmm)" "A1 detection off: no RTC alarm was armed"
 
-# ── A2: detection OFF — the schedule still suspends, and wakes at 06:45 ─────
+# ── A2: detection OFF — the schedule still suspends, and wakes at 06:55 ─────
+# (06:45 until the Owner's amendment of 2026-11-11; the history below is 06:45's.)
 # The SHAPE of the disabled path is unchanged: SLEEP_START suspends on the
 # clock, with no presence consulted (A1). The morning wake is 06:45 on this path
 # too, by Owner ruling 2026-09-09 — one SLEEP_END default, not two. That ruling
@@ -347,7 +348,7 @@ scenario a2
 write_env "SLEEP_MODE=suspend"
 run start
 eq "yes" "$(suspended)" "A2 detection off: SLEEP_START still suspends (schedule unchanged)"
-eq "06:45" "$(armed_hhmm)" "A2 detection off: the morning is 06:45 — the single SLEEP_END default"
+eq "06:55" "$(armed_hhmm)" "A2 detection off: the morning is 06:55 — the single SLEEP_END default"
 eq "yes" "$(armed_is_future)" "A2 the armed alarm is in the FUTURE, not this morning"
 
 # ── A3: ON, present, inside the on-period — the walk-in ──────────────────────
@@ -734,8 +735,8 @@ sleep_end_defaults() {
     grep -oE 'SLEEP_END:=[0-9]{2}:[0-9]{2}' "$1" \
         | grep -oE '[0-9]{2}:[0-9]{2}' | sort -u | tr '\n' ' '
 }
-eq "06:45 " "$(sleep_end_defaults "$SLEEP_SH")" \
-    "A12 wall-sleep.sh declares exactly ONE SLEEP_END default, 06:45"
+eq "06:55 " "$(sleep_end_defaults "$SLEEP_SH")" \
+    "A12 wall-sleep.sh declares exactly ONE SLEEP_END default, 06:55"
 eq "$(sleep_end_defaults "$SLEEP_SH")" "$(sleep_end_defaults "$DIR/wall-firstboot.sh")" \
     "A12 wall-firstboot.sh declares the SAME single SLEEP_END default"
 # The decider's RTC wake IS its on-period start — asserted by running it, not by
@@ -944,22 +945,22 @@ eq "100" "$(brightness)" "A20d timed-out Door stop leaves the backlight lit"
     && pass "A20d hung Door teardown is bounded (${elapsed}s)" \
     || fail "A20d hung Door teardown exceeded its ceiling (${elapsed}s)"
 
-# ── A20: the ratified 06:45 IS the occupancy wake ──────────────────────────
-# The other half of V3: 06:45 must still be what an occupancy panel wakes to,
-# with no SLEEP_END line in wall.env at all.
+# ── A20: the ratified 06:55 IS the occupancy wake ──────────────────────────
+# The other half of V3: 06:55 (the Owner, 2026-11-11; 06:45 before) must still
+# be what an occupancy panel wakes to, with no SLEEP_END line in wall.env at all.
 scenario a20
 write_env "SLEEP_MODE=suspend" "WALL_ABSENCE_ENABLED=true" "SLEEP_START=22:00" \
           "WALL_ABSENCE_TIMEOUT_MIN=60"
 presence absent
 absent_for 61
-if [ "$(date +%H%M)" -ge 645 ] && [ "$(date +%H%M)" -lt 2200 ]; then
-    echo "  NOTE: local time is inside the 06:45-22:00 on-period, so A20 asserts the decider's knob only"
+if [ "$(date +%H%M)" -ge 655 ] && [ "$(date +%H%M)" -lt 2200 ]; then
+    echo "  NOTE: local time is inside the 06:55-22:00 on-period, so A20 asserts the decider's knob only"
     run occupancy
-    eq "06:45" "$(decider_on_start)" "A20 with no SLEEP_END set, occupancy uses the ratified 06:45"
+    eq "06:55" "$(decider_on_start)" "A20 with no SLEEP_END set, occupancy uses the ratified 06:55"
 else
     run occupancy
-    eq "06:45" "$(decider_on_start)" "A20 with no SLEEP_END set, occupancy uses the ratified 06:45"
-    eq "06:45" "$(armed_hhmm)" "A20 ...and arms the RTC for it"
+    eq "06:55" "$(decider_on_start)" "A20 with no SLEEP_END set, occupancy uses the ratified 06:55"
+    eq "06:55" "$(armed_hhmm)" "A20 ...and arms the RTC for it"
 fi
 
 # ── A21: a latching amplifier relay is OFF before S3 and reconciled after ──

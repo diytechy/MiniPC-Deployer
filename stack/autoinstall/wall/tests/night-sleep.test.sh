@@ -821,7 +821,14 @@ has 'NOT suspending: the screen was woken less than 60 min ago' "$ROOT/out.log" 
     "N10 WALL_NIGHT_ABSENCE_MIN=060 with a wake 50 min ago aborts (octal would read 48 and sleep)"
 eq "no" "$(suspended)" "N10 WALL_NIGHT_ABSENCE_MIN=060 with a wake 50 min ago: ...and nothing suspends"
 scenario n10-zero-stamp
-printf '0%s\n' "$(( $(uptime_s) - 400 ))" > "$ROOT/run/wall-panel-renderer/control-activity"
+# last-wake is the stamp Bash does ARITHMETIC on (night_wake_check), so it is the
+# one zero-padded here, and it carries an 8 or a 9 so an octal reading is an
+# error rather than a quietly different number. Old (over 300 s), so it holds
+# nothing: read in decimal the sleep proceeds.
+zero_stamp=$(( $(uptime_s) - 400 ))
+while case "$zero_stamp" in *[89]*) false ;; *) true ;; esac; do zero_stamp=$(( zero_stamp - 1 )); done
+printf '0%s\n' "$zero_stamp" > "$ROOT/run/wall-occupancy/last-wake"
+printf '0%s\n' "$zero_stamp" > "$ROOT/run/wall-panel-renderer/control-activity"
 write_env NIGHT_SLEEP=suspend WALL_NIGHT_ABSENCE_MIN=5
 request_sleep
 run night-sleep

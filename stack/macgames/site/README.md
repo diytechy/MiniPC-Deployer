@@ -41,8 +41,10 @@ archive is sent again.
 ## The knob
 
 `MACGAMES_SITE_ENABLED` (`stack/.env.example`), exactly `true` = on, anything
-else and unset = off. Off, Caddy answers 404 to every request and the name has
-no DNS record (`provision-technitium.sh`). On with no payload delivered yet,
+else and unset = off. Off, Caddy answers 404 to every request, and
+`provision-technitium.sh` creates no DNS record; a record made while the site was
+on stays until removed by hand (it points at the hub, which answers 404). On
+with no payload delivered yet,
 every file answers 404, which is the honest state. **Rollback:** set the knob to
 anything but `true` and recreate caddy
 (`docker compose up -d --no-deps --force-recreate caddy`); leave the payload.

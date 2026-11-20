@@ -33,7 +33,7 @@ only the Contract cell's opening words; the CSV holds the contract.
 | **IF-015** | Provides | OfficeWallNaglight | Implemented | v1 | SR-023, SR-028, SR-048, SR-140, SR-141, SR-144 | v1 panel-local audio socket at {$WALL_AUDIO_SOCKET}; Unix only, peer-UID checked, mode 0660, bounded … |
 | **IF-016** | Consumes | OfficeWallNaglight | Implemented | v1 | SR-024 | Private shell artifact capability door-stream-v1 must include doorstream/service.py and doorstream/motion.py. … |
 | **IF-017** | Provides | OfficeWallNaglight | Implemented | v1 | SR-026 | v1 amplifier-activation service boundary: OfficeWallNaglight and Bluetooth deliver audio only to the existing … |
-| **IF-018** | Provides | OfficeWallNaglight | Implemented | v1 | SR-032 | v1 root-owned local setup AF_UNIX socket accepts newline-delimited {method,params} only from the panel uid. … |
+| **IF-018** | Provides | OfficeWallNaglight | Implemented | v1 | SR-032, SR-181 | v1 root-owned local setup AF_UNIX socket accepts newline-delimited {method,params} only from the panel uid. … |
 | **IF-019** | Provides | OfficeWallNaglight | Implemented | v1 | SR-036 | v1 HEVC decode capability contract: the wall image installs va-driver-all and vainfo and, at firstboot … |
 | **IF-020** | Provides | OfficeWallNaglight | Draft | v1 | SR-041 | v1 optional panel-local ProjectM PCM stream at /run/wall-bus-visualizer/pcm.sock; AF_UNIX SOCK_STREAM only … |
 | **IF-021** | Consumes | Dev PC (Windows host) | Draft | v1 | SR-043, SR-044 | v1 OpenAI-compatible local inference endpoint served by the dev PC on its LAN address at the configured … |

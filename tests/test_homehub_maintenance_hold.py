@@ -379,3 +379,59 @@ def test_needrestart_also_restarts_nothing_when_the_guard_cannot_answer_sr137(tm
 def test_needrestart_is_untouched_when_the_box_is_clear_sr137(tmp_path):
     out = _eval_needrestart_conf(tmp_path, guard_rc=0)
     assert out.strip() == "rc= cont= restart=unset effective=unset", out
+
+
+# -- the camera units are never restarted by needrestart (SR-137, TC-1930) -----
+
+CAMERA_CONF = AUTOINSTALL / "81-homehub-camera-no-restart.conf"
+
+
+def _camera_override(tmp_path: Path, unit: str) -> str:
+    """Evaluate the snippet inside needrestart's own shape: the stock override
+    table already holds entries, and the unit name is matched the way needrestart
+    matches it (a regex over the service name). Returns the rc, or 'none'."""
+    program = ("use strict; use warnings; our %nrconf;"
+               "%nrconf = (override_rc => { qr(^getty@.+\\.service) => 0, qr(^docker) => 0 });"
+               "eval do { local(@ARGV, $/) = $ARGV[0]; <> }; die $@ if $@;"
+               "my $unit = $ARGV[1]; my $rc = q(none);"
+               "foreach my $re (keys %{$nrconf{override_rc}}) {"
+               " if($unit =~ $re) { $rc = $nrconf{override_rc}{$re}; last; } }"
+               "print qq(rc=$rc stock=) . scalar(keys %{$nrconf{override_rc}}) . qq(\n);")
+    done = subprocess.run(["perl", "-e", program, str(CAMERA_CONF), unit],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="perl is absent")
+@pytest.mark.parametrize("unit", ["homehub-camera-motion@door.service",
+                                  "homehub-camera-presence@livingroom.service",
+                                  "homehub-camera-relay@corner.service",
+                                  "homehub-camera-view.service"])
+def test_camera_units_are_never_auto_restarted_sr137_tc1930(tmp_path, unit):
+    assert _camera_override(tmp_path, unit) == "rc=0 stock=3"
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="perl is absent")
+@pytest.mark.parametrize("unit", ["ssh.service", "caddy.service", "homehub-wall-sensors.service",
+                                  "homehub-cameras.service", "x-homehub-camera-motion.service"])
+def test_other_units_keep_needrestarts_default_sr137_tc1930(tmp_path, unit):
+    # none = no override matched, so needrestart's own mode decides. The pattern
+    # is anchored: a unit that merely contains the words is not exempt.
+    assert _camera_override(tmp_path, unit).startswith("rc=none"), unit
+
+
+@pytest.mark.skipif(shutil.which("perl") is None, reason="perl is absent")
+def test_camera_snippet_parses_and_adds_only_one_key_sr137_tc1930(tmp_path):
+    assert subprocess.run(["perl", "-c", str(CAMERA_CONF)], capture_output=True).returncode == 0
+    # 2 stock + exactly one new key; it must not replace or clear the table.
+    assert _camera_override(tmp_path, "docker.service") == "rc=0 stock=3"
+
+
+def test_firstboot_installs_the_camera_snippet_with_a_parse_proof_sr137_tc1930():
+    text = FIRSTBOOT.read_text(encoding="utf-8")
+    target = "/etc/needrestart/conf.d/81-homehub-camera-no-restart.conf"
+    assert re.search(r"install -m ?0644 \S*81-homehub-camera-no-restart\.conf\S* " + re.escape(target), text)
+    assert f"perl -c {target}" in text
+    assert text.index(target) < text.index("\nsystemctl daemon-reload", text.index(target))
+    assert b"\r" not in CAMERA_CONF.read_bytes()

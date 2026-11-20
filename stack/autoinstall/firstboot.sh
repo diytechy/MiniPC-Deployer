@@ -347,6 +347,13 @@ if [ -d /etc/needrestart ]; then
         rm -f /etc/needrestart/conf.d/80-homehub-maintenance-hold.conf
         log "WARN: 1d: 80-homehub-maintenance-hold.conf failed perl -c - removed; needrestart will NOT honour the hold"
     fi
+    # The camera units are never restarted by needrestart (SR-137, the
+    # 2026-11-15 02:30 four-restart episode); same install, same perl -c proof.
+    install -m 0644 "$STACK_DIR/autoinstall/81-homehub-camera-no-restart.conf" /etc/needrestart/conf.d/81-homehub-camera-no-restart.conf
+    if command -v perl >/dev/null 2>&1         && ! perl -c /etc/needrestart/conf.d/81-homehub-camera-no-restart.conf >/dev/null 2>&1; then
+        rm -f /etc/needrestart/conf.d/81-homehub-camera-no-restart.conf
+        log "WARN: 1d: 81-homehub-camera-no-restart.conf failed perl -c - removed; needrestart may restart the camera units"
+    fi
 else
     log "WARN: 1d: needrestart is not installed - the hold covers the scheduled upgrade only"
 fi

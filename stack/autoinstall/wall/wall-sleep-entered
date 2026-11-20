@@ -1,0 +1,35 @@
+#!/bin/sh
+# wall-sleep-entered — stamp the moment the machine goes to sleep (Sleep B,
+# SR-184; HomeHub docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 6.2).
+#
+# Installed by wall-firstboot.sh as a systemd system-sleep hook
+# (/usr/lib/systemd/system-sleep/wall-sleep-entered). systemd-sleep runs every
+# executable there with `pre` immediately before it writes /sys/power/state, for
+# EVERY suspend: night sleep, the legacy schedule, a hand-typed
+# `systemctl suspend`.
+#
+# WHY: `wall-sleep.sh resumed` must leave alone a screen that a wake lit after
+# the machine came back. It used to compare wake stamps with its OWN start, but
+# nothing orders the root helper's wakes against wall-resume.service, so a wake
+# that landed in the second before the handler started was discarded and an
+# occupied panel blanked (Sol, fix round 1). The boundary is now this stamp:
+# any wake at or after the moment the machine went to sleep is evidence.
+#
+# Boot-relative whole seconds from /proc/uptime as the CONTENTS, written
+# atomically (temp file, then rename), like every Sleep B stamp. Never fatal: a
+# missing run directory or a failed write must not block the suspend.
+# PANEL_POWER_TEST_ROOT is the hermetic suite's seam, as in wall-sleep.sh;
+# systemd passes no environment.
+dir="${PANEL_POWER_TEST_ROOT:-}/run/wall-occupancy"
+case "${1:-}" in
+    pre)
+        [ -d "$dir" ] || exit 0
+        tmp="$dir/.sleep-entered.$$"
+        if awk '{printf "%d\n", $1}' /proc/uptime > "$tmp" 2>/dev/null; then
+            mv -f "$tmp" "$dir/sleep-entered" 2>/dev/null || rm -f "$tmp"
+        else
+            rm -f "$tmp"
+        fi
+        ;;
+esac
+exit 0

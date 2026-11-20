@@ -1,0 +1,41 @@
+# Night sleep, the executor (Sleep B; SR-181; HomeHub
+# docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 6.1).
+#
+# STARTED, NEVER ENABLED. The root helper (wall-local-setup.py, the `sleep`
+# verb) starts this with `systemctl start --no-block` after it has admitted the
+# panel shell's request and written /run/wall-occupancy/sleep-requested. There is
+# no timer and no [Install]: the panel shell decides when, the image executes.
+#
+# What it does depends on NIGHT_SLEEP (wall.env, re-read here):
+#   observe - the pre-check, the RTC target computed and journalled as
+#             "WOULD suspend", the power lock released. No RTC write, no Door,
+#             sync or amplifier stop, no suspend.
+#   suspend - pre-check, arm and read back the RTC for the end of the window,
+#             stop the Door broker and the media sync (polled, 70 s deadline),
+#             check music, stop the amplifier with relay OFF verified, the
+#             commit checks with a fresh sensor read, then
+#             `systemctl suspend --no-block`. Any failed check aborts and
+#             restores what it stopped.
+#
+# UNSANDBOXED, like wall-sleep.service: it writes sysfs (backlight, RTC), the
+# run directory, stops and starts units and suspends the machine.
+#
+# NO Conflicts=sleep.target, deliberately (design section 9, finding 2). This
+# unit is what submits the suspend; a conflict would have systemd stop it as
+# part of the very transaction it started.
+#
+# TimeoutStartSec covers the worst case: the lock (10 s), the Door stop (7 s),
+# the sync teardown (70 s), the amplifier stop (5 s), the commit checks, and an
+# abort's sync restore, which may wait up to 5 more minutes after the lock is
+# released.
+[Unit]
+Description=Wall panel: night sleep (prepare, final look, suspend)
+Documentation=file:///opt/wall-panel/stack/autoinstall/wall/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wall-sleep.sh night-sleep
+TimeoutStartSec=600
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wall-night-sleep

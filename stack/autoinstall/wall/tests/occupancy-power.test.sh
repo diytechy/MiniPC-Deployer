@@ -228,9 +228,17 @@ scenario() {
 }
 
 # write_env KEY=VALUE... — the panel's wall.env for this scenario.
+#
+# EVERY SCENARIO IN THIS SUITE IS THE LEGACY POWER PATH, so each wall.env gets
+# NIGHT_SLEEP=off unless the scenario names a mode itself. Since Sleep B an
+# absent NIGHT_SLEEP means `observe` (no 22:00 suspend, the occupancy path
+# forced off); `off` is "today's sleep schedule", and this whole suite passing
+# under it is the design's "NIGHT_SLEEP=off reproduces today's start/end
+# commands" test (TC-1904). Night sleep itself is night-sleep.test.sh.
 write_env() {
     : > "$ENV_FILE"
     printf '%s\n' "$@" >> "$ENV_FILE"
+    case " $* " in *" NIGHT_SLEEP="*) ;; *) printf 'NIGHT_SLEEP=off\n' >> "$ENV_FILE" ;; esac
     printf 'WALL_PRESENCE_FILE=%s\n' "$PRESENCE_FILE" >> "$ENV_FILE"
 }
 
@@ -1150,7 +1158,7 @@ grep -q 'NOT recorded as a wake' "$ROOT/out.log" \
 # The lock is RELEASED on the failing path: the next tick must not queue behind
 # a tap that achieved nothing. Proven by taking the lock afterwards with no wait.
 if command -v flock >/dev/null 2>&1; then
-    flock -n "$ROOT/run/wall-power.lock" true \
+    flock -n "$ROOT/run/wall-occupancy/power.lock" true \
         && pass "A24 the failed touch wake released the power lock" \
         || fail "A24 the failed touch wake left the power lock held"
 fi
@@ -1209,7 +1217,8 @@ eq "60" "$(brightness)" "A26 ...and restores the level the user had, not the 0 a
 scenario a26-remembered-zero
 write_env "SLEEP_MODE=backlight"
 printf '0' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
-printf '0' > "$ROOT/run/wall-backlight.prev"
+mkdir -p "$ROOT/run/wall-occupancy"
+printf '0' > "$ROOT/run/wall-occupancy/backlight.prev"
 run touch-wake
 eq "0" "$?" "A26 a wake over a remembered 0 exits 0"
 eq "100" "$(brightness)" "A26 ...and lights the panel at max instead of restoring 0"
@@ -1223,7 +1232,8 @@ eq "100" "$(brightness)" "A26 ...and lights the panel at max instead of restorin
 scenario a27-dark
 write_env "SLEEP_MODE=backlight"
 printf '0' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
-printf '70' > "$ROOT/run/wall-backlight.prev"
+mkdir -p "$ROOT/run/wall-occupancy"
+printf '70' > "$ROOT/run/wall-occupancy/backlight.prev"
 mkdir -p "$ROOT/run/wall-occupancy"
 printf '%s' "$(date +%s)" > "$ROOT/run/wall-occupancy/absent-since"
 run power-button-wake
@@ -1244,7 +1254,8 @@ eq "0" "$(decider_calls)" "A27 the arm is display state only — it does not run
 scenario a27-lit
 write_env "SLEEP_MODE=backlight"
 printf '40' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
-printf '90' > "$ROOT/run/wall-backlight.prev"
+mkdir -p "$ROOT/run/wall-occupancy"
+printf '90' > "$ROOT/run/wall-occupancy/backlight.prev"
 mkdir -p "$ROOT/run/wall-occupancy"
 printf '%s' "$(date +%s)" > "$ROOT/run/wall-occupancy/absent-since"
 run power-button-wake
@@ -1294,7 +1305,8 @@ if command -v flock >/dev/null 2>&1; then
     write_env "SLEEP_MODE=backlight"
     printf '0' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
     prepare_script
-    ( flock 9; sleep 4 ) 9>>"$ROOT/run/wall-power.lock" &
+    mkdir -p "$ROOT/run/wall-occupancy"
+    ( flock 9; sleep 4 ) 9>>"$ROOT/run/wall-occupancy/power.lock" &
     holder=$!
     sleep 0.5
     POWER_LOCK_WAIT=1 PANEL_POWER_TEST_ROOT="$ROOT" bash "$SCRIPT_UNDER_TEST" power-button-wake \

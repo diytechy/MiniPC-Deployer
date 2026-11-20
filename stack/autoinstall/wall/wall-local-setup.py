@@ -10,9 +10,10 @@ PIN/session, or opens a camera.
 Contract:
   Input: one newline-delimited JSON request per Unix-socket connection.
   Output: one bounded JSON response and connection close.
-  Config: private host.json and local-capabilities.json; canonical sensor socket.
+  Config: private host.json and local-capabilities.json; canonical sensor socket;
+          the night sleep knobs in wall.env (read at every `sleep` request).
   Raises: requests fail closed with a stable error string; secrets are omitted.
-Implements: SR-017, LLR-017
+Implements: SR-017, LLR-017, SR-181, SR-185, LLR-1624, LLR-1625, LLR-1641, LLR-1643
 """
 from __future__ import annotations
 
@@ -45,6 +46,26 @@ POWER_COMMAND = ("/usr/local/sbin/wall-sleep.sh", "sensor-wake")
 DISPLAY_OFF_COMMAND = ("/usr/local/sbin/wall-sleep.sh", "panel-display-off")
 MAX_REQUEST = 16 * 1024
 MAX_SECRET = 4096
+
+# ── the power lock, as the helper's arms see it (SR-185, LLR-1641) ───────────
+# Every wall-sleep.sh arm this helper runs waits at most this long for the power
+# lock, then declines with 75. It must stay BELOW the 5 s subprocess timeout
+# below: an arm killed by that timeout leaves nothing on the journal saying why,
+# where a decline says "a power decision is in flight" and the shell retries a
+# second later (Sleep B v5 section 4.1). wall-sleep.sh's own default (10 s) is
+# for the units that run it directly.
+ARM_POWER_LOCK_WAIT_S = 3
+ARM_TIMEOUT_S = 5
+
+# ── night sleep, the `sleep` verb (SR-181, LLR-1624, LLR-1625) ───────────────
+# Sleep B v5 section 4. The panel shell asks; root re-checks everything it can
+# check independently and starts the executor without waiting for it. The verb
+# finishes within one shared deadline: the socket is served one connection at a
+# time and the touch witness lives in this process.
+SLEEP_VERB_BUDGET_S = 4.0
+SENSOR_SLEEP_READ_S = 1.5
+NIGHT_SLEEP_START_COMMAND = ("systemctl", "start", "--no-block", "wall-night-sleep.service")
+NIGHT_ENV_PATH = Path("/etc/wall-panel/wall.env")
 
 # ── touch witness (LLR-910..913) ─────────────────────────────────────────────
 # A tap on dark glass must light the panel, and the process that asks for power
@@ -258,11 +279,15 @@ def verify_gateway(host: dict, session: object, pin: object) -> None:
         raise Refused("gateway-authorization-failed")
 
 
-def sensor_status(socket_path: str = SENSOR_SOCKET) -> dict:
-    """Read one bounded status response directly from the sensor owner."""
+def sensor_status(socket_path: str = SENSOR_SOCKET, timeout: float = 2) -> dict:
+    """Read one bounded status response directly from the sensor owner.
+
+    `timeout` bounds each socket operation; the `sleep` verb passes what is
+    left of its 1.5 s sensor budget (Sleep B v5 section 4).
+    """
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(2)
+            client.settimeout(timeout)
             client.connect(socket_path)
             client.sendall(b'{"method":"status","params":{}}\n')
             data = bytearray()
@@ -315,7 +340,18 @@ def validate_wake(params: dict, status: dict, now_ms: int | None = None, *,
     The `witness` seam is keyword-only and is never passed by `Helper.request`,
     the sole caller reachable from the socket, so a socket peer sending
     `{"source": "touch", ...}` is refused by the unchanged line below.
-    Implements: LLR-912
+
+    THE GENERIC PRESENCE WAKE (Sleep B v5 section 3; OfficeWallNaglight
+    docs/design/office-pc-link-and-dark-room-motion.md B3). `{"source":
+    "presence", ...}` is cross-checked against the sensor service's own
+    aggregate `presence` reading, which folds every evidence source together
+    (motion, face count, Bluetooth, an active call, later the office PC link),
+    so a new evidence source needs no change here. It authenticates nobody.
+    It has no camera-consent gate of its own: a camera reading only reaches
+    `presence` when the service is allowed to produce it, and a call is
+    presence whether or not the camera is on. `camera` and `bluetooth` stay
+    accepted, unchanged, for a shell that still claims by source.
+    Implements: LLR-912, LLR-1643
     """
     if witness:
         # The contact was observed by this process from a kernel device node.
@@ -324,24 +360,31 @@ def validate_wake(params: dict, status: dict, now_ms: int | None = None, *,
         if params != {"source": "touch"}:
             raise Refused("wake-request-invalid")
         return
-    if set(params) != {"source", "observedAt", "ttlMs"} or params.get("source") not in {"camera", "bluetooth"}:
+    if set(params) != {"source", "observedAt", "ttlMs"} \
+            or params.get("source") not in {"camera", "bluetooth", "presence"}:
         raise Refused("wake-request-invalid")
     observed = params.get("observedAt")
     ttl = params.get("ttlMs")
     if (type(observed) not in (int, float) or type(ttl) not in (int, float)
             or not math.isfinite(observed) or not math.isfinite(ttl) or not 0 < ttl <= 120000):
         raise Refused("wake-request-invalid")
-    config = status.get("config")
-    if not isinstance(config, dict) or config.get("schemaVersion") != 2:
-        raise Refused("wake-not-observed")
-    candidates = [("bluetooth", "bluetoothEnabled")] if params["source"] == "bluetooth" else [
-        ("faceCount", "presenceFace"), ("motion", "presenceMotion")]
-    if params["source"] == "camera" and not (config.get("cameraEnabled") is True and config.get("cameraConsentVersion") == 1):
-        raise Refused("wake-not-observed")
+    if params["source"] == "presence":
+        # The aggregate reading is the service's own conclusion over every
+        # source it is allowed to read; no per-source setting to consult.
+        candidates = [("presence", None)]
+    else:
+        config = status.get("config")
+        if not isinstance(config, dict) or config.get("schemaVersion") != 2:
+            raise Refused("wake-not-observed")
+        candidates = [("bluetooth", "bluetoothEnabled")] if params["source"] == "bluetooth" else [
+            ("faceCount", "presenceFace"), ("motion", "presenceMotion")]
+        if params["source"] == "camera" and not (config.get("cameraEnabled") is True and config.get("cameraConsentVersion") == 1):
+            raise Refused("wake-not-observed")
     now = int(time.time() * 1000) if now_ms is None else now_ms
     if observed > now or now - observed >= ttl:
         raise Refused("wake-observation-stale")
-    matches = [(name, status.get(name)) for name, setting in candidates if config.get(setting) is True]
+    matches = [(name, status.get(name)) for name, setting in candidates
+               if setting is None or status["config"].get(setting) is True]
     for name, reading in matches:
         if not isinstance(reading, dict) or reading.get("state") != "positive":
             continue
@@ -371,6 +414,83 @@ def validate_display_off(params: dict) -> None:
     """
     if params != {}:
         raise Refused("display-off-request-invalid")
+
+
+def _status_or_none(timeout: float):
+    """sensor_status(), with an unreachable or invalid service read as None.
+
+    For the `sleep` verb only: there, a dead sensor service is "not observable
+    and no fresh presence" (Sleep B v5 section 4), not a refusal. The wake path
+    keeps raising, because a wake must never be granted on no evidence.
+    """
+    try:
+        return sensor_status(timeout=timeout)
+    except Refused:
+        return None
+
+
+def night_admission():
+    """The night sleep rules module, imported from this file's own directory.
+
+    LAZY, and that is the point: the wake paths (sensor, touch, display-off)
+    must keep working on a panel whose night module is missing or broken, so
+    nothing but the `sleep` verb depends on this import, and that verb refuses
+    with `sleep-unavailable` rather than taking the helper down.
+    Implements: SR-181
+    """
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import wall_night_admission
+    except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+        raise Refused("sleep-unavailable") from error
+    return wall_night_admission
+
+
+def validate_sleep(params: dict, *, admission, settings, now_epoch: float, uptime: int,
+                   stamps: dict, read_status, screen_is_dark, probe_holds,
+                   deadline: float, clock=time.monotonic) -> str:
+    """Admit or refuse one `sleep` request; returns the mode root will apply.
+
+    Contract:
+      Inputs:  params: the socket peer's request parameters (must be {});
+               admission: the wall_night_admission module; settings: its
+               Settings read from wall.env for THIS request; now_epoch: wall
+               clock seconds (the window only); uptime: /proc/uptime seconds;
+               stamps: read_stamps() of the run directory and control stamp;
+               read_status(timeout): sensor status or None (unreachable or
+               invalid); screen_is_dark(): every backlight reads 0;
+               probe_holds(deadline): the holds in force, in order;
+               deadline: clock() value by which the verb must have answered.
+      Outputs: "observe" or "suspend".
+      Raises:  Refused with, in this order (Sleep B v5 section 4):
+               sleep-request-invalid, night-sleep-off, rtc-wake-disabled,
+               outside-window, too-close-to-wake, resumed-recently,
+               woken-recently, control-recent, screen-lit, presence-fresh,
+               held:music, held:release, held:ssh.
+    An unreachable or invalid sensor service is NOT observable and carries no
+    fresh presence, so a dead service falls under the no-camera rule rather
+    than silencing night sleep. A hold probe cut off by the deadline is not a
+    hold.
+    Implements: SR-181, SR-183, LLR-1624
+    """
+    if params != {}:
+        raise Refused("sleep-request-invalid")
+    reason = (admission.clock_refusal(settings, now_epoch)
+              or admission.stamp_refusal(settings, uptime, stamps))
+    if reason:
+        raise Refused(reason)
+    remaining = deadline - clock()
+    status = read_status(max(0.05, min(SENSOR_SLEEP_READ_S, remaining))) if remaining > 0 else None
+    if admission.presence_observable(status) and not screen_is_dark():
+        raise Refused("screen-lit")
+    if admission.presence_fresh(status, now_epoch * 1000):
+        raise Refused("presence-fresh")
+    held = probe_holds(deadline)
+    if held:
+        raise Refused("held:" + held[0])
+    return settings.mode
 
 
 def journal(message: str) -> None:
@@ -702,12 +822,45 @@ class Helper:
     """Execute validated requests; filesystem/network seams are injectable."""
 
     def __init__(self, host_path=HOST_PATH, state_path=STATE_PATH, auth_paths=LOCAL_AUTH_PATHS,
-                 backup_path=HOST_BACKUP_PATH, panel_identity=None):
+                 backup_path=HOST_BACKUP_PATH, panel_identity=None, night_root="",
+                 env_path=NIGHT_ENV_PATH, backlight_root=BACKLIGHT_ROOT,
+                 sensor_reader=None, runner=None):
         self.host_path = Path(host_path)
         self.state_path = Path(state_path)
         self.auth_paths = tuple(Path(path) for path in auth_paths)
         self.backup_path = Path(backup_path)
         self.panel_identity = panel_identity
+        # Night sleep seams (tests only): a root for the run directory and the
+        # hold evidence, the wall.env to read, the backlight tree, the sensor
+        # reader and the process runner. Production passes none of them.
+        self.night_root = night_root
+        self.env_path = Path(env_path)
+        self.backlight_root = Path(backlight_root)
+        self.sensor_reader = sensor_reader
+        self.runner = runner
+
+    def _arm(self, command) -> None:
+        """Run one wall-sleep.sh arm with the helper's short lock wait.
+
+        POWER_LOCK_WAIT reaches the arm through its environment and nothing
+        else: 3 s, so a contended lock is a decline (75) the caller can retry
+        rather than this process killing the arm at the 5 s timeout.
+
+        The arm's output is INHERITED, so its lines land in this unit's journal
+        (`journalctl -u wall-local-setup`). It used to go to /dev/null, which
+        made every helper-run wake and display-off invisible (a recorded trap
+        in HomeHub docs/HANDOFF_DARK_ROOM_MOTION_2026-11-11.md section 8) and
+        would have hidden Sleep B's late-wake line, which exists to be read.
+        Implements: LLR-1641, LLR-1637
+        """
+        # Looked up at call time, so a test that replaces subprocess.run is seen.
+        run = self.runner or subprocess.run
+        run(command, check=True, timeout=ARM_TIMEOUT_S, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, POWER_LOCK_WAIT=str(ARM_POWER_LOCK_WAIT_S)))
+
+    def _screen_dark(self) -> bool:
+        """Every backlight of this helper's tree reads zero (the witness's rule)."""
+        return backlight_dark(self.backlight_root)
 
     def _panel(self):
         return self.panel_identity or __import__("pwd").getpwnam("panel")
@@ -748,16 +901,56 @@ class Helper:
         else:
             validate_wake(params, sensor_status())
             command = POWER_COMMAND
-        subprocess.run(command, check=True, timeout=5, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._arm(command)
         return {"woke": True}
 
     def display_off(self, params: dict) -> dict:
         """Execute the panel-owned display-off conclusion after shape checking."""
         validate_display_off(params)
-        subprocess.run(DISPLAY_OFF_COMMAND, check=True, timeout=5, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._arm(DISPLAY_OFF_COMMAND)
         return {"displayOff": True}
+
+    def sleep(self, params: dict, *, clock=time.monotonic, wall_clock=time.time) -> dict:
+        """Admit one night-sleep request and start its executor without waiting.
+
+        Contract:
+          Inputs:  params: must be {} (the shell's conclusion, like display-off).
+          Outputs: {"accepted": True, "mode": "observe"|"suspend"} - the mode
+                   root actually applied, which is authoritative for the shell.
+          Raises:  Refused (validate_sleep's reasons, or sleep-unavailable);
+                   OSError when the run directory cannot take the stamp;
+                   subprocess errors when systemd does not take the start job.
+        The whole verb finishes within SLEEP_VERB_BUDGET_S: the sensor read is
+        bounded at 1.5 s and the hold probes share what remains. On acceptance
+        it writes /run/wall-occupancy/sleep-requested (uptime seconds,
+        atomically) and runs `systemctl start --no-block
+        wall-night-sleep.service`; it never waits on the suspend.
+        Implements: SR-181, LLR-1624, LLR-1625
+        """
+        deadline = clock() + SLEEP_VERB_BUDGET_S
+        admission = night_admission()
+        paths = admission.Paths(self.night_root)
+        settings = admission.load_settings(self.env_path)
+        for line in settings.warnings:
+            journal("night sleep: " + line)
+        try:
+            uptime = admission.read_uptime()
+        except (OSError, ValueError, IndexError) as error:
+            raise Refused("sleep-unavailable") from error
+        now_epoch = wall_clock()
+        reader = self.sensor_reader or (lambda timeout: _status_or_none(timeout))
+        mode = validate_sleep(
+            params, admission=admission, settings=settings, now_epoch=now_epoch, uptime=uptime,
+            stamps=admission.read_stamps(paths, uptime), read_status=reader,
+            screen_is_dark=self._screen_dark,
+            probe_holds=lambda until: admission.find_holds(paths, now_epoch, uptime, deadline=until),
+            deadline=deadline, clock=clock)
+        admission.write_stamp(paths.stamp("sleep-requested"), admission.read_uptime())
+        run = self.runner or subprocess.run
+        run(NIGHT_SLEEP_START_COMMAND, check=True, timeout=max(0.5, deadline - clock()),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)  # errors reach the journal
+        journal("night sleep: accepted (NIGHT_SLEEP=%s); wall-night-sleep.service started" % mode)
+        return {"accepted": True, "mode": mode}
 
     def request(self, request: object) -> dict:
         if not isinstance(request, dict) or set(request) != {"method", "params"} or not isinstance(request["params"], dict):
@@ -773,6 +966,8 @@ class Helper:
             return self.wake(params)
         if method == "display-off":
             return self.display_off(params)
+        if method == "sleep":
+            return self.sleep(params)
         if method != "configure" or set(params) - {"expectedRevision", "accessMode", "session", "pin"}:
             raise Refused("request-invalid")
         if params.get("accessMode") != "local" or type(params.get("expectedRevision")) is not int:

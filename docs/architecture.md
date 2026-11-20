@@ -434,6 +434,62 @@ sequenceDiagram
     P->>P: clear the absence stamp; backlight on; no re-sleep timer
 ```
 
+### Night sleep: one request, its preparation, the final look, and every resume (SR-181..SR-185, LLR-1624, LLR-1631..LLR-1639, IF-018)
+
+HomeHub `docs/SLEEP_B_DESIGN_v5_2026-11-11.md`. The panel shell decides (dark,
+nobody for `WALL_NIGHT_ABSENCE_MIN`, inside the window) and asks; the root
+helper re-checks everything it can see for itself and starts the executor
+without waiting; `wall-sleep.sh night-sleep` prepares under the power lock and
+takes a final look immediately before the suspend call. Read it for what CANNOT
+happen: no RTC write, stop or suspend in `observe`; no suspend with under five
+minutes on the ARMED alarm; no suspend after a wake or a control input stamped
+at or after the request (every stamp is uptime seconds as contents, so a
+wall-clock step changes no comparison); no sync unit restarted while its stop
+job is still running. After ANY resume, `resumed` puts the screen in the state
+the specification names and restores what night sleep stopped.
+
+```mermaid
+sequenceDiagram
+    %% Renders SR-181, SR-183, SR-184, SR-185, LLR-1624, LLR-1625, LLR-1631, LLR-1633, LLR-1635, LLR-1636, LLR-1637, LLR-1639
+    participant S as panel shell (decider)
+    participant H as root helper (sleep verb)
+    participant A as wall_night_admission.py
+    participant N as wall-sleep.sh night-sleep
+    participant W as a wake arm (touch, sensor, power button)
+    participant R as wall-sleep.sh resumed
+    S->>H: sleep {} (dark, absent an hour, in the window)
+    H->>A: clock, stamps, sensor read (1.5 s), screen, presence, holds (4 s in all)
+    alt any refusal
+        H-->>S: error: <reason> (re-asks in 5 min)
+    else admitted
+        H->>H: write sleep-requested (uptime s)
+        H->>N: systemctl start --no-block wall-night-sleep
+        H-->>S: {accepted, mode}
+    end
+    N->>N: power lock (10 s)
+    N->>A: --precheck (rules + holds) -> MODE, TARGET
+    alt observe
+        N->>N: journal WOULD suspend + target; release
+    else suspend
+        N->>N: arm RTC for TARGET, read back
+        N->>N: stop Door; wake check
+        N->>N: stop sync --no-block; poll 1 s, wake check each poll, 70 s deadline
+        W->>W: stamp wake-requested BEFORE waiting for the lock
+        N->>A: --music (detector still publishing)
+        N->>N: record amp-state; stop amplifier, relay OFF verified
+        N->>A: window; alarm reads back and >= 5 min; wake check; --holds --no-music; --presence LAST
+        alt a check fails
+            N->>N: restore Door if lit, amplifier if it was active; release
+            N->>N: restore sync from recorded states once no stop job is left
+        else the final look passes
+            N->>N: no camera: backlight off; stamp suspend-requested
+            N->>N: systemctl suspend --no-block; release
+        end
+    end
+    R->>R: after any resume: last-resume; screen per policy under the lock (left alone for a wake since the machine went to sleep, per the wall-sleep-entered hook)
+    R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
+```
+
 ### Audio activity to a verified amplifier contact (SR-026, LLR-010, IF-017)
 
 The application remains hardware-blind. Every source reaches the common ALSA

@@ -106,6 +106,9 @@ ALLOWED_SITE_FILES = {
     # The meeting-recording indicator and control (OfficeWallNaglight WSN-097,
     # meeting-recording-v1), imported by js/main.js.
     "js/meeting-recording.js",
+    # The music switch beside the lock and the doorbell mute (OfficeWallNaglight
+    # WSN-123, Sleep B), imported by js/main.js.
+    "js/music-hold.js",
     "js/music/local.js",
     "js/music/md5.js",
     "js/music/provider.js",

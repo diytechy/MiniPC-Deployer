@@ -44,6 +44,10 @@ SUITES=(
     # The hub recovery converger: disarm-before-disable, drop-ins, device choice.
     "recovery/tests/setup-recovery.test.sh"
     "autoinstall/wall/tests/occupancy-power.test.sh"
+    # Sleep B (SR-181..SR-185): night-sleep, every resume, the clock edges, the
+    # wake arms' stamps and the one clock, against the real wall-sleep.sh and
+    # wall_night_admission.py. Needs flock and /proc/uptime. About a minute.
+    "autoinstall/wall/tests/night-sleep.test.sh"
     "autoinstall/wall/tests/audio-switch.test.sh"
     # The echo canceller. SKIPS cleanly on a box with no compiler or no
     # libspeexdsp: that is a machine which cannot answer the question, not a

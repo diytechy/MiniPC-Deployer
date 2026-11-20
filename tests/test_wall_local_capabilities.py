@@ -294,7 +294,9 @@ def test_image_contract_installs_helper_and_sensor_without_host_flag():
     unit = (WALL / "wall-local-setup.service").read_text(encoding="utf-8")
     assert "User=root\nGroup=panel" in unit
     assert "RuntimeDirectoryMode=0750" in unit
-    assert "-/run/wall-occupancy -/run/wall-backlight.prev" in unit
+    # Sleep B (SR-185): the run directory always exists now, so it is bound
+    # without the `-` that silently dropped it (tests/test_wall_night_sleep.py).
+    assert "ReadWritePaths=/etc/wall-panel /run/wall-local-setup /run/wall-occupancy\n" in unit
     assert "connection.settimeout(5)" in (WALL / "wall-local-setup.py").read_text(encoding="utf-8")
     assert "wall-camera-off.pre-local-capabilities.conf" in firstboot
     assert "wall-camera-off.pre-local-capabilities.absent" in firstboot

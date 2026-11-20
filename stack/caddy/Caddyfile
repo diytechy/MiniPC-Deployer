@@ -37,6 +37,7 @@
 #   {$LLM_GATEWAY_HOST}
 #   {$OTTERTUBE_HOST}
 #   {env.OTTERTUBE_SITE_ENABLED}   (read at request time, not at parse time)
+#   {env.MACGAMES_SITE_ENABLED}    (read at request time, not at parse time)
 #   {$CAMERA_VIEW_HOST} {$CAMERA_VIEW_AUTH_USER} {$CAMERA_VIEW_AUTH_HASH} {$CAMERA_VIEW_DOOR_OPEN_CIDR}
 #   {env.CAMERA_VIEW_ENABLED}      (read at request time, not at parse time)
 
@@ -1071,6 +1072,96 @@ ntfy.{$DOMAIN} {
     }
     handle {
         respond "ottertube: LAN only" 403
+    }
+}
+
+# ── macgames.{$DOMAIN} — Systemless Mac games, OtterTube home add-ons (SR-179, SR-180) ──
+# Three classic-Mac games (a Systemless browser-emulator bundle) that OtterTube
+# frames as add-ons from its home screen. LAN-only, NO login (children's
+# devices cannot complete one, and nothing here is writable); saves never touch
+# the hub, OtterTube carries them. The @lan gate is what keeps it off the
+# internet, as for photos./music. above.
+#
+# THE NAME IS FIXED, NOT A KNOB: OtterTube binds each add-on's identity (its
+# saves, the per-child id) to the ORIGIN of the add-on's URL, so a renamed site
+# would start every child's tiles empty. Hence a literal macgames.{$DOMAIN} and
+# no MACGAMES_SUBDOMAIN anywhere.
+#
+#   /index.json /index.json.sig   the signed add-on list: the EXACT bytes that
+#                                 were signed, always revalidated, never encoded
+#   /clockwerx/ /delirium/ /blobbo/
+#                                 three routes, ONE page (index.html): the page
+#                                 picks the game from its own path
+#   everything else               the bundle's static files, flat, from
+#                                 /opt/homehub/stack/macgames/site (read-only;
+#                                 the disk images under private/ are the
+#                                 Owner's personal copies and live ON THE HUB
+#                                 ONLY: never in git, the ISO, an image export
+#                                 or a backup - stack/macgames/site/README.md)
+#   /README.md                    404: the tracked README shares the document
+#                                 root but is not part of the site
+#
+# NO `encode` (the signature covers index.json's exact bytes, and the disk
+# images do not compress usefully) and NO `browse` (nothing lists the folder).
+# The three response headers below come from the bundle's own _headers file
+# (COOP/COEP) and its ottertube-link.json (frame_ancestors): the CSP MUST equal
+# that frame_ancestors, which names the two OtterTube origins the bundle was
+# packaged for. A new OtterTube origin means a rebuilt bundle AND this line.
+#
+# THE KNOB (SR-180). MACGAMES_SITE_ENABLED, exactly `true` = on, anything else
+# off, ABSENT = off. A fresh hub has no payload, so the site must not exist
+# until someone delivers one. Off, the block still holds its certificate and
+# answers 404 to every request, on the LAN or off it (the gate comes before the
+# @lan one), and the name has no record (provision-technitium.sh). On with no
+# payload yet it answers 404 for every file, which is the honest state.
+# DELIVER THIS BLOCK AND docker-compose.yml TOGETHER and recreate caddy: a caddy
+# created from the older compose file has neither the variable (this block would
+# answer 404 for ever) nor the /srv/macgames mount.
+macgames.{$DOMAIN} {
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    # The knob, read at REQUEST time (the {env.*} placeholder, not the
+    # parse-time {$...}): a CEL string, so no character in the value can break
+    # the expression. A named, non-path matcher, so it keeps its place FIRST
+    # among the handles below.
+    @mg_site_off expression `{env.MACGAMES_SITE_ENABLED} != "true"`
+    handle @mg_site_off {
+        respond "macgames: site off" 404
+    }
+    handle @lan {
+        # Must equal frame_ancestors in the payload's ottertube-link.json.
+        header Content-Security-Policy "frame-ancestors https://ottertube.{$DOMAIN} https://ot-prev.{$DOMAIN}"
+        # From the bundle's _headers file: cross-origin isolation, for the
+        # emulator's SharedArrayBuffer GPU path. `credentialless` keeps no-cors
+        # images loading; a browser without it stays unisolated on the CPU path.
+        header Cross-Origin-Opener-Policy same-origin
+        header Cross-Origin-Embedder-Policy credentialless
+        header X-Content-Type-Options nosniff
+        root * /srv/macgames
+        # The signed list: exact bytes, always revalidated, never encoded.
+        @mg_list path /index.json /index.json.sig
+        handle @mg_list {
+            header >Cache-Control "no-cache"
+            file_server
+        }
+        # The three games are one page.
+        @mg_game path /clockwerx /clockwerx/ /delirium /delirium/ /blobbo /blobbo/
+        handle @mg_game {
+            header >Cache-Control "no-cache"
+            rewrite * /index.html
+            file_server
+        }
+        # The folder's own README is not part of the site.
+        @mg_readme path /README.md
+        handle @mg_readme {
+            respond 404
+        }
+        handle {
+            file_server
+        }
+    }
+    handle {
+        respond "macgames: LAN only" 403
     }
 }
 

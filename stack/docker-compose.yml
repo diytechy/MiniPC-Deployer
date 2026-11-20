@@ -182,6 +182,12 @@ services:
       # The Caddyfile accepts exactly `true`. Fixed at create time: recreate
       # caddy after changing either knob.
       OTTERTUBE_SITE_ENABLED: ${OTTERTUBE_SITE_ENABLED:-${OTTERTUBE_ENABLED:-false}}
+      # The macgames site (SR-179, SR-180): three Mac games as OtterTube home
+      # add-ons, LAN-only, at the FIXED name macgames.<domain> (no host variable:
+      # OtterTube binds the add-ons' saves to that origin). Exactly `true` = on;
+      # anything else, and unset, = off (Caddy answers 404, no DNS record).
+      # Fixed at create time: recreate caddy after changing it.
+      MACGAMES_SITE_ENABLED: ${MACGAMES_SITE_ENABLED:-false}
       # ── the camera page (SN-057, SR-171; stack/camera-remote) ────────────
       # cameras.<domain>: LAN and tailnet only (LAN_CIDR above), every camera
       # behind Caddy's basic_auth with ONE shared login (the Owner,
@@ -245,6 +251,12 @@ services:
       # repository, so it arrives with the stack and no web-build delivery
       # touches it.
       - ./ottertube/landing:/srv/ottertube/landing:ro
+      # The macgames site's bundle (SR-179), read-only: the payload is extracted
+      # INTO the folder (never replace the folder: that detaches this mount and
+      # Caddy goes on serving a deleted directory with no error). Ships with a
+      # README only; the Owner's disk images inside the bundle are never in git,
+      # never in the image and not backed up (stack/macgames/site/README.md).
+      - ./macgames/site:/srv/macgames:ro
       # The camera page's viewer API socket (SR-170, SR-171): the directory,
       # not the socket, so a viewer restart (go2rtc unlinks and recreates the
       # socket) is seen at once. A fixed path under /var/lib, NOT /run: this

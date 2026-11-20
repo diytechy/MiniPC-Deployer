@@ -516,7 +516,9 @@ copy_repo_into_payload() {
         log "WARNING: $repo_root is not a git checkout (or git is absent) — falling back to a"
         log "  WHOLE-WORKTREE copy. Anything gitignored and present will be BAKED INTO THE"
         log "  IMAGE, including stack/.env and stack/provision/.token if they exist here."
-        ( cd "$repo_root" && tar -c --exclude=.git --exclude=vmtest/.out --exclude=vmtest/.out-wall --exclude=vmtest/.out-kids . ) \
+        log "  (stack/macgames/site is left out: it may hold the Owner's own game disk images,"
+        log "   which never go into an image - SR-179; the folder is re-created on the hub.)"
+        ( cd "$repo_root" && tar -c --exclude=.git --exclude=vmtest/.out --exclude=vmtest/.out-wall --exclude=vmtest/.out-kids --exclude=./stack/macgames/site . ) \
             | ( cd "$payload_dir" && tar -x )
     fi
 }

@@ -96,3 +96,13 @@ stack/ottertube/web/*
 # Publish-OtterTubeUpdate.ps1, never committed here.
 stack/ottertube/updates/*
 !stack/ottertube/updates/README.md
+
+# ── macgames: the Systemless bundle for the hub (SR-179) ──────────────────────
+# The folder holds the Owner's PERSONAL disk images (private/*.img) once the
+# payload is extracted into it on the hub. They are never in git, never in the
+# ISO or an image export (both are made with `git archive`, which carries only
+# tracked files) and never backed up. Everything but the README stays out of
+# git, dotfiles and subfolders included, even on a dev-PC checkout that has the
+# payload unpacked into it.
+stack/macgames/site/*
+!stack/macgames/site/README.md

@@ -7,6 +7,21 @@
 #   wall-sleep.sh occupancy — evaluate presence NOW (every minute, via
 #                           wall-occupancy.timer). A no-op unless
 #                           WALL_ABSENCE_ENABLED=true.
+#   wall-sleep.sh night-sleep — Sleep B's executor (wall-night-sleep.service,
+#                           started by the root helper's `sleep` verb).
+#   wall-sleep.sh resumed — after ANY resume (wall-resume.service).
+#
+# NIGHT SLEEP (Sleep B; SR-181..SR-185; HomeHub
+# docs/SLEEP_B_DESIGN_v5_2026-11-11.md), and the one thing to know first: with
+# NIGHT_SLEEP=observe (the default when absent) or suspend, NOTHING happens at
+# SLEEP_START by itself any more. The panel shell decides "dark, nobody for an
+# hour, inside the window", root's helper re-checks it, and `night-sleep` here
+# executes: in `observe` it only journals "WOULD suspend"; in `suspend` it
+# prepares, takes a final look and suspends with the RTC armed for SLEEP_END.
+# `end` lights the screen only when presence detection is not configured, and
+# `resumed` puts the screen in the right state after every resume. Only
+# NIGHT_SLEEP=off brings back the schedule described below (and with it the
+# occupancy path, which is otherwise forced off).
 #
 # OCCUPANCY (SN-015/SR-020), and the one thing to understand before editing:
 # when WALL_ABSENCE_ENABLED=true the SUSPEND TRIGGER MOVES from the clock to the
@@ -114,6 +129,41 @@ load_env_file "$ENV_FILE"
 : "${WALL_ABSENCE_TIMEOUT_MIN:=60}"
 : "${WALL_PRESENCE_FILE:=/run/wall-presence/state.json}"
 
+# ── night sleep knobs (Sleep B; SR-182, LLR-1620) ───────────────────────────
+# NIGHT_SLEEP: suspend | observe | off. ABSENT (or empty) IS `observe`, so the
+# live wall.env, which predates the knob, gets note-only nights and never a
+# suspend. An unrecognised value is `off` (today's schedule), which is also how
+# the panel shell and wall_night_admission.py read it - three readers, one rule.
+: "${NIGHT_SLEEP:=observe}"
+case "$NIGHT_SLEEP" in
+    suspend|observe|off) ;;
+    *)  log "WARNING: NIGHT_SLEEP='$NIGHT_SLEEP' is not suspend, observe or off; night sleep is OFF (the legacy schedule runs)."
+        NIGHT_SLEEP=off ;;
+esac
+# The hour of absence the shell waits for, and the age below which a resume, a
+# wake or a control input refuses the next sleep. 5..600; anything else is the
+# default, never the floor - a typo must not shorten the hour.
+: "${WALL_NIGHT_ABSENCE_MIN:=60}"
+case "$WALL_NIGHT_ABSENCE_MIN" in
+    ''|*[!0-9]*) _night_min_ok= ;;
+    *) _night_min_ok=1
+       { [ "${#WALL_NIGHT_ABSENCE_MIN}" -le 3 ] && [ "$WALL_NIGHT_ABSENCE_MIN" -ge 5 ] \
+           && [ "$WALL_NIGHT_ABSENCE_MIN" -le 600 ]; } || _night_min_ok= ;;
+esac
+if [ -z "$_night_min_ok" ]; then
+    log "WARNING: WALL_NIGHT_ABSENCE_MIN='$WALL_NIGHT_ABSENCE_MIN' is not 5..600 minutes; using 60."
+    WALL_NIGHT_ABSENCE_MIN=60
+fi
+unset _night_min_ok
+# THE OCCUPANCY PATH IS RETIRED WHILE NIGHT SLEEP RUNS (design section 2). Its
+# presence file was never written and its decider is a second power writer; with
+# NIGHT_SLEEP observe or suspend it is forced off here as well as in firstboot,
+# so a stale WALL_ABSENCE_ENABLED=true cannot bring it back.
+if [ "$NIGHT_SLEEP" != off ] && [ "$WALL_ABSENCE_ENABLED" = "true" ]; then
+    log "WARNING: WALL_ABSENCE_ENABLED=true is ignored while NIGHT_SLEEP=$NIGHT_SLEEP (the occupancy path is retired)."
+    WALL_ABSENCE_ENABLED=false
+fi
+
 # Where the current absence started (epoch seconds). Deliberately on /run — a
 # tmpfs — so a reboot forgets it. A mains blip during the window (SN-013,
 # quirk 4b: no battery, no UPS) therefore lands on a panel that must observe a
@@ -141,8 +191,31 @@ BACKLIGHT_ROOT="${POWER_TEST_ROOT}/sys/class/backlight"
 RTC_ROOT="${POWER_TEST_ROOT}/sys/class/rtc"
 ADJTIME_FILE="${POWER_TEST_ROOT}/etc/adjtime"
 ABSENCE_STATE_DIR="${POWER_TEST_ROOT}/run/wall-occupancy"
-BACKLIGHT_PREV="${POWER_TEST_ROOT}/run/wall-backlight.prev"
+# The saved brightness lives in the run directory (SR-185, LLR-1641): the root
+# helper's sandbox can write /run/wall-occupancy and nothing else under /run, so
+# a helper-run display-off used to lose the level it meant to restore and every
+# later wake lit the panel at the maximum. /run is a tmpfs and the release
+# reboots, so the old /run/wall-backlight.prev needs no migration.
+BACKLIGHT_PREV="$ABSENCE_STATE_DIR/backlight.prev"
 ABSENT_SINCE_FILE="$ABSENCE_STATE_DIR/absent-since"
+# ── the night sleep stamps (Sleep B; SR-181, LLR-1622) ───────────────────────
+# ONE CLOCK: every one of these holds boot-relative whole seconds from
+# /proc/uptime as its CONTENTS, written atomically (write_stamp), and is
+# compared by contents only - never by mtime, never against the wall clock. A
+# stamp larger than the current uptime predates a reboot and reads as absent;
+# equal seconds count as "at or after".
+REQUESTED_SLEEP_FILE="$ABSENCE_STATE_DIR/sleep-requested"     # the helper, on acceptance
+WAKE_REQUESTED_FILE="$ABSENCE_STATE_DIR/wake-requested"       # every wake arm, BEFORE the lock
+SUSPEND_REQUESTED_FILE="$ABSENCE_STATE_DIR/suspend-requested" # night-sleep, at the final look
+LAST_RESUME_FILE="$ABSENCE_STATE_DIR/last-resume"             # resumed, after every resume
+AMP_STATE_FILE="$ABSENCE_STATE_DIR/amp-state"                 # the detector's state before S3
+# The panel shell's control stamp: written by the kiosk (uptime seconds as its
+# contents, at most once a second) on every qualifying input; read here only.
+CONTROL_ACTIVITY_FILE="${POWER_TEST_ROOT}/run/wall-panel-renderer/control-activity"
+# A wake whose request lands within this many seconds AFTER suspend-requested
+# is journalled (it may have lost the race to the freeze). Beyond it the two
+# stamps belong to different events.
+LATE_WAKE_WINDOW_S=60
 # WHEN THE SCREEN WAS LAST LIT BY EVIDENCE, and the window in which a
 # display-off conclusion reached before that is treated as overtaken.
 #
@@ -182,6 +255,10 @@ DECIDER="/usr/local/sbin/wall-occupancy.py"
 SENSOR_POWER_POLICY="/usr/local/sbin/wall-sensor-power-policy.py"
 [ -x "$SENSOR_POWER_POLICY" ] || [ -f "$SENSOR_POWER_POLICY" ] || SENSOR_POWER_POLICY="$(dirname "$0")/wall-sensor-power-policy.py"
 SENSOR_CONFIG="${POWER_TEST_ROOT}/var/lib/wall-sensors/config.json"
+# The night sleep rules (window, margin, stamps, holds, the sensor read). ONE
+# copy, shared with the root helper's `sleep` verb, which imports it.
+ADMISSION="/usr/local/lib/wall-panel/wall_night_admission.py"
+[ -f "$ADMISSION" ] || ADMISSION="$(dirname "$0")/wall_night_admission.py"
 
 # The display lifecycle is also the Door source lifecycle (WSN-019). Stopping
 # the broker destroys its active client and the FFmpeg child before the panel
@@ -256,7 +333,11 @@ start_amp_trigger() {
 # one lock file, and suspend_now re-checks the world under that lock right
 # before it suspends. The lock makes the interleaving impossible; the re-check
 # is defence in depth and is also the only guard left on a box with no flock.
-POWER_LOCK="${POWER_TEST_ROOT}/run/wall-power.lock"
+# In the run directory since Sleep B (SR-185, LLR-1641). At /run/wall-power.lock
+# it was read-only inside the root helper's sandbox, so every helper-run arm
+# (touch-wake, sensor-wake, display-off) ran UNSERIALISED with the warning sent
+# to /dev/null - confirmed on the panel 2026-11-12.
+POWER_LOCK="$ABSENCE_STATE_DIR/power.lock"
 # Nested acquisition is a no-op, not a deadlock: run_occupancy takes the lock
 # and then calls suspend_now, which must not queue behind itself.
 POWER_LOCK_HELD=
@@ -344,12 +425,71 @@ power_now_s() {
     fi
 }
 
-# Record that the screen was lit by evidence. Called by BOTH wake arms, because
+# write_stamp FILE — the current uptime second into FILE, ATOMICALLY (a temp
+# file in the same directory, then rename), so a reader never sees a prefix of a
+# stamp. Non-zero (and a warning) when the directory refuses the write: in the
+# root helper's sandbox before Sleep B that was every stamp, silently.
+# Implements: LLR-1622
+write_stamp() {
+    local file="$1" tmp
+    mkdir -p "$(dirname "$file")" 2>/dev/null || true
+    tmp="$file.tmp.$$"
+    if power_now_s > "$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    log "WARNING: could not write $file"
+    return 1
+}
+
+# read_stamp FILE — print the stamp's uptime second; non-zero when the file is
+# absent, malformed, or from before a reboot (larger than the current uptime).
+# A fractional part is floored, exactly as wall_night_admission.parse_stamp does.
+read_stamp() {
+    local value now
+    value="$(cat "$1" 2>/dev/null | tr -d '[:space:]')"
+    value="${value%%.*}"
+    case "$value" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#value}" -le 12 ] || return 1
+    now="$(power_now_s)"
+    [ "$value" -le "$now" ] || return 1
+    printf '%s' "$value"
+}
+
+# Record that the screen was lit by evidence. Called by every wake arm, because
 # a display-off overtaken by a sensor wake is the same defect as one overtaken
 # by a touch; only the evidence differs.
 mark_wake() {
-    mkdir -p "$ABSENCE_STATE_DIR" 2>/dev/null || true
-    power_now_s > "$WAKE_STAMP_FILE" 2>/dev/null || true
+    write_stamp "$WAKE_STAMP_FILE" || true
+}
+
+# Stamp a wake BEFORE it waits for the power lock (Sleep B v5 section 6.1). A
+# person arriving while night-sleep prepares then aborts it at the next wake
+# check, even though their own wake is still queued behind the lock; the shell
+# keeps retrying the wake and the screen lights once the lock is released.
+# Implements: LLR-1637
+stamp_wake_request() {
+    write_stamp "$WAKE_REQUESTED_FILE" || true
+    late_wake_diagnostic
+}
+
+# A wake that reached root only after night-sleep's final look may have lost the
+# race to the freeze. Said out loud, so the night report can find it.
+late_wake_diagnostic() {
+    local wake suspend resume gap
+    wake="$(read_stamp "$WAKE_REQUESTED_FILE")" || return 0
+    suspend="$(read_stamp "$SUSPEND_REQUESTED_FILE")" || return 0
+    # A suspend already resumed from is history, not a race.
+    if resume="$(read_stamp "$LAST_RESUME_FILE")" && [ "$resume" -ge "$suspend" ]; then
+        return 0
+    fi
+    gap=$((wake - suspend))
+    [ "$gap" -ge 0 ] && [ "$gap" -le "$LATE_WAKE_WINDOW_S" ] || return 0
+    if [ "$gap" -eq 0 ]; then
+        log "wake landed in the second suspend was requested"
+    else
+        log "wake landed ${gap} s after suspend was requested; the panel may sleep lit"
+    fi
 }
 
 # True when a wake landed inside the guard window, i.e. this display-off request
@@ -376,8 +516,11 @@ power_button_hold_active() {
     [ "$now" -le "$until" ] && [ $((until - now)) -le "$POWER_BUTTON_HOLD_S" ]
 }
 
-backlight_set() {   # backlight_set off|on
-    local d cur max want got
+backlight_set() {   # backlight_set off|on [keep]
+    # `off keep` leaves the remembered level alone: after a resume the firmware
+    # may have restored ANY level, and remembering that would replace the
+    # level the person actually had before the night (Sleep B, `resumed`).
+    local d cur max want got keep="${2:-}"
     if ! d="$(backlight_dir)"; then
         log "WARNING: no writable $BACKLIGHT_ROOT/* — cannot change the backlight."
         log "WARNING: with SLEEP_MODE=backlight the panel will stay lit all night."
@@ -400,7 +543,8 @@ backlight_set() {   # backlight_set off|on
         # the night of 2026-10-14: the 06:45 wake and every tap "lit" it at 0.
         cur="$(cat "$d/brightness" 2>/dev/null | tr -d '[:space:]')"
         [ -n "$cur" ] || cur="$max"
-        if [ "$cur" != "0" ]; then
+        if [ "$cur" != "0" ] && [ "$keep" != keep ]; then
+            mkdir -p "$(dirname "$BACKLIGHT_PREV")" 2>/dev/null || true
             printf '%s' "$cur" > "$BACKLIGHT_PREV" 2>/dev/null || true
         fi
         want=0
@@ -548,11 +692,29 @@ rtc_alarm_ok() {
 # Returns 0 only when an alarm has been armed AND read back. Every other outcome
 # is a 1, and the caller's answer to a 1 is to stay awake.
 arm_rtc() {
-    local wake="${1:-$SLEEP_END}" target frame flag
+    local wake="${1:-$SLEEP_END}" target
     if ! target="$(next_wake_epoch "$wake")"; then
         log "WARNING: wake time '$wake' is not a time date(1) understands — NOT arming the RTC"
         return 1
     fi
+    arm_rtc_at "$target" "$wake"
+}
+
+# arm_rtc_at EPOCH [HH:MM] — arm the alarm for an EPOCH computed by the caller
+# and read it back. Night sleep (Sleep B) passes the end of the current window
+# exactly as its pre-check measured the ten-minute margin against it, so the
+# armed alarm IS that number and never a second computation of it; arm_rtc
+# (the legacy path, NIGHT_SLEEP=off) still takes a time of day and resolves it
+# here through next_wake_epoch. HH:MM is only what the journal compares the
+# armed time against; it defaults to the epoch's own local time.
+# Implements: LLR-1632
+arm_rtc_at() {
+    local target="$1" wake="${2:-}" frame flag
+    case "$target" in ''|*[!0-9]*)
+        log "WARNING: RTC target '$target' is not an epoch — NOT arming the RTC"
+        return 1 ;;
+    esac
+    [ -n "$wake" ] || wake="$(date -d "@$target" +%H:%M)"
     if ! command -v rtcwake >/dev/null 2>&1; then
         log "WARNING: rtcwake not installed (util-linux) — cannot arm the primary wake"
         return 1
@@ -806,8 +968,440 @@ EOF
     fi
 }
 
+# ══ Sleep B: night sleep, the morning edge, and every resume ═════════════════
+# HomeHub docs/SLEEP_B_DESIGN_v5_2026-11-11.md sections 6 and 7. The panel
+# shell decides; the root helper admits (wall-local-setup.py `sleep`); this file
+# executes. Every rule that the helper also applies (the window, the margin, the
+# stamp ages, the holds, the sensor read) is wall_night_admission.py's, run as a
+# command, so the two cannot disagree.
+
+# Seconds. The first four are knobs ONLY so the hermetic suite can exercise the
+# deadline and the restore wait without real minutes, as POWER_LOCK_WAIT is;
+# systemd passes no environment, so production always runs the defaults.
+SYNC_TEARDOWN_DEADLINE_S="${SYNC_TEARDOWN_DEADLINE_S:-70}"        # two 30 s unmounts plus slack
+SYNC_RESTORE_WAIT_S="${SYNC_RESTORE_WAIT_S:-300}"
+RESUME_AMP_CHECK_S="${RESUME_AMP_CHECK_S:-10}"
+RESUME_CAMERA_WAIT_S="${RESUME_CAMERA_WAIT_S:-60}"
+POWER_POLL_S="${POWER_POLL_S:-1}"
+COMMIT_MARGIN_S=300                                    # 5 min on the ARMED alarm
+SYNC_UNITS="wall-sync-frame.timer wall-sync-frame.service wall-sync.service"
+
+# night_admission ARGS... — the shared rules, with this run's wall.env and clock.
+# stdout is the answer; its warnings go to stderr, i.e. this unit's journal.
+night_admission() {
+    local out status
+    out="$(python3 "$ADMISSION" "$@" --env-file "$ENV_FILE" --now-epoch "$(date +%s)")"
+    status=$?
+    printf '%s\n' "${out//$CR/}"
+    return "$status"
+}
+
+# answer_field KEY TEXT — the value of KEY=... in a night_admission answer.
+answer_field() {
+    printf '%s\n' "$2" | sed -n "s/^$1=//p" | head -1
+}
+
+# The saved sensor settings' answer to "does presence detection keep the CPU
+# awake": KEEP_AWAKE=true|false|unknown (wall-sensor-power-policy.py). True is
+# the design's "presence detection is configured".
+sensor_power_policy() {
+    local policy
+    policy="$(python3 "$SENSOR_POWER_POLICY" "$SENSOR_CONFIG" 2>/dev/null || echo 'KEEP_AWAKE=unknown')"
+    printf '%s' "${policy%$CR}"
+}
+
+# night_wake_check — 0 when nothing has overtaken the sleep request: no wake
+# requested and no control input at or after it, and no screen woken within
+# the absence minutes. Sets night_wake_reason when it fails.
+# Implements: LLR-1633, LLR-1635
+night_wake_check() {
+    local requested stamp
+    night_wake_reason=
+    if ! requested="$(read_stamp "$REQUESTED_SLEEP_FILE")"; then
+        night_wake_reason="the sleep request stamp is gone"
+        return 1
+    fi
+    if stamp="$(read_stamp "$WAKE_REQUESTED_FILE")" && [ "$stamp" -ge "$requested" ]; then
+        night_wake_reason="a wake was requested at or after the sleep request"
+        return 1
+    fi
+    if stamp="$(read_stamp "$CONTROL_ACTIVITY_FILE")" && [ "$stamp" -ge "$requested" ]; then
+        night_wake_reason="the panel was used at or after the sleep request"
+        return 1
+    fi
+    if stamp="$(read_stamp "$WAKE_STAMP_FILE")" \
+            && [ $(( $(power_now_s) - stamp )) -lt $(( WALL_NIGHT_ABSENCE_MIN * 60 )) ]; then
+        night_wake_reason="the screen was woken less than ${WALL_NIGHT_ABSENCE_MIN} min ago"
+        return 1
+    fi
+    return 0
+}
+
+# unit_prop UNIT PROPERTY — one systemd property's value (empty when unset).
+unit_prop() {
+    systemctl show -p "$2" --value "$1" 2>/dev/null | tr -d '\r' | head -1
+}
+
+# 0 when UNIT is inactive (or failed) with no job: nothing is still stopping.
+sync_unit_settled() {
+    local job
+    job="$(unit_prop "$1" Job)"
+    case "$job" in ''|0) ;; *) return 1 ;; esac
+    case "$(unit_prop "$1" ActiveState)" in inactive|failed|'') return 0 ;; esac
+    return 1
+}
+sync_all_settled() {
+    local unit
+    for unit in $SYNC_UNITS; do
+        sync_unit_settled "$unit" || return 1
+    done
+    return 0
+}
+
+# Step 6: record which sync units were running, stop all three without
+# blocking, and poll once a second until they are inactive with no job, checking
+# for a wake on every poll. A wake aborts at once; the 70 s deadline aborts too.
+# Either way the stop jobs may still be running, which the restore respects.
+# Implements: LLR-1633
+night_sync_teardown() {
+    local unit started
+    night_sync_was_running=
+    for unit in $SYNC_UNITS; do
+        case "$(unit_prop "$unit" ActiveState)" in
+            active|activating|reloading) night_sync_was_running="$night_sync_was_running $unit" ;;
+        esac
+    done
+    night_sync_stopped=1
+    log "media sync: stopping (running before:${night_sync_was_running:- none})"
+    # shellcheck disable=SC2086 # the unit list is a fixed word list
+    systemctl stop --no-block $SYNC_UNITS >/dev/null 2>&1 ||
+        log "WARNING: systemctl stop --no-block of the media sync units failed"
+    started="$(power_now_s)"
+    while :; do
+        if ! night_wake_check; then
+            night_abort_reason="$night_wake_reason (during the media sync teardown)"
+            return 1
+        fi
+        sync_all_settled && return 0
+        if [ $(( $(power_now_s) - started )) -ge "$SYNC_TEARDOWN_DEADLINE_S" ]; then
+            log "media sync teardown did not finish within ${SYNC_TEARDOWN_DEADLINE_S} s; NOT suspending"
+            night_abort_reason="the media sync teardown missed its ${SYNC_TEARDOWN_DEADLINE_S} s deadline"
+            return 1
+        fi
+        sleep "$POWER_POLL_S"
+    done
+}
+
+# The abort's sync restore, run AFTER the power lock is released. It never
+# starts a unit while any of the three still has a job or is deactivating (a
+# client that gave up is not proof the stop finished), and it restores exactly
+# the states recorded in step 6: the timer if it was active, a sync service only
+# if that service was running. A sync that was not running is not started.
+# Implements: LLR-1636
+night_sync_restore() {
+    local started unit
+    [ -n "${night_sync_stopped:-}" ] || return 0
+    started="$(power_now_s)"
+    until sync_all_settled; do
+        if [ $(( $(power_now_s) - started )) -ge "$SYNC_RESTORE_WAIT_S" ]; then
+            log "media sync still stopping; its timer stays off until the next resume or boot"
+            return 0
+        fi
+        sleep "$POWER_POLL_S"
+    done
+    case " $night_sync_was_running " in *" wall-sync-frame.timer "*)
+        systemctl start wall-sync-frame.timer >/dev/null 2>&1 ||
+            log "WARNING: wall-sync-frame.timer did not restart" ;;
+    esac
+    for unit in wall-sync.service wall-sync-frame.service; do
+        case " $night_sync_was_running " in *" $unit "*)
+            systemctl start --no-block "$unit" >/dev/null 2>&1 ||
+                log "WARNING: $unit did not restart" ;;
+        esac
+    done
+    log "media sync restored (was running:${night_sync_was_running:- none})"
+}
+
+# The amplifier detector's state, as night-sleep records it in amp-state:
+# active, inactive (enabled but not running) or disabled (not enabled - the
+# `panel` audio mode - or not installed).
+amp_detector_state() {
+    if ! systemctl cat wall-amp-trigger.service >/dev/null 2>&1; then
+        echo disabled
+    elif systemctl is-active --quiet wall-amp-trigger.service; then
+        echo active
+    elif systemctl is-enabled --quiet wall-amp-trigger.service; then
+        echo inactive
+    else
+        echo disabled
+    fi
+}
+
+# Step 7: record the detector's state and stop it with the relay OFF verified.
+# Implements: LLR-1634
+night_amp_stop() {
+    night_amp_state="$(amp_detector_state)"
+    printf '%s\n' "$night_amp_state" > "$AMP_STATE_FILE" 2>/dev/null ||
+        log "WARNING: could not record $AMP_STATE_FILE; the resume will start the detector if it is enabled"
+    case "$night_amp_state" in
+        active)
+            stop_amp_trigger || { night_abort_reason="the amplifier relay OFF could not be verified"; return 1; } ;;
+        inactive)
+            [ "$(tr -d '[:space:]' < "$AMP_SAFE_STATE" 2>/dev/null)" = "OFF" ] ||
+                { night_abort_reason="amplifier relay state unverified"; return 1; } ;;
+    esac
+    return 0
+}
+
+# Step 9: restore what this run stopped, journal, release, then the sync.
+# Implements: LLR-1636
+night_abort() {
+    if backlight_lit; then
+        start_door_broker || log "WARNING: the Door broker did not restart after the abort"
+    fi
+    if [ "${night_amp_state:-}" = active ]; then
+        start_amp_trigger || log "WARNING: the amplifier detector did not restart after the abort"
+    fi
+    [ -z "${night_amp_state:-}" ] || rm -f "$AMP_STATE_FILE" 2>/dev/null || true
+    log "NOT suspending: $1"
+    power_lock_release
+    night_sync_restore
+}
+
+# Step 8: the commit checks, all short, immediately before the suspend call.
+# The window; the alarm armed in step 4 still reads back AND is at least five
+# minutes away (both in epoch seconds, the RTC's frame applied by
+# rtc_alarm_ok); the wake check; the release and SSH holds; and LAST, a fresh
+# sensor read showing no fresh presence. Sets night_observable.
+# Implements: LLR-1635
+night_commit_checks() {
+    local left out status
+    if ! night_admission --window >/dev/null; then
+        night_abort_reason="the night window closed during the preparation"; return 1
+    fi
+    if ! rtc_alarm_ok "$night_target"; then
+        night_abort_reason="the armed RTC alarm no longer reads back"; return 1
+    fi
+    left=$(( night_target - $(date +%s) ))
+    if [ "$left" -lt "$COMMIT_MARGIN_S" ]; then
+        night_abort_reason="only ${left} s are left before the RTC wake (at least ${COMMIT_MARGIN_S} needed)"; return 1
+    fi
+    if ! night_wake_check; then
+        night_abort_reason="$night_wake_reason"; return 1
+    fi
+    out="$(night_admission --holds --no-music)"; status=$?
+    case "$status" in
+        0) ;;
+        1) night_abort_reason="held:$(answer_field HELD "$out")"; return 1 ;;
+        *) night_abort_reason="the hold probes could not run (exit $status)"; return 1 ;;
+    esac
+    out="$(night_admission --presence)" ||
+        { night_abort_reason="the final sensor read could not run"; return 1; }
+    if [ "$(answer_field PRESENT "$out")" = yes ]; then
+        night_abort_reason="someone was seen at the final look"; return 1
+    fi
+    night_observable="$(answer_field OBSERVABLE "$out")"
+    return 0
+}
+
+# `night-sleep`: section 6.1, steps 1 to 9. Never fatal: every failure is a
+# journal line and exit 0, and every abort restores what it stopped.
+# Implements: SR-181, LLR-1631, LLR-1632, LLR-1633, LLR-1634, LLR-1635, LLR-1636
+run_night_sleep() {
+    local out status mode target
+    night_abort_reason= night_sync_stopped= night_sync_was_running= night_amp_state=
+    night_target= night_observable=
+    # 1. The lock; this unit may wait the full POWER_LOCK_WAIT.
+    if ! power_lock_acquire "night sleep"; then
+        log "NOT suspending: another power decision holds the lock"
+        return 0
+    fi
+    # 2. The pre-check. Nothing has been touched yet.
+    if ! read_stamp "$REQUESTED_SLEEP_FILE" >/dev/null; then
+        log "NOT suspending: no current sleep request is recorded in $REQUESTED_SLEEP_FILE"
+        power_lock_release; return 0
+    fi
+    out="$(night_admission --precheck)"; status=$?
+    if [ "$status" -ne 0 ]; then
+        log "NOT suspending: $(answer_field REFUSED "$out" | grep . || echo "the admission check could not run (exit $status)")"
+        power_lock_release; return 0
+    fi
+    mode="$(answer_field MODE "$out")"; target="$(answer_field TARGET "$out")"
+    # 3. Observe stops here: the target computed, never written.
+    if [ "$mode" != suspend ]; then
+        log "night sleep: WOULD suspend now; RTC target $(date -d "@$target" '+%F %H:%M %Z') ($target)"
+        power_lock_release; return 0
+    fi
+    night_target="$target"
+    # 4. Arm the RTC for the end of the current window, as the pre-check measured it.
+    if ! arm_rtc_at "$target" "$SLEEP_END"; then
+        log "NOT suspending: RTC alarm unavailable"
+        power_lock_release; return 0
+    fi
+    # 5. The Door broker (it follows the display, so it is usually stopped already).
+    if ! stop_door_stream; then night_abort "the Door broker could not be stopped"; return 0; fi
+    if ! night_wake_check; then night_abort "$night_wake_reason"; return 0; fi
+    # 6. The media sync, polled to completion under the 70 s deadline.
+    if ! night_sync_teardown; then night_abort "$night_abort_reason"; return 0; fi
+    # 7. Music while the detector still publishes, then the amplifier.
+    out="$(night_admission --music)"; status=$?
+    case "$status" in
+        0) ;;
+        1) night_abort "held:music (music is playing to the speakers)"; return 0 ;;
+        *) night_abort "the music probe could not run (exit $status)"; return 0 ;;
+    esac
+    if ! night_amp_stop; then night_abort "$night_abort_reason"; return 0; fi
+    # 8. The final look.
+    if ! night_commit_checks; then night_abort "$night_abort_reason"; return 0; fi
+    if [ "$night_observable" != yes ]; then
+        # No working camera: the screen goes off as the panel sleeps. A refusal
+        # (the power-button warning hold) is an abort.
+        if ! backlight_set off; then
+            night_abort "the screen could not be turned off for a sleep without a working camera"; return 0
+        fi
+    fi
+    if ! write_stamp "$SUSPEND_REQUESTED_FILE"; then
+        night_abort "the suspend-requested stamp could not be written"; return 0
+    fi
+    log "final look passed; suspending now"
+    if ! systemctl suspend --no-block; then
+        night_abort "systemctl suspend failed"; return 0
+    fi
+    power_lock_release
+    return 0
+}
+
+# Whether this resume was the morning alarm: the alarm has been consumed (the
+# wakealarm node reads empty) and the time is within a minute of SLEEP_END.
+resume_kind() {
+    local node raw now_min end_min diff
+    for node in "$RTC_ROOT/rtc0/wakealarm" "$RTC_ROOT"/rtc*/wakealarm; do
+        [ -r "$node" ] && break
+        node=
+    done
+    [ -n "$node" ] || { echo other; return; }
+    raw="$(tr -d '[:space:]' < "$node" 2>/dev/null)"
+    case "$raw" in ''|0) ;; *) echo other; return ;; esac
+    now_min=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
+    end_min=$(( 10#${SLEEP_END%%:*} * 60 + 10#${SLEEP_END##*:} ))
+    diff=$(( now_min - end_min )); [ "$diff" -lt 0 ] && diff=$(( - diff ))
+    [ "$diff" -gt 720 ] && diff=$(( 1440 - diff ))
+    if [ "$diff" -le 1 ]; then echo rtc; else echo other; fi
+}
+
+# Step 4 of `resumed`: with presence detection configured, the camera must be
+# capturing within 60 s; if not, ONE wall-sensors restart (a shell that missed
+# the resume never sent the sensor service its own `resume` call). Sets
+# resume_camera for the summary line.
+# Implements: LLR-1639
+resume_camera_check() {
+    local started out
+    started="$(power_now_s)"
+    while :; do
+        if out="$(night_admission --camera 2>/dev/null)"; then
+            resume_camera="capturing"; return 0
+        fi
+        [ $(( $(power_now_s) - started )) -ge "$RESUME_CAMERA_WAIT_S" ] && break
+        sleep "$POWER_POLL_S"
+    done
+    out="$(answer_field CAMERA "$out")"
+    log "camera not capturing ${RESUME_CAMERA_WAIT_S} s after the resume (${out:-unknown}); restarting wall-sensors once"
+    if systemctl restart wall-sensors.service >/dev/null 2>&1; then
+        resume_camera="restarted (was ${out:-unknown})"
+    else
+        resume_camera="NOT capturing; the wall-sensors restart failed"
+        log "WARNING: systemctl restart wall-sensors.service failed"
+    fi
+}
+
+# `resumed`: section 6.2. After EVERY resume, whoever suspended.
+# Implements: SR-184, LLR-1639
+run_resumed() {
+    local resume stamp policy backlight amp_record amp level
+    write_stamp "$LAST_RESUME_FILE" || true
+    resume="$(read_stamp "$LAST_RESUME_FILE" || power_now_s)"
+    policy="$(sensor_power_policy)"
+    # 2. The backlight, under the power lock. A wake that already lit the
+    # screen for someone (stamped at or after this resume) is left alone.
+    if power_lock_acquire "the resume"; then
+        if { stamp="$(read_stamp "$WAKE_REQUESTED_FILE")" && [ "$stamp" -ge "$resume" ]; } \
+                || { stamp="$(read_stamp "$WAKE_STAMP_FILE")" && [ "$stamp" -ge "$resume" ]; }; then
+            backlight="left lit (a wake landed after the resume)"
+        elif [ "$policy" = "KEEP_AWAKE=true" ]; then
+            # DISPLAY_OFF. Written whatever the screen shows: the firmware or
+            # the driver may restore a level on resume. `keep` leaves the level
+            # remembered before the night alone.
+            if backlight_set off keep; then backlight="0"; else backlight="NOT dark (see above)"; fi
+        else
+            if backlight_set on; then
+                level="$(cat "$(backlight_dir)/brightness" 2>/dev/null | tr -d '[:space:]')"
+                backlight="${level:-on}"
+            else
+                backlight="NOT lit (see above)"
+            fi
+        fi
+        power_lock_release
+    else
+        backlight="untouched (the power lock is held)"
+    fi
+    # 3. The amplifier detector, from the state night-sleep recorded.
+    amp_record="$(tr -d '[:space:]' < "$AMP_STATE_FILE" 2>/dev/null)"
+    case "$amp_record" in
+        active|'')
+            if systemctl cat wall-amp-trigger.service >/dev/null 2>&1 \
+                    && systemctl is-enabled --quiet wall-amp-trigger.service; then
+                start_amp_trigger || true
+                sleep "$RESUME_AMP_CHECK_S"
+                if systemctl is-active --quiet wall-amp-trigger.service; then
+                    amp="active"
+                else
+                    amp="NOT active ${RESUME_AMP_CHECK_S} s after its start"
+                    log "WARNING: the amplifier detector is not active after the resume; its restart policy owns it now"
+                fi
+            else
+                amp="not enabled"
+            fi ;;
+        *) amp="left $amp_record" ;;
+    esac
+    rm -f "$AMP_STATE_FILE" 2>/dev/null || true
+    # 4. The camera, when presence detection is configured.
+    resume_camera="not configured"
+    [ "$policy" = "KEEP_AWAKE=true" ] && resume_camera_check
+    # 5. One line for the night report.
+    log "resumed ($(resume_kind)) at $(date '+%F %H:%M:%S'); backlight $backlight; amplifier $amp; camera $resume_camera"
+}
+
+# `end` with night sleep on: section 6.2 step 2's policy only. Lights the screen
+# when presence detection is NOT configured (LOCKED); with it configured the
+# screen stays as it is until someone is seen (DISPLAY_OFF). Nothing else.
+# Implements: LLR-1638
+run_window_end() {
+    local policy
+    policy="$(sensor_power_policy)"
+    log "sleep window closed at $SLEEP_END (NIGHT_SLEEP=$NIGHT_SLEEP); sensor wake policy ${policy#KEEP_AWAKE=}"
+    if [ "$policy" = "KEEP_AWAKE=true" ]; then
+        log "presence detection is configured: the screen stays as it is until someone is seen"
+        return 0
+    fi
+    if ! power_lock_acquire "the morning edge"; then
+        log "WARNING: the morning edge could not take the power lock; the screen is left as it is"
+        return 0
+    fi
+    backlight_set on || log "WARNING: the screen could not be lit at the end of the window — see above."
+    power_lock_release
+}
+
 case "${1:-}" in
     start)
+        # NIGHT SLEEP (Sleep B, SR-182): with NIGHT_SLEEP observe or suspend,
+        # SLEEP_START only opens the window. No backlight write, no suspend, no
+        # Door stop: nothing happens at 22:00 by itself, so working late at the
+        # panel is undisturbed. The legacy schedule below runs only with
+        # NIGHT_SLEEP=off. Implements: LLR-1638
+        if [ "$NIGHT_SLEEP" != off ]; then
+            log "sleep window open until $SLEEP_END (NIGHT_SLEEP=$NIGHT_SLEEP)"
+            exit 0
+        fi
         # HANDOVER. With absence detection on, 22:00 is no longer a suspend: the
         # absence timer owns the suspend and this boundary is just another
         # occupancy evaluation, so nobody standing at the panel at 22:00 gets
@@ -828,7 +1422,19 @@ case "${1:-}" in
     occupancy)
         run_occupancy
         ;;
+    night-sleep)
+        # wall-night-sleep.service, started by the root helper's `sleep` verb.
+        run_night_sleep
+        ;;
+    resumed)
+        # wall-resume.service, after every resume.
+        run_resumed
+        ;;
     end)
+        if [ "$NIGHT_SLEEP" != off ]; then
+            run_window_end
+            exit 0
+        fi
         log "leaving the sleep window (SLEEP_MODE=$SLEEP_MODE)"
         # With absence detection on, 06:45 opens the ON-PERIOD rather than
         # commanding a lit screen: whether the backlight comes on is the
@@ -846,9 +1452,27 @@ case "${1:-}" in
     sensor-wake)
         # The root helper independently validated a fresh positive observation.
         # This changes display state only; it never changes lock authority.
+        #
+        # STAMPED BEFORE THE LOCK, then SERIALISED (Sleep B v5 sections 4.1 and
+        # 6.1). The stamp lets a night-sleep preparation abort at its next wake
+        # check even while this wake waits; the lock (3 s from the helper)
+        # orders this write against display-off, touch-wake and the suspend.
+        # A decline is 75, like touch-wake's, and the shell retries the same
+        # observation a second later. Implements: LLR-1637
+        stamp_wake_request
+        if ! power_lock_acquire "the sensor wake"; then
+            log "sensor wake DECLINED: a power decision is in flight; the shell retries."
+            exit 75
+        fi
         rm -f "$ABSENT_SINCE_FILE" 2>/dev/null || true
         mark_wake
         backlight_set on
+        sensor_wake_status=$?
+        power_lock_release
+        if [ "$sensor_wake_status" -ne 0 ]; then
+            log "sensor wake FAILED: the backlight did not come on (backlight_set exited $sensor_wake_status)."
+            exit "$sensor_wake_status"
+        fi
         ;;
     touch-wake)
         # The root-owned evdev witness in wall-local-setup.py observed one
@@ -865,6 +1489,9 @@ case "${1:-}" in
         # never light a panel whose suspend is already in flight. Declining is
         # the honest outcome — the witness journals the failure, does NOT arm
         # its rate limit, and the next tap tries again a moment later.
+        # The request is stamped BEFORE the wait (Sleep B, LLR-1637), so a
+        # night-sleep preparation holding the lock aborts at its next check.
+        stamp_wake_request
         if ! power_lock_acquire "the touch wake"; then
             log "touch wake DECLINED: a power decision is in flight. Not lighting a"
             log "panel that may be mid-suspend; tap again."
@@ -951,6 +1578,8 @@ case "${1:-}" in
         #  * The absence clock is cleared only when the screen was dark, like
         #    the other wake arms; pressing a button is not a presence claim
         #    beyond that.
+        # Stamped before the wait, like the other wake arms (Sleep B, LLR-1637).
+        stamp_wake_request
         if ! power_lock_acquire "the power-button wake"; then
             log "power-button wake DECLINED: a power decision is in flight; the warning"
             log "is shown on whatever the display is doing, and a second press still counts."
@@ -977,7 +1606,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        echo "usage: $0 start|end|occupancy|sensor-wake|touch-wake|panel-display-off|power-button-wake" >&2
+        echo "usage: $0 start|end|occupancy|sensor-wake|touch-wake|panel-display-off|power-button-wake|night-sleep|resumed" >&2
         exit 2
         ;;
 esac

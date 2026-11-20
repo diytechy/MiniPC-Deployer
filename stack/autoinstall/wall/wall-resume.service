@@ -1,0 +1,40 @@
+# After ANY resume: the resume stamp, the backlight per policy, the amplifier
+# detector, the camera (Sleep B; SR-184; HomeHub
+# docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 6.2).
+#
+# Runs after every resume, whoever started the suspend: the RTC at the morning
+# wake, a mouse at 01:00, the power button, a manual `systemctl suspend`, or the
+# legacy schedule (NIGHT_SLEEP=off). `wall-sleep.sh resumed`:
+#   1. writes /run/wall-occupancy/last-resume (uptime seconds) - the night
+#      sleep verb refuses `resumed-recently` for the absence minutes after it;
+#   2. under the power lock: leaves a screen a wake has ALREADY lit alone;
+#      otherwise backlight 0, read back, when presence detection is configured
+#      (DISPLAY_OFF), else lit (LOCKED) - written whatever the firmware restored;
+#   3. starts the amplifier detector when amp-state says it was running (or
+#      there is no record, as after a suspend night-sleep did not start);
+#   4. with presence detection configured, waits up to 60 s for the camera to
+#      capture, and restarts wall-sensors ONCE if it does not.
+#
+# The systemd idiom for "run on resume", as wall-audio-resume.service and
+# wall-sync-resume.service use it: wanted by suspend.target, ordered after it.
+# suspend.target is reached only once systemd-suspend.service has completed,
+# i.e. once the machine is awake again. No RemainAfterExit, so every resume runs
+# it again. The panel never hibernates, so no other sleep target is listed.
+#
+# TimeoutStartSec: the lock (10 s), the amplifier check (10 s), the camera wait
+# (60 s) and one restart, with room to spare.
+[Unit]
+Description=Wall panel: after any resume, stamp it and restore the display, amplifier and camera
+Documentation=file:///opt/wall-panel/stack/autoinstall/wall/README.md
+After=suspend.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wall-sleep.sh resumed
+TimeoutStartSec=180
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wall-resume
+
+[Install]
+WantedBy=suspend.target

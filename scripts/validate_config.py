@@ -122,7 +122,44 @@ WALL_KNOB_NAMESPACES = (
     "MEDIA_",
     "NAVIDROME_",
     "PANDORA_",
+    # Sleep B (SR-182): NIGHT_SLEEP. Its own family so a reference to it in a
+    # wall script must be declared like every other knob.
+    "NIGHT_",
 )
+
+# Sleep B's two knobs and what a shipped value may be (SR-182, LLR-1644). The
+# readers (wall-firstboot.sh, wall-sleep.sh, wall_night_admission.py) fall back
+# safely on a bad value; the template must not depend on that.
+NIGHT_SLEEP_MODES = ("suspend", "observe", "off")
+NIGHT_ABSENCE_MIN_RANGE = (5, 600)
+
+
+def night_sleep_problems(env_text):
+    """Every way the template's night sleep values are unusable (empty = fine).
+
+    NIGHT_SLEEP must be one of the three modes and WALL_NIGHT_ABSENCE_MIN a
+    whole number of minutes, at most three digits, in 5..600. Only LIVE
+    assignments are read; each key must appear exactly once.
+    Implements: SR-182, LLR-1644
+    """
+    problems = []
+    live = {}
+    for line in env_text.splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line.strip())
+        if m:
+            live.setdefault(m.group(1), []).append(m.group(2).strip())
+    for key in ("NIGHT_SLEEP", "WALL_NIGHT_ABSENCE_MIN"):
+        if len(live.get(key, [])) != 1:
+            problems.append("{} has {} live assignments (want exactly 1)".format(
+                key, len(live.get(key, []))))
+    mode = (live.get("NIGHT_SLEEP") or [""])[0]
+    if mode not in NIGHT_SLEEP_MODES:
+        problems.append("NIGHT_SLEEP={!r} is not one of {}".format(mode, ", ".join(NIGHT_SLEEP_MODES)))
+    minutes = (live.get("WALL_NIGHT_ABSENCE_MIN") or [""])[0]
+    low, high = NIGHT_ABSENCE_MIN_RANGE
+    if not (re.fullmatch(r"\d{1,3}", minutes) and low <= int(minutes) <= high):
+        problems.append("WALL_NIGHT_ABSENCE_MIN={!r} is not {}..{} minutes".format(minutes, low, high))
+    return problems
 
 
 def is_wall_knob(name):
@@ -717,6 +754,13 @@ def main():
             ),
             "wall knobs read but NOT declared in wall.env.example: "
             + ", ".join(undeclared),
+        )
+        night = night_sleep_problems(load(wall_env))
+        check(
+            not night,
+            "wall.env.example's night sleep knobs are in range (NIGHT_SLEEP enum, "
+            "WALL_NIGHT_ABSENCE_MIN 5..600)",
+            "wall.env.example night sleep knobs: " + "; ".join(night),
         )
 
     # 5b. No firstboot script may stop a unit its OWN unit `Requires=`.

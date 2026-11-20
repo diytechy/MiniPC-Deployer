@@ -24,6 +24,11 @@
 #   6. D-W4 — render the sleep-window timers from SLEEP_START/SLEEP_END and
 #      report what /sys/power/mem_sleep actually says (the mem_sleep_default=deep
 #      decision — see user-data §6).
+#  6a. Sleep B — NIGHT_SLEEP (suspend | observe | off, absent = observe) and
+#      WALL_NIGHT_ABSENCE_MIN validated and rendered into kiosk.env for the
+#      panel shell; wall-resume.service enabled (every resume), and
+#      wall-night-sleep.service installed (the root helper starts it). The
+#      occupancy path below is forced off unless NIGHT_SLEEP=off.
 #  6b. SN-015 — enable or disable the occupancy tick (wall-occupancy.timer) from
 #      WALL_ABSENCE_ENABLED, and log which of the two power behaviours the panel
 #      actually has. Off is the default and leaves step 6 untouched.
@@ -330,6 +335,46 @@ fi
 : "${WALL_PRESENCE_FILE:=/run/wall-presence/state.json}"
 : "${WALL_PORT:=8443}"
 
+# ── night sleep knobs (Sleep B; SR-182, LLR-1642) ────────────────────────────
+# HomeHub docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 7. ABSENT NIGHT_SLEEP IS
+# `observe` (note-only nights), the same answer wall-sleep.sh and the root
+# helper give, so a wall.env that predates the knob never suspends at night.
+# A value this script cannot use is a failed step (the marker is withheld and a
+# release refuses), and what is RENDERED is the value every reader applies to
+# it: `off` for the mode, 60 for the minutes. kiosk.env below carries the four
+# values the panel shell reads.
+# BEGIN night-sleep-knobs
+: "${NIGHT_SLEEP:=observe}"
+case "$NIGHT_SLEEP" in
+    suspend|observe|off) ;;
+    *)  fail_step "NIGHT_SLEEP must be suspend, observe or off (got '$NIGHT_SLEEP'); night sleep is OFF until it is fixed"
+        NIGHT_SLEEP=off ;;
+esac
+: "${WALL_NIGHT_ABSENCE_MIN:=60}"
+_night_min_ok=
+case "$WALL_NIGHT_ABSENCE_MIN" in
+    ''|*[!0-9]*) ;;
+    *) [ "${#WALL_NIGHT_ABSENCE_MIN}" -le 3 ] && [ "$WALL_NIGHT_ABSENCE_MIN" -ge 5 ] \
+           && [ "$WALL_NIGHT_ABSENCE_MIN" -le 600 ] && _night_min_ok=1 ;;
+esac
+if [ -z "$_night_min_ok" ]; then
+    fail_step "WALL_NIGHT_ABSENCE_MIN must be a whole number of minutes in 5..600 (got '$WALL_NIGHT_ABSENCE_MIN'); 60 is used until it is fixed"
+    WALL_NIGHT_ABSENCE_MIN=60
+fi
+unset _night_min_ok
+# THE OCCUPANCY PATH IS RETIRED WHILE NIGHT SLEEP RUNS (design section 2): its
+# presence file is never written, and its decider would be a second power
+# writer beside the panel shell's. Forced off here, so step 6b disables its
+# tick; wall-sleep.sh forces it off at run time too.
+if [ "$NIGHT_SLEEP" != off ] && [ "$WALL_ABSENCE_ENABLED" = "true" ]; then
+    warn "WALL_ABSENCE_ENABLED=true is ignored while NIGHT_SLEEP=$NIGHT_SLEEP: the occupancy path is retired (Sleep B). Set NIGHT_SLEEP=off to use it."
+    WALL_ABSENCE_ENABLED=false
+fi
+if [ "$NIGHT_SLEEP" = suspend ] && [ "$SLEEP_RTC_WAKE" != "true" ]; then
+    warn "SLEEP_RTC_WAKE=$SLEEP_RTC_WAKE with NIGHT_SLEEP=suspend: night sleep refuses to suspend without the RTC wake (rtc-wake-disabled)."
+fi
+# END night-sleep-knobs
+
 # ── 2. quirk 1 — logind ignores the lid ──────────────────────────────────────
 install -d -m 0755 /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/kiosk.conf <<'EOF'
@@ -599,7 +644,7 @@ Persistent=true
 WantedBy=timers.target
 EOF
 }
-render_timer wall-sleep "$SLEEP_START" "Enter the wall panel's sleep window (SLEEP_MODE=$SLEEP_MODE)"
+render_timer wall-sleep "$SLEEP_START" "Enter the wall panel's sleep window (NIGHT_SLEEP=$NIGHT_SLEEP, SLEEP_MODE=$SLEEP_MODE)"
 render_timer wall-wake  "$SLEEP_END"   "Leave the wall panel's sleep window"
 systemctl daemon-reload
 
@@ -625,6 +670,29 @@ esac
 
 enable_unit_now "D-W4: sleep window ${SLEEP_START}-${SLEEP_END} $PANEL_TZ, SLEEP_MODE=$SLEEP_MODE, RTC wake=$SLEEP_RTC_WAKE" \
     wall-sleep.timer wall-wake.timer
+
+# ── 6a. Sleep B — night sleep and every resume (SR-181, SR-184, LLR-1642) ────
+# What the two timers above now MEAN depends on NIGHT_SLEEP, so say it in words.
+# wall-night-sleep.service is never enabled: the root helper starts it when it
+# admits the panel shell's request. wall-resume.service runs after every resume
+# in every mode, so it is enabled whatever NIGHT_SLEEP says.
+case "$NIGHT_SLEEP" in
+    off)     log "Sleep B: NIGHT_SLEEP=off - the legacy schedule: ${SLEEP_START} enters the window (SLEEP_MODE=$SLEEP_MODE), ${SLEEP_END} leaves it" ;;
+    observe) log "Sleep B: NIGHT_SLEEP=observe - note-only nights: nothing happens at ${SLEEP_START}; the panel journals when it WOULD sleep (dark, nobody for ${WALL_NIGHT_ABSENCE_MIN} min) and never suspends; ${SLEEP_END} lights the screen only without presence detection" ;;
+    suspend) log "Sleep B: NIGHT_SLEEP=suspend - after ${WALL_NIGHT_ABSENCE_MIN} min of absence in ${SLEEP_START}-${SLEEP_END} with the screen dark the panel suspends, RTC wake at ${SLEEP_END}" ;;
+esac
+# Installed HERE rather than in step 5c's loop, which is for the units the
+# autoinstall also places: these two exist only in the payload, so firstboot is
+# their only installer, and the release lane carries them by these two lines.
+install -m 0644 "$PAYLOAD/wall-night-sleep.service" /etc/systemd/system/wall-night-sleep.service ||
+    fail_step "could not install wall-night-sleep.service; every accepted night-sleep request would fail to start"
+install -m 0644 "$PAYLOAD/wall-resume.service" /etc/systemd/system/wall-resume.service ||
+    fail_step "could not install wall-resume.service; nothing would restore the screen state and the amplifier after a resume"
+systemctl daemon-reload || fail_step "daemon-reload failed after installing the Sleep B units"
+# Unconditional, so the release manifest requires it enabled; a missing unit
+# file makes the enable fail, which enable_unit reports as a failed step.
+enable_unit "Sleep B: wall-resume.service enabled - after every resume the backlight follows the presence policy, the amplifier detector and the camera are restored" \
+    wall-resume.service
 
 # ── 6b. SN-015 — occupancy power ─────────────────────────────────────────────
 # The timer is TRACKED rather than rendered (fixed cadence, nothing to
@@ -816,6 +884,13 @@ KIOSK_ENV=/etc/wall-panel/kiosk.env
         1) echo "PANEL_TOUCH_ADAPTIVE_TRIAL=1" ;;
     esac
     echo "WALL_HOST_CONFIG=$WALL_HOST_CONFIG"
+    # Sleep B (SR-182, LLR-1642): the panel shell's night-sleep decider reads
+    # these four. Rendered AS APPLIED (validated above), so an absent
+    # NIGHT_SLEEP reaches the shell as `observe`, never as a blank.
+    echo "NIGHT_SLEEP=$NIGHT_SLEEP"
+    echo "SLEEP_START=$SLEEP_START"
+    echo "SLEEP_END=$SLEEP_END"
+    echo "WALL_NIGHT_ABSENCE_MIN=$WALL_NIGHT_ABSENCE_MIN"
 } > "$KIOSK_ENV"
 chmod 0644 "$KIOSK_ENV"
 log "kiosk: $KIOSK_ENV rendered (0644) — WALL_HOST='${WALL_HOST:-}' WALL_APP_CMD='${WALL_APP_CMD:-}'"
@@ -1084,11 +1159,66 @@ else
 fi
 unset _pandora_seed
 
-if [ -f "$PAYLOAD/wall-local-setup.py" ] && [ -f "$PAYLOAD/wall-local-setup.service" ]; then
+# ── the power run directory, BEFORE the helper starts (SR-185, LLR-1641) ─────
+# HomeHub docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 4.1, layer 1 (and, via
+# the same rule at every boot, layer 3). /run/wall-occupancy holds the power
+# lock, the saved brightness, every wake and sleep stamp and the SSH activity
+# record. The root helper's sandbox can write it only if it EXISTS when the
+# helper starts; it used to be created lazily by the first wake, so it usually
+# did not, and the helper's arms ran unserialised and stamped nothing
+# (confirmed on the panel 2026-11-12). The rule is created at once, the way the
+# renderer's directory is below, and this block sits BEFORE the helper's
+# install and start: a release runs this script and then restarts what it
+# installed before its reboot, on a panel whose /run has no such directory yet.
+# The unit's ExecStartPre=+ creates it too, for a helper restarted any other way.
+# BEGIN wall-occupancy-rundir
+cat > /etc/tmpfiles.d/wall-occupancy.conf <<'EOF'
+# GENERATED by wall-firstboot.sh. The panel's power run directory (Sleep B,
+# SR-185): the power lock, the saved brightness, the uptime-second wake and
+# sleep stamps and the SSH activity record. root:root 0755: root writes it, the
+# kiosk and the sensor service may read the stamps.
+d /run/wall-occupancy 0755 root root -
+EOF
+chmod 0644 /etc/tmpfiles.d/wall-occupancy.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/wall-occupancy.conf >/dev/null 2>&1 ||
+    warn "Sleep B: systemd-tmpfiles could not create /run/wall-occupancy from its rule"
+_occupancy_dir="$(stat -c '%U:%G %a' /run/wall-occupancy 2>/dev/null || echo missing)"
+if [ "$_occupancy_dir" = "root:root 755" ]; then
+    log "Sleep B: /run/wall-occupancy is root:root 0755 (power lock, stamps, saved brightness)"
+else
+    fail_step "Sleep B: /run/wall-occupancy is '$_occupancy_dir', not root:root 0755. The root helper's arms would run unserialised and stamp nothing, and night sleep cannot record a request."
+fi
+unset _occupancy_dir
+# END wall-occupancy-rundir
+
+if [ -f "$PAYLOAD/wall-local-setup.py" ] && [ -f "$PAYLOAD/wall-local-setup.service" ] \
+        && [ -f "$PAYLOAD/wall_night_admission.py" ]; then
+    # RESTART ON CHANGE. `enable --now` does not restart a running helper, so a
+    # release that changed it (Sleep B: the `sleep` verb, the sandbox fix) would
+    # leave the old code and the old sandbox serving the socket until the next
+    # reboot. Compared before the install, like the power-button guard below.
+    _helper_changed=
+    cmp -s "$PAYLOAD/wall-local-setup.py" /usr/local/lib/wall-panel/wall-local-setup.py || _helper_changed=1
+    cmp -s "$PAYLOAD/wall_night_admission.py" /usr/local/lib/wall-panel/wall_night_admission.py || _helper_changed=1
+    cmp -s "$PAYLOAD/wall-local-setup.service" /etc/systemd/system/wall-local-setup.service || _helper_changed=1
     install -m 0755 "$PAYLOAD/wall-local-setup.py" /usr/local/lib/wall-panel/wall-local-setup.py
+    # The night sleep rules: imported by the helper from its own directory and
+    # run by wall-sleep.sh as a command (SR-181).
+    install -m 0755 "$PAYLOAD/wall_night_admission.py" /usr/local/lib/wall-panel/wall_night_admission.py
     install -m 0644 "$PAYLOAD/wall-local-setup.service" /etc/systemd/system/wall-local-setup.service
+    if [ -n "$_helper_changed" ]; then
+        systemctl daemon-reload || fail_step "local setup: daemon-reload failed after installing the helper unit"
+    fi
     enable_unit_now "local setup: privileged bootstrap/adjunct and sensor wake helper ready on /run/wall-local-setup/service.sock" \
         wall-local-setup.service
+    if [ -n "$_helper_changed" ] && systemctl is-active --quiet wall-local-setup.service; then
+        if systemctl restart wall-local-setup.service; then
+            log "local setup: helper restarted onto its new payload"
+        else
+            fail_step "local setup: wall-local-setup.service did not restart onto its new payload (journalctl -u wall-local-setup)"
+        fi
+    fi
+    unset _helper_changed
 else
     fail_step "local setup: helper payload is incomplete"
 fi

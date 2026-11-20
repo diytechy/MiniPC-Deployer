@@ -135,9 +135,18 @@ def read_uptime(path: str = "/proc/uptime") -> int:
     /proc/uptime counts time spent suspended (CLOCK_BOOTTIME), so an age read
     across a night of S3 is a real age. Raises OSError/ValueError when it
     cannot be read, which every caller treats as "do not suspend".
+
+    PANEL_POWER_TEST_UPTIME_SHIFT (a constant number of seconds) is added only
+    when PANEL_POWER_TEST_ROOT is also set, exactly as wall-sleep.sh's
+    power_now_s does: the hermetic suite's way to write an hour-old stamp on a
+    box booted a minute ago. Production sets neither.
     """
     with open(path, encoding="ascii") as handle:
-        return int(float(handle.read().split()[0]))
+        seconds = int(float(handle.read().split()[0]))
+    shift = os.environ.get("PANEL_POWER_TEST_UPTIME_SHIFT", "")
+    if os.environ.get("PANEL_POWER_TEST_ROOT") and shift.isdigit():
+        seconds += int(shift)
+    return seconds
 
 
 def parse_stamp(text: str, uptime: int):

@@ -42,7 +42,8 @@
 #   N7  wake arms stamp before the lock; the late-wake diagnostic in all three
 #       orderings (TC-1913)
 #   N8  resume: written back to 0 and read back, lit without detection, a
-#       wake after the resume left alone, the resume stamp, the amplifier from
+#       wake since the machine slept left alone (even one before the handler
+#       started), the sleep-entered hook, the resume stamp, the amplifier from
 #       amp-state, one wall-sensors restart, rtc versus other (TC-1914)
 #   N9  clock edges in observe/suspend: start writes nothing; end lights only
 #       without presence detection (TC-1915)
@@ -83,7 +84,16 @@ fail() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$*"; }
 eq() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (expected '$1', got '$2')"; fi; }
 has() { if grep -q -- "$1" "$2" 2>/dev/null; then pass "$3"; else fail "$3 (no '$1' in $(basename "$2"))"; fi; }
 hasnt() { if grep -q -- "$1" "$2" 2>/dev/null; then fail "$3 (found '$1')"; else pass "$3"; fi; }
-uptime_s() { awk '{print int($1)}' /proc/uptime; }
+# THE CLOCK, SHIFTED. Every stamp here is "N seconds ago" in uptime seconds, and
+# a box booted a minute ago (WSL starts fresh) cannot express an hour-old stamp:
+# it goes negative, reads as absent, and the case passes vacuously - which is how
+# this suite's 400-second cases went unnoticed until fix round 1. So wall-sleep.sh
+# and wall_night_admission.py are run with PANEL_POWER_TEST_UPTIME_SHIFT (honoured
+# only beside PANEL_POWER_TEST_ROOT), and every stamp this suite writes uses the
+# same shift. The hook test (N8) reads the REAL clock, as the hook does.
+SHIFT=100000
+export PANEL_POWER_TEST_UPTIME_SHIFT="$SHIFT"
+uptime_s() { awk -v s="$SHIFT" '{print int($1) + s}' /proc/uptime; }
 
 # ── the fakes ────────────────────────────────────────────────────────────────
 BIN="$TMP/bin"
@@ -208,6 +218,11 @@ EOF
 cat > "$BIN/python3" <<EOF
 #!/usr/bin/env bash
 exec "$PY" "\$@"
+EOF
+# The shifted clock, for the hook scripts below (they cannot see uptime_s).
+cat > "$BIN/shifted-uptime" <<EOF
+#!/usr/bin/env bash
+awk -v s="$SHIFT" '{print int(\$1) + s}' /proc/uptime
 EOF
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH"
@@ -439,7 +454,7 @@ eq "no" "$(suspended)" "N3 ...and nothing suspends"
 scenario n4-wake
 printf 'active' > "$UNITS/wall-sync.service"
 SYNC_STOP_DELAY_S=30
-SYNC_STOP_HOOK="$(hook wake "( sleep 1; awk '{print int(\$1)}' /proc/uptime > '$ROOT/run/wall-occupancy/wake-requested' ) &")"
+SYNC_STOP_HOOK="$(hook wake "( sleep 1; shifted-uptime > '$ROOT/run/wall-occupancy/wake-requested' ) &")"
 export SYNC_STOP_DELAY_S SYNC_STOP_HOOK
 request_sleep
 started="$(uptime_s)"
@@ -470,7 +485,7 @@ hasnt 'start --no-block wall-sync-frame.service' "$SYSTEMCTL_LOG" \
 # An abort with every sync unit idle starts no sync at all.
 scenario n4-idle
 printf 'inactive' > "$UNITS/wall-sync-frame.timer"
-SYNC_STOP_HOOK="$(hook wake2 "awk '{print int(\$1)}' /proc/uptime > '$ROOT/run/wall-occupancy/wake-requested'")"
+SYNC_STOP_HOOK="$(hook wake2 "shifted-uptime > '$ROOT/run/wall-occupancy/wake-requested'")"
 export SYNC_STOP_HOOK
 request_sleep
 run night-sleep
@@ -502,7 +517,7 @@ has 'NOT suspending: someone was seen at the final look' "$ROOT/out.log" "N6 a f
 eq "no" "$(suspended)" "N6 ...and nothing suspends"
 stop_sensor
 scenario n6-control
-AMP_STOP_HOOK="$(hook control "awk '{print int(\$1)}' /proc/uptime > '$ROOT/run/wall-panel-renderer/control-activity'")"
+AMP_STOP_HOOK="$(hook control "shifted-uptime > '$ROOT/run/wall-panel-renderer/control-activity'")"
 export AMP_STOP_HOOK
 request_sleep
 run night-sleep
@@ -539,7 +554,20 @@ grep -qx 'start --no-block wall-sync.service' "$SYSTEMCTL_LOG" && pass "N6 ...an
     || fail "N6 the running sync was not restored"
 grep -qx 'start wall-sync-frame.timer' "$SYSTEMCTL_LOG" && pass "N6 ...and the frame timer" \
     || fail "N6 the frame timer was not restored"
-eq "0" "$(brightness)" "N6 (no camera) the screen was turned off before the suspend call"
+# No camera, lit screen (Sol, fix round 1): the attempt turned the screen off
+# before the suspend call, and the abort must light it again at its level.
+off_line="$(grep -n 'backlight off (' "$ROOT/out.log" | head -1 | cut -d: -f1)"
+abort_line="$(grep -n 'NOT suspending: systemctl suspend failed' "$ROOT/out.log" | head -1 | cut -d: -f1)"
+[ -n "$off_line" ] && [ -n "$abort_line" ] && [ "$off_line" -lt "$abort_line" ] \
+    && pass "N6 (no camera) the screen was turned off before the suspend call" \
+    || fail "N6 (no camera) the screen was not turned off before the suspend call"
+eq "40" "$(brightness)" "N6 (no camera) ...and the abort lit it again at the level it had"
+scenario n6-dark-nocam
+SUSPEND_FAIL=1; export SUSPEND_FAIL
+request_sleep
+run night-sleep
+has 'NOT suspending: systemctl suspend failed' "$ROOT/out.log" "N6 (no camera, already dark) the failing suspend aborts"
+eq "0" "$(brightness)" "N6 (no camera, already dark) ...and the abort lights nothing it did not darken"
 scenario n6-hold
 printf '40' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
 printf '%s' "$(( $(uptime_s) + 5 ))" > "$ROOT/run/wall-occupancy/power-button-hold"
@@ -649,7 +677,7 @@ eq "active" "$(unit_state wall-amp-trigger.service)" \
 grep -qx 'start wall-amp-trigger.service' "$SYSTEMCTL_LOG" && pass "N8 ...by the resume" \
     || fail "N8 the resume did not start the detector"
 scenario n8-wake-after
-( flock 9; sleep 1.5; awk '{print int($1)}' /proc/uptime > "$ROOT/run/wall-occupancy/wake-requested"; \
+( flock 9; sleep 1.5; uptime_s > "$ROOT/run/wall-occupancy/wake-requested"; \
   printf '45' > "$ROOT/sys/class/backlight/intel_backlight/brightness" ) 9>>"$ROOT/run/wall-occupancy/power.lock" &
 holder=$!
 sleep 0.3
@@ -657,6 +685,49 @@ run resumed
 wait "$holder" 2>/dev/null
 eq "45" "$(brightness)" "N8 a wake stamped after last-resume: the backlight is left as it is"
 has 'backlight left lit' "$ROOT/out.log" "N8 ...and the summary says so"
+# THE RESUME BOUNDARY (Sol, fix round 1). The helper can light the screen after
+# the resume but BEFORE wall-resume.service starts; that wake is stamped before
+# the handler's own stamp and must still count. The boundary is when the
+# machine went to sleep (the wall-sleep-entered hook), not the handler's start.
+resume_case() {   # resume_case NAME ENTERED_AGO WAKE_AGO [PREVIOUS_RESUME_AGO]
+    scenario "n8-boundary-$1"
+    local now
+    now="$(uptime_s)"
+    [ "$2" != - ] && printf '%s\n' "$(( now - $2 ))" > "$ROOT/run/wall-occupancy/sleep-entered"
+    printf '%s\n' "$(( now - $3 ))" > "$ROOT/run/wall-occupancy/wake-requested"
+    printf '%s\n' "$(( now - $3 ))" > "$ROOT/run/wall-occupancy/last-wake"
+    [ -n "${4:-}" ] && printf '%s\n' "$(( now - $4 ))" > "$ROOT/run/wall-occupancy/last-resume"
+    printf '45' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+    run resumed
+}
+resume_case early 10 2
+eq "45" "$(brightness)" "N8 a wake BEFORE the handler's stamp but after the machine slept leaves the screen lit"
+has 'backlight left lit' "$ROOT/out.log" "N8 ...and the summary says so"
+resume_case before 10 20
+eq "0" "$(brightness)" "N8 a wake from before the machine slept does not: DISPLAY_OFF"
+resume_case stale 50 20 30
+eq "0" "$(brightness)" "N8 a sleep-entered stamp older than the previous resume is not this night's boundary"
+has 'no record of when this sleep began' "$ROOT/out.log" "N8 ...and the fallback says so"
+scenario n8-boundary-suspend-requested
+printf '%s\n' "$(( $(uptime_s) - 10 ))" > "$ROOT/run/wall-occupancy/suspend-requested"
+printf '%s\n' "$(( $(uptime_s) - 2 ))" > "$ROOT/run/wall-occupancy/wake-requested"
+printf '45' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+run resumed
+eq "45" "$(brightness)" "N8 without the hook's stamp, night-sleep's suspend-requested is the boundary"
+# The hook itself: `pre` stamps uptime seconds atomically; `post` writes nothing.
+scenario n8-hook
+PANEL_POWER_TEST_ROOT="$ROOT" sh "$DIR/wall-sleep-entered" post
+[ -e "$ROOT/run/wall-occupancy/sleep-entered" ] && fail "N8 the hook wrote a stamp at post" \
+    || pass "N8 the hook writes nothing at post"
+before="$(awk '{print int($1)}' /proc/uptime)"   # the REAL clock, as the hook reads it
+PANEL_POWER_TEST_ROOT="$ROOT" sh "$DIR/wall-sleep-entered" pre
+stamp="$(cat "$ROOT/run/wall-occupancy/sleep-entered" 2>/dev/null)"
+[ -n "$stamp" ] && [ "$stamp" -ge "$before" ] && [ "$stamp" -le "$(awk '{print int($1)}' /proc/uptime)" ] \
+    && pass "N8 the hook stamps the uptime second at pre ($stamp)" || fail "N8 the hook's pre stamp is '$stamp'"
+eq "" "$(ls -A "$ROOT/run/wall-occupancy" | grep -v '^sleep-entered$\|^backlight.prev$')" "N8 ...and leaves no temp file"
+rm -rf "$ROOT/run/wall-occupancy"
+PANEL_POWER_TEST_ROOT="$ROOT" sh "$DIR/wall-sleep-entered" pre
+eq "0" "$?" "N8 with no run directory the hook exits 0 and never blocks a suspend"
 scenario n8-camera
 start_sensor blind
 run resumed RESUME_CAMERA_WAIT_S=1
@@ -722,6 +793,40 @@ write_env NIGHT_SLEEP=observe WALL_NIGHT_ABSENCE_MIN=2
 run start
 has "WALL_NIGHT_ABSENCE_MIN='2' is not 5..600 minutes; using 60" "$ROOT/out.log" \
     "N10 an absence below 5 minutes falls back to 60, never to the floor"
+# LEADING ZEROS (Sol, fix round 1). firstboot and the Python module read "090"
+# as ninety; Bash arithmetic read it as octal - an expansion error that unwound
+# night-sleep after the RTC was armed and Door stopped, with no abort - and "060"
+# as 48. A wake stamped during the sync teardown makes the Bash wake check do
+# the arithmetic AFTER the Python pre-check has passed.
+leading_zero() {   # leading_zero MINUTES WOKEN_AGO_S
+    scenario "n10-zero-$1-$2"
+    write_env NIGHT_SLEEP=suspend "WALL_NIGHT_ABSENCE_MIN=$1"
+    SYNC_STOP_HOOK="$(hook lastwake "printf '%s\n' \$(( \$(shifted-uptime) - $2 )) > '$ROOT/run/wall-occupancy/last-wake'")"
+    export SYNC_STOP_HOOK
+    request_sleep
+    run night-sleep
+}
+for minutes in 090:90 08:8 060:60; do
+    leading_zero "${minutes%%:*}" 60
+    has "NOT suspending: the screen was woken less than ${minutes##*:} min ago" "$ROOT/out.log" \
+        "N10 WALL_NIGHT_ABSENCE_MIN=${minutes%%:*} is ${minutes##*:} minutes in Bash too: the wake check aborts"
+    eq "no" "$(suspended)" "N10 WALL_NIGHT_ABSENCE_MIN=${minutes%%:*}: ...and nothing suspends"
+    hasnt 'value too great\|syntax error\|invalid number' "$ROOT/out.log" \
+        "N10 WALL_NIGHT_ABSENCE_MIN=${minutes%%:*}: ...with no arithmetic error"
+    eq "active" "$(unit_state wall-amp-trigger.service)" "N10 WALL_NIGHT_ABSENCE_MIN=${minutes%%:*}: ...and the abort restored what it stopped"
+done
+# 060 as octal is 48: a wake 50 minutes ago would then NOT abort.
+leading_zero 060 3000
+has 'NOT suspending: the screen was woken less than 60 min ago' "$ROOT/out.log" \
+    "N10 WALL_NIGHT_ABSENCE_MIN=060 with a wake 50 min ago aborts (octal would read 48 and sleep)"
+eq "no" "$(suspended)" "N10 WALL_NIGHT_ABSENCE_MIN=060 with a wake 50 min ago: ...and nothing suspends"
+scenario n10-zero-stamp
+printf '0%s\n' "$(( $(uptime_s) - 400 ))" > "$ROOT/run/wall-panel-renderer/control-activity"
+write_env NIGHT_SLEEP=suspend WALL_NIGHT_ABSENCE_MIN=5
+request_sleep
+run night-sleep
+has 'final look passed' "$ROOT/out.log" "N10 a zero-padded stamp is read in decimal (old activity, no error, sleeps)"
+hasnt 'value too great\|syntax error\|invalid number' "$ROOT/out.log" "N10 ...with no arithmetic error"
 scenario n10-occupancy
 write_env WALL_ABSENCE_ENABLED=true SLEEP_MODE=suspend
 printf '80' > "$ROOT/sys/class/backlight/intel_backlight/brightness"

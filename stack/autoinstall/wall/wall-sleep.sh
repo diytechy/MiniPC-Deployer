@@ -154,6 +154,12 @@ if [ -z "$_night_min_ok" ]; then
     log "WARNING: WALL_NIGHT_ABSENCE_MIN='$WALL_NIGHT_ABSENCE_MIN' is not 5..600 minutes; using 60."
     WALL_NIGHT_ABSENCE_MIN=60
 fi
+# DECIMAL FROM HERE ON. `[ -ge ]` above reads "090" as ninety, as firstboot and
+# the Python module do, but Bash ARITHMETIC reads a leading zero as octal: "060"
+# would be 48 and "090" or "08" an expansion error that unwinds night-sleep
+# mid-preparation without its abort (Sol, fix round 1). Normalised once, here,
+# before any $(( )) can see it.
+WALL_NIGHT_ABSENCE_MIN=$((10#$WALL_NIGHT_ABSENCE_MIN))
 unset _night_min_ok
 # THE OCCUPANCY PATH IS RETIRED WHILE NIGHT SLEEP RUNS (design section 2). Its
 # presence file was never written and its decider is a second power writer; with
@@ -208,6 +214,7 @@ REQUESTED_SLEEP_FILE="$ABSENCE_STATE_DIR/sleep-requested"     # the helper, on a
 WAKE_REQUESTED_FILE="$ABSENCE_STATE_DIR/wake-requested"       # every wake arm, BEFORE the lock
 SUSPEND_REQUESTED_FILE="$ABSENCE_STATE_DIR/suspend-requested" # night-sleep, at the final look
 LAST_RESUME_FILE="$ABSENCE_STATE_DIR/last-resume"             # resumed, after every resume
+ENTERED_SLEEP_FILE="$ABSENCE_STATE_DIR/sleep-entered"         # the wall-sleep-entered hook, at `pre`
 AMP_STATE_FILE="$ABSENCE_STATE_DIR/amp-state"                 # the detector's state before S3
 # The panel shell's control stamp: written by the kiosk (uptime seconds as its
 # contents, at most once a second) on every qualifying input; read here only.
@@ -417,12 +424,25 @@ backlight_lit() {
 # the guard below or arm it for hours. Falls back to the wall clock only where
 # /proc does not exist, which is the dev box running the hermetic suite and
 # never the panel.
+#
+# PANEL_POWER_TEST_UPTIME_SHIFT is the hermetic suite's SECOND seam, and as
+# narrow as the first: a constant number of seconds added to the clock reading,
+# honoured ONLY together with PANEL_POWER_TEST_ROOT (empty in production; systemd
+# passes no environment). It lets a suite running on a box booted a minute ago
+# write an hour-old stamp. It re-points nothing and cannot change any rule;
+# wall_night_admission.read_uptime applies the identical shift.
 power_now_s() {
+    local now
     if [ -r /proc/uptime ]; then
-        awk '{print int($1)}' /proc/uptime
+        now="$(awk '{print int($1)}' /proc/uptime)"
     else
-        date +%s
+        now="$(date +%s)"
     fi
+    case "${PANEL_POWER_TEST_UPTIME_SHIFT:-}" in
+        ''|*[!0-9]*) ;;
+        *) [ -n "$POWER_TEST_ROOT" ] && now=$(( now + 10#$PANEL_POWER_TEST_UPTIME_SHIFT )) ;;
+    esac
+    printf '%s\n' "$now"
 }
 
 # write_stamp FILE — the current uptime second into FILE, ATOMICALLY (a temp
@@ -445,12 +465,15 @@ write_stamp() {
 # read_stamp FILE — print the stamp's uptime second; non-zero when the file is
 # absent, malformed, or from before a reboot (larger than the current uptime).
 # A fractional part is floored, exactly as wall_night_admission.parse_stamp does.
+# The value is printed in DECIMAL (10#): a writer that zero-pads would otherwise
+# hand Bash arithmetic an octal number, or an invalid one.
 read_stamp() {
     local value now
     value="$(cat "$1" 2>/dev/null | tr -d '[:space:]')"
     value="${value%%.*}"
     case "$value" in ''|*[!0-9]*) return 1 ;; esac
     [ "${#value}" -le 12 ] || return 1
+    value=$((10#$value))
     now="$(power_now_s)"
     [ "$value" -le "$now" ] || return 1
     printf '%s' "$value"
@@ -496,12 +519,11 @@ late_wake_diagnostic() {
 # was decided before evidence that contradicts it.
 wake_is_recent() {
     local stamp now
-    stamp="$(cat "$WAKE_STAMP_FILE" 2>/dev/null || echo "")"
-    case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+    # The shared reader: decimal, and a stamp from the FUTURE means the box
+    # rebooted since it was written (uptime restarted), so it cannot describe a
+    # wake that is still relevant.
+    stamp="$(read_stamp "$WAKE_STAMP_FILE")" || return 1
     now="$(power_now_s)"
-    # A stamp from the FUTURE means the box rebooted since it was written
-    # (uptime restarted), so it cannot describe a wake that is still relevant.
-    [ "$stamp" -le "$now" ] || return 1
     [ $((now - stamp)) -lt "$DISPLAY_OFF_WAKE_GUARD_S" ]
 }
 
@@ -510,8 +532,10 @@ wake_is_recent() {
 # future) and an expired one both mean no hold.
 power_button_hold_active() {
     local until now
-    until="$(cat "$POWER_BUTTON_HOLD_FILE" 2>/dev/null || echo "")"
+    until="$(cat "$POWER_BUTTON_HOLD_FILE" 2>/dev/null | tr -d '[:space:]')"
     case "$until" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#until}" -le 12 ] || return 1
+    until=$((10#$until))   # decimal, never octal (see read_stamp)
     now="$(power_now_s)"
     [ "$now" -le "$until" ] && [ $((until - now)) -le "$POWER_BUTTON_HOLD_S" ]
 }
@@ -668,6 +692,8 @@ rtc_alarm_ok() {
         return 1
     fi
     case "$raw" in *[!0-9]*) log "WARNING: $node reads '$raw', which is not an epoch"; return 1 ;; esac
+    [ "${#raw}" -le 12 ] || { log "WARNING: $node reads '$raw', which is not an epoch"; return 1; }
+    raw=$((10#$raw))   # decimal, never octal
     expected="$target"
     if rtc_is_local; then
         off="$(utc_offset_at "$target")" || off=0
@@ -1156,7 +1182,13 @@ night_amp_stop() {
 # Step 9: restore what this run stopped, journal, release, then the sync.
 # Implements: LLR-1636
 night_abort() {
-    if backlight_lit; then
+    # The screen first: if THIS attempt turned it off (the no-camera case), it
+    # goes back on at the level it had, which also readies the Door broker. An
+    # aborted sleep must leave the panel as it found it, and a lit panel left
+    # dark and awake is neither state the specification allows (Sol, fix round 1).
+    if [ -n "${night_darkened:-}" ]; then
+        backlight_set on || log "WARNING: the screen this attempt turned off could not be lit again — see above."
+    elif backlight_lit; then
         start_door_broker || log "WARNING: the Door broker did not restart after the abort"
     fi
     if [ "${night_amp_state:-}" = active ]; then
@@ -1210,7 +1242,7 @@ night_commit_checks() {
 run_night_sleep() {
     local out status mode target
     night_abort_reason= night_sync_stopped= night_sync_was_running= night_amp_state=
-    night_target= night_observable=
+    night_target= night_observable= night_darkened=
     # 1. The lock; this unit may wait the full POWER_LOCK_WAIT.
     if ! power_lock_acquire "night sleep"; then
         log "NOT suspending: another power decision holds the lock"
@@ -1256,9 +1288,14 @@ run_night_sleep() {
     if [ "$night_observable" != yes ]; then
         # No working camera: the screen goes off as the panel sleeps. A refusal
         # (the power-button warning hold) is an abort.
+        local was_lit=
+        backlight_lit && was_lit=1
         if ! backlight_set off; then
             night_abort "the screen could not be turned off for a sleep without a working camera"; return 0
         fi
+        # Recorded only when THIS attempt darkened a lit screen, so an abort from
+        # here on lights it again (night_abort) and never lights one that was dark.
+        [ -n "$was_lit" ] && night_darkened=1
     fi
     if ! write_stamp "$SUSPEND_REQUESTED_FILE"; then
         night_abort "the suspend-requested stamp could not be written"; return 0
@@ -1314,19 +1351,51 @@ resume_camera_check() {
     fi
 }
 
+# resume_boundary PREVIOUS_RESUME RESUME — the uptime second this cycle's sleep
+# began, printed. A wake stamped at or after it lit the screen for someone after
+# the machine stopped, so `resumed` must leave that screen alone.
+#
+# THE RACE THIS CLOSES (Sol, fix round 1): after a mouse or power-button resume
+# the root helper can light the screen BEFORE systemd starts wall-resume.service,
+# and nothing orders the two. Comparing wakes with this handler's own start
+# discarded a wake that landed in an earlier whole second, and blanked an
+# occupied panel. So the boundary is the moment the machine went to sleep:
+#   1. sleep-entered, stamped by the wall-sleep-entered system-sleep hook at
+#      `pre`, for every suspend whoever started it;
+#   2. else suspend-requested, night-sleep's own stamp at its final look;
+#   3. else RESUME itself (an image without the hook, a suspend nobody stamped),
+#      which is the old behaviour and says so.
+# Each candidate counts only when it is newer than the PREVIOUS cycle's resume,
+# so a stamp left over from an earlier night is never this night's boundary.
+# Implements: SR-184, LLR-1639
+resume_boundary() {
+    local previous="$1" resume="$2" name stamp
+    for name in "$ENTERED_SLEEP_FILE" "$SUSPEND_REQUESTED_FILE"; do
+        if stamp="$(read_stamp "$name")" && [ "$stamp" -gt "$previous" ] && [ "$stamp" -le "$resume" ]; then
+            printf '%s' "$stamp"
+            return 0
+        fi
+    done
+    log "resume: no record of when this sleep began; wakes count from the resume handler's own start" >&2
+    printf '%s' "$resume"
+}
+
 # `resumed`: section 6.2. After EVERY resume, whoever suspended.
 # Implements: SR-184, LLR-1639
 run_resumed() {
-    local resume stamp policy backlight amp_record amp level
+    local previous resume boundary stamp policy backlight amp_record amp level
+    previous="$(read_stamp "$LAST_RESUME_FILE" || echo 0)"
     write_stamp "$LAST_RESUME_FILE" || true
     resume="$(read_stamp "$LAST_RESUME_FILE" || power_now_s)"
+    boundary="$(resume_boundary "$previous" "$resume")"
     policy="$(sensor_power_policy)"
     # 2. The backlight, under the power lock. A wake that already lit the
-    # screen for someone (stamped at or after this resume) is left alone.
+    # screen for someone - stamped at or after the moment the machine went to
+    # sleep, NOT merely after this handler started - is left alone.
     if power_lock_acquire "the resume"; then
-        if { stamp="$(read_stamp "$WAKE_REQUESTED_FILE")" && [ "$stamp" -ge "$resume" ]; } \
-                || { stamp="$(read_stamp "$WAKE_STAMP_FILE")" && [ "$stamp" -ge "$resume" ]; }; then
-            backlight="left lit (a wake landed after the resume)"
+        if { stamp="$(read_stamp "$WAKE_REQUESTED_FILE")" && [ "$stamp" -ge "$boundary" ]; } \
+                || { stamp="$(read_stamp "$WAKE_STAMP_FILE")" && [ "$stamp" -ge "$boundary" ]; }; then
+            backlight="left lit (a wake landed after the machine went to sleep)"
         elif [ "$policy" = "KEEP_AWAKE=true" ]; then
             # DISPLAY_OFF. Written whatever the screen shows: the firmware or
             # the driver may restore a level on resume. `keep` leaves the level

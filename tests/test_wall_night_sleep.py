@@ -160,6 +160,20 @@ def test_tc1882_resume_wake_control_refusals_in_order():
     assert ADM.stamp_refusal(s, 10000, {"control-activity": None, "last-wake": 1}) is None
 
 
+def test_tc1882_the_test_clock_shift_needs_the_test_root(tmp_path, monkeypatch):
+    # The hermetic suite's PANEL_POWER_TEST_UPTIME_SHIFT applies only beside
+    # PANEL_POWER_TEST_ROOT, which production never sets.
+    uptime = tmp_path / "uptime"
+    uptime.write_text("1234.56 99.0\n")
+    monkeypatch.setenv("PANEL_POWER_TEST_UPTIME_SHIFT", "100000")
+    monkeypatch.delenv("PANEL_POWER_TEST_ROOT", raising=False)
+    assert ADM.read_uptime(str(uptime)) == 1234
+    monkeypatch.setenv("PANEL_POWER_TEST_ROOT", str(tmp_path))
+    assert ADM.read_uptime(str(uptime)) == 101234
+    monkeypatch.setenv("PANEL_POWER_TEST_UPTIME_SHIFT", "junk")
+    assert ADM.read_uptime(str(uptime)) == 1234
+
+
 def test_tc1882_read_stamps_reads_the_control_stamp_from_the_renderer_dir(tmp_path):
     paths = ADM.Paths(str(tmp_path))
     paths.run_dir.mkdir(parents=True)
@@ -884,6 +898,11 @@ def run_knobs(env):
     ({"NIGHT_SLEEP": "sometimes"}, "off 60 false 1", "NIGHT_SLEEP must be suspend, observe or off"),
     ({"WALL_NIGHT_ABSENCE_MIN": "2"}, "observe 60 false 1", "WALL_NIGHT_ABSENCE_MIN must be"),
     ({"WALL_NIGHT_ABSENCE_MIN": "0600"}, "observe 60 false 1", "WALL_NIGHT_ABSENCE_MIN must be"),
+    # Leading zeros are DECIMAL, rendered without them (Sol, fix round 1): Bash
+    # arithmetic would read "060" as 48 and "090"/"08" as errors.
+    ({"WALL_NIGHT_ABSENCE_MIN": "090"}, "observe 90 false 0", ""),
+    ({"WALL_NIGHT_ABSENCE_MIN": "060"}, "observe 60 false 0", ""),
+    ({"WALL_NIGHT_ABSENCE_MIN": "08"}, "observe 8 false 0", ""),
     ({"WALL_ABSENCE_ENABLED": "true"}, "observe 60 false 0", "the occupancy path is retired"),
     ({"WALL_ABSENCE_ENABLED": "true", "NIGHT_SLEEP": "off"}, "off 60 true 0", ""),
     ({"NIGHT_SLEEP": "suspend", "SLEEP_RTC_WAKE": "false"}, "suspend 60 false 0", "rtc-wake-disabled"),
@@ -941,6 +960,13 @@ def test_tc1902_firstboot_installs_the_new_files_in_forms_the_manifest_reads():
     assert "enable_unit" not in [line.split()[0] for line in text.splitlines()
                                  if "wall-night-sleep.service" in line and line.strip()
                                  and not line.lstrip().startswith("#")]
+    # The system-sleep hook that stamps when the machine went to sleep, so
+    # `resumed` keeps a wake that landed before it started (Sol, fix round 1).
+    assert ('install -m 0755 "$PAYLOAD/wall-sleep-entered" '
+            "/usr/lib/systemd/system-sleep/wall-sleep-entered ||") in text
+    hook = (WALL / "wall-sleep-entered").read_text(encoding="utf-8")
+    assert hook.startswith("#!/bin/sh\n") and 'dir="${PANEL_POWER_TEST_ROOT:-}/run/wall-occupancy"' in hook
+    assert re.search(r"^\s+pre\)$", hook, re.M) and not re.search(r"^\s+post\)", hook, re.M)
 
 
 # ── TC-1903: firstboot restarts a changed helper (LLR-1645) ─────────────────

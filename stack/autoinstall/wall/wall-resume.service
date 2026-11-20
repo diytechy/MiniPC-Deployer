@@ -7,7 +7,8 @@
 # legacy schedule (NIGHT_SLEEP=off). `wall-sleep.sh resumed`:
 #   1. writes /run/wall-occupancy/last-resume (uptime seconds) - the night
 #      sleep verb refuses `resumed-recently` for the absence minutes after it;
-#   2. under the power lock: leaves a screen a wake has ALREADY lit alone;
+#   2. under the power lock: leaves alone a screen a wake lit since the machine
+#      went to sleep (the wall-sleep-entered hook stamps that moment);
 #      otherwise backlight 0, read back, when presence detection is configured
 #      (DISPLAY_OFF), else lit (LOCKED) - written whatever the firmware restored;
 #   3. starts the amplifier detector when amp-state says it was running (or

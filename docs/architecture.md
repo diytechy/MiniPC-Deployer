@@ -486,7 +486,7 @@ sequenceDiagram
             N->>N: systemctl suspend --no-block; release
         end
     end
-    R->>R: after any resume: last-resume; screen per policy under the lock (left alone if a wake came after)
+    R->>R: after any resume: last-resume; screen per policy under the lock (left alone for a wake since the machine went to sleep, per the wall-sleep-entered hook)
     R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
 ```
 

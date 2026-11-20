@@ -362,6 +362,9 @@ if [ -z "$_night_min_ok" ]; then
     WALL_NIGHT_ABSENCE_MIN=60
 fi
 unset _night_min_ok
+# Rendered in DECIMAL: "090" passes the test above as ninety, and kiosk.env and
+# every later Bash $(( )) must see 90, never an octal reading of it.
+WALL_NIGHT_ABSENCE_MIN=$((10#$WALL_NIGHT_ABSENCE_MIN))
 # THE OCCUPANCY PATH IS RETIRED WHILE NIGHT SLEEP RUNS (design section 2): its
 # presence file is never written, and its decider would be a second power
 # writer beside the panel shell's. Forced off here, so step 6b disables its
@@ -688,6 +691,10 @@ install -m 0644 "$PAYLOAD/wall-night-sleep.service" /etc/systemd/system/wall-nig
     fail_step "could not install wall-night-sleep.service; every accepted night-sleep request would fail to start"
 install -m 0644 "$PAYLOAD/wall-resume.service" /etc/systemd/system/wall-resume.service ||
     fail_step "could not install wall-resume.service; nothing would restore the screen state and the amplifier after a resume"
+# The system-sleep hook that stamps when the machine goes to sleep, for every
+# suspend: `resumed` keeps any wake since then (SR-184).
+install -m 0755 "$PAYLOAD/wall-sleep-entered" /usr/lib/systemd/system-sleep/wall-sleep-entered ||
+    fail_step "could not install the wall-sleep-entered hook; a resume could blank a screen a wake had just lit"
 systemctl daemon-reload || fail_step "daemon-reload failed after installing the Sleep B units"
 # Unconditional, so the release manifest requires it enabled; a missing unit
 # file makes the enable fail, which enable_unit reports as a failed step.

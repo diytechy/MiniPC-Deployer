@@ -845,12 +845,17 @@ class Helper:
         POWER_LOCK_WAIT reaches the arm through its environment and nothing
         else: 3 s, so a contended lock is a decline (75) the caller can retry
         rather than this process killing the arm at the 5 s timeout.
-        Implements: LLR-1641
+
+        The arm's output is INHERITED, so its lines land in this unit's journal
+        (`journalctl -u wall-local-setup`). It used to go to /dev/null, which
+        made every helper-run wake and display-off invisible (a recorded trap
+        in HomeHub docs/HANDOFF_DARK_ROOM_MOTION_2026-11-11.md section 8) and
+        would have hidden Sleep B's late-wake line, which exists to be read.
+        Implements: LLR-1641, LLR-1637
         """
         # Looked up at call time, so a test that replaces subprocess.run is seen.
         run = self.runner or subprocess.run
         run(command, check=True, timeout=ARM_TIMEOUT_S, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=dict(os.environ, POWER_LOCK_WAIT=str(ARM_POWER_LOCK_WAIT_S)))
 
     def _screen_dark(self) -> bool:
@@ -943,7 +948,7 @@ class Helper:
         admission.write_stamp(paths.stamp("sleep-requested"), admission.read_uptime())
         run = self.runner or subprocess.run
         run(NIGHT_SLEEP_START_COMMAND, check=True, timeout=max(0.5, deadline - clock()),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)  # errors reach the journal
         journal("night sleep: accepted (NIGHT_SLEEP=%s); wall-night-sleep.service started" % mode)
         return {"accepted": True, "mode": mode}
 

@@ -674,6 +674,9 @@ def test_tc1897_helper_arms_get_a_three_second_lock_wait(monkeypatch):
                                                  SETUP.DISPLAY_OFF_COMMAND]
     for _, kwargs in calls:
         assert kwargs["env"]["POWER_LOCK_WAIT"] == "3" and kwargs["timeout"] == 5
+        # The arm's lines reach this unit's journal (the late-wake line exists
+        # to be read); /dev/null used to swallow every one of them.
+        assert "stdout" not in kwargs and "stderr" not in kwargs
     assert SETUP.ARM_POWER_LOCK_WAIT_S < SETUP.ARM_TIMEOUT_S
 
 

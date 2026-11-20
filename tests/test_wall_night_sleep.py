@@ -174,6 +174,34 @@ def test_tc1882_the_test_clock_shift_needs_the_test_root(tmp_path, monkeypatch):
     assert ADM.read_uptime(str(uptime)) == 1234
 
 
+def test_tc1918_a_test_root_of_slash_is_refused(tmp_path, monkeypatch):
+    # Sol, fix round 2: a root that resolves to / is not a sandbox.
+    uptime = tmp_path / "uptime"
+    uptime.write_text("1234.56 99.0\n")
+    monkeypatch.setenv("PANEL_POWER_TEST_UPTIME_SHIFT", "100000")
+    climb = os.path.join(str(tmp_path), *[".."] * len(tmp_path.parts))   # tmp_path/../.. up to /
+    for root in (os.sep, os.sep + ".", climb):
+        monkeypatch.setenv("PANEL_POWER_TEST_ROOT", root)
+        with pytest.raises(ValueError, match="resolves to /"):
+            ADM.test_root()
+        with pytest.raises(ValueError, match="resolves to /"):
+            ADM.read_uptime(str(uptime))
+    monkeypatch.setenv("PANEL_POWER_TEST_ROOT", str(tmp_path))
+    assert ADM.test_root() == str(tmp_path)
+    # The command line turns it into exit 2, which wall-sleep.sh reads as
+    # "do not suspend".
+    done = subprocess.run([sys.executable, str(WALL / "wall_night_admission.py"), "--window"],
+                          capture_output=True, text=True, timeout=60,
+                          env=dict(os.environ, PANEL_POWER_TEST_ROOT=os.sep))
+    assert done.returncode == 2 and "resolves to /" in done.stderr
+
+
+def test_tc1918_the_helper_refuses_sleep_under_a_root_of_slash(monkeypatch):
+    monkeypatch.setenv("PANEL_POWER_TEST_ROOT", os.sep)
+    with pytest.raises(SETUP.Refused, match="^sleep-unavailable$"):
+        SETUP.Helper().sleep({})
+
+
 def test_tc1882_read_stamps_reads_the_control_stamp_from_the_renderer_dir(tmp_path):
     paths = ADM.Paths(str(tmp_path))
     paths.run_dir.mkdir(parents=True)

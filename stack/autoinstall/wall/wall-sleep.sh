@@ -81,6 +81,12 @@ load_env_file() {
         __k=${__k#"${__k%%[![:space:]]*}"}
         __k=${__k%"${__k##*[![:space:]]}"}
         case "$__k" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+        # THE TEST SEAMS NEVER COME FROM wall.env (Sol, fix round 2). They
+        # re-root every path this script writes and shift its clock; a stray
+        # PANEL_POWER_TEST_ROOT or PANEL_POWER_TEST_UPTIME_SHIFT line in the
+        # panel's config would otherwise reach them, and the helper and the
+        # sleep hook, which never read wall.env, would disagree with it.
+        case "$__k" in PANEL_POWER_TEST_*) continue ;; esac
         case "$__v" in
             \"*\") __v=${__v#\"}; __v=${__v%\"} ;;
             \'*\') __v=${__v#\'}; __v=${__v%\'} ;;
@@ -190,6 +196,13 @@ fi
 # `max_brightness`), so a wrong value finds nothing and warns rather than
 # scribbling a 0 into an unrelated file.
 POWER_TEST_ROOT="${PANEL_POWER_TEST_ROOT:-}"
+# A test root that resolves to `/` is not a sandbox: every path would address
+# the real host while the clock seam shifted this script's stamps alone. Refused
+# outright, before anything is read or written (Sol, fix round 2).
+if [ -n "$POWER_TEST_ROOT" ] && [ "$(cd "$POWER_TEST_ROOT" 2>/dev/null && pwd -P)" = "/" ]; then
+    echo "[wall-sleep] ERROR: PANEL_POWER_TEST_ROOT='$POWER_TEST_ROOT' resolves to /; refusing to run with the test seams on the real host." >&2
+    exit 2
+fi
 BACKLIGHT_ROOT="${POWER_TEST_ROOT}/sys/class/backlight"
 # Read-only, and both are how the alarm is ESTABLISHED rather than assumed: the
 # RTC's own wakealarm node (so an armed alarm is read back rather than inferred

@@ -872,6 +872,34 @@ request_sleep
 run night-sleep
 has 'final look passed' "$ROOT/out.log" "N11 a stamp larger than the uptime (before a reboot) reads as absent"
 
+# ── N12 (TC-1918): the test seams never come from wall.env; a root of / is refused
+# (Sol, fix round 2). A decoy tree named by wall.env must stay untouched while
+# the real sandbox is darkened, and a shift in wall.env must not move the clock.
+scenario n12-envfile
+mkdir -p "$ROOT/decoy/sys/class/backlight/intel_backlight"
+printf '100' > "$ROOT/decoy/sys/class/backlight/intel_backlight/brightness"
+printf '100' > "$ROOT/decoy/sys/class/backlight/intel_backlight/max_brightness"
+printf '80' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+write_env NIGHT_SLEEP=off SLEEP_MODE=backlight "PANEL_POWER_TEST_ROOT=$ROOT/decoy" \
+          "PANEL_POWER_TEST_UPTIME_SHIFT=500000"
+run start
+eq "0" "$(brightness)" "N12 a PANEL_POWER_TEST_ROOT line in wall.env is ignored: the real root is darkened"
+eq "100" "$(cat "$ROOT/decoy/sys/class/backlight/intel_backlight/brightness")" "N12 ...and the decoy it named is untouched"
+printf '0' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+run touch-wake
+stamp="$(cat "$ROOT/run/wall-occupancy/last-wake" 2>/dev/null | tr -d '[:space:]')"
+[ -n "$stamp" ] && [ "$stamp" -le "$(( $(uptime_s) + 60 ))" ] \
+    && pass "N12 a PANEL_POWER_TEST_UPTIME_SHIFT line in wall.env does not move the clock ($stamp)" \
+    || fail "N12 the wall.env shift moved the clock: last-wake '$stamp', expected about $(uptime_s)"
+for root in / /. /tmp/..; do
+    scenario n12-root
+    prepare_script
+    PANEL_POWER_TEST_ROOT="$root" bash "$SCRIPT_UNDER_TEST" nonsense > "$ROOT/out.log" 2>&1
+    eq "2" "$?" "N12 PANEL_POWER_TEST_ROOT=$root resolves to / and is refused (exit 2)"
+    has 'resolves to /; refusing' "$ROOT/out.log" "N12 PANEL_POWER_TEST_ROOT=$root: ...saying so"
+    hasnt 'usage:' "$ROOT/out.log" "N12 PANEL_POWER_TEST_ROOT=$root: ...before any verb runs"
+done
+
 printf '\n%s PASS  %s FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

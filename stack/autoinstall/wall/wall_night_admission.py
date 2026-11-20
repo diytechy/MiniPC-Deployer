@@ -144,9 +144,25 @@ def read_uptime(path: str = "/proc/uptime") -> int:
     with open(path, encoding="ascii") as handle:
         seconds = int(float(handle.read().split()[0]))
     shift = os.environ.get("PANEL_POWER_TEST_UPTIME_SHIFT", "")
-    if os.environ.get("PANEL_POWER_TEST_ROOT") and shift.isdigit():
+    if test_root() and shift.isdigit():
         seconds += int(shift)
     return seconds
+
+
+def test_root() -> str:
+    """PANEL_POWER_TEST_ROOT, or "" in production.
+
+    A root that resolves to `/` is not a sandbox (every path would address the
+    real host while the clock seam shifted this module's ages alone) and is
+    refused with ValueError, which the command line turns into exit 2 ("do not
+    suspend") and the helper into a refusal (Sol, fix round 2). wall-sleep.sh
+    never passes the seams on from wall.env, so only an explicit environment
+    reaches here.
+    """
+    root = os.environ.get("PANEL_POWER_TEST_ROOT", "")
+    if root and os.path.realpath(root) == os.path.realpath(os.sep):
+        raise ValueError("PANEL_POWER_TEST_ROOT resolves to /; refusing the test seams")
+    return root
 
 
 def parse_stamp(text: str, uptime: int):
@@ -758,7 +774,7 @@ def main(argv=None) -> int:
     parser.add_argument("--env-file")
     parser.add_argument("--now-epoch", type=int)
     args = parser.parse_args(argv)
-    paths = Paths(os.environ.get("PANEL_POWER_TEST_ROOT", ""))
+    paths = Paths(test_root())
     now_epoch = args.now_epoch if args.now_epoch is not None else int(time.time())
     settings = load_settings(Path(args.env_file) if args.env_file else paths.env_file)
     for line in settings.warnings:

@@ -256,8 +256,11 @@ def test_tc1876_the_iso_and_the_stack_delivery_carry_tracked_files_only_and_noth
     body = common[common.index("copy_repo_into_payload() {"):]
     body = body[:body.index("\n}\n")]
     assert 'archive --format=tar HEAD' in body
-    # the whole-worktree fallback is for a non-git export only, where there is nothing untracked to carry
+    # the whole-worktree fallback (a non-git export, or no git) copies ignored files too, so it must leave the
+    # payload folder out by name: a payload unpacked into such a tree would otherwise be baked (Sol, 2026-11-19)
     assert body.index("archive --format=tar HEAD") < body.index("WHOLE-WORKTREE")
+    fallback = body[body.index("WHOLE-WORKTREE"):]
+    assert "--exclude=./stack/macgames/site" in fallback[:fallback.index("tar -x")]
     # the stack delivery to a running hub: also `git archive`
     assert '"archive", "--format=tar", revision, "stack"' in read(ROOT / "scripts" / "deploy_stack.py")
     # the image export is docker images only
@@ -266,6 +269,10 @@ def test_tc1876_the_iso_and_the_stack_delivery_carry_tracked_files_only_and_noth
     # no tooling that builds an image or takes a backup names the folder
     for path in (list((ROOT / "vmtest").rglob("*.sh")) + list((STACK / "backup").glob("*.sh")) + [STACK / "autoinstall" / "firstboot.sh"]):
         text = read(path)
+        if path.name == "common.sh" and path.parent.name == "lib":
+            # the one permitted mention: the fallback's exclusion of the folder, and the log line naming it
+            text = text.replace("--exclude=./stack/macgames/site", "")
+            text = "\n".join(l for l in text.splitlines() if not ("log " in l and "stack/macgames/site is left out" in l))
         assert "stack/macgames" not in text and "/srv/macgames" not in text, path
     # backup sets are named volumes and one path under /var/lib; none is under the stack folder
     for rel in ("stack/macgames", "macgames"):

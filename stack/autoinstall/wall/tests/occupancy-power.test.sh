@@ -525,7 +525,7 @@ power_writers() {
     done <<< "$(find "$DIR" -type f ! -path '*/tests/*' ! -path '*__pycache__*' ! -name '*.md')"
     printf '%b' "$names" | grep -v '^$' | sort -u | tr '\n' ' '
 }
-# Three files NAME a power mechanism without being a second writer of it:
+# Four files NAME a power mechanism without being a second writer of it:
 #   panel-amp-trigger.py READS /sys/class/backlight (screen_lit, SR-140) to
 #     fade the speakers and open the amplifier relay when the screen is dark;
 #     it follows the backlight and never drives it, and
@@ -533,9 +533,12 @@ power_writers() {
 #     witness can require brightness zero before it asks wall-sleep.sh to light
 #     the panel (LLR-911), and
 #   wall-touch-wakeup-report.sh READS /sys/power/state and mem_sleep for the
-#     one-off hardware-wake measurement (LLR-914).
+#     one-off hardware-wake measurement (LLR-914), and
+#   wall-devpc-link.py READS /sys/class/backlight every 250 ms to tell the dev
+#     PC whether the screen is lit or dark (SR-190, LLR-1688); its only writes
+#     are its own state file, its lock and its stdout.
 # They are admitted BY NAME and only while they stay provably read-only: the
-# second assertion below fails the moment either one grows a write to a power
+# second assertion below fails the moment any of them grows a write to a power
 # node, so the one-writer property is tightened here, not relaxed.
 #
 # The admission is STRUCTURAL, not a line regex. A regex over source lines is
@@ -658,11 +661,11 @@ for path in sys.argv[1:]:
         audit_shell(path, source)
 PYEOF
 }
-eq "panel-amp-trigger.py wall-local-setup.py wall-sleep.sh " "$(power_writers "$BACKLIGHT_MECHANISMS")" \
+eq "panel-amp-trigger.py wall-devpc-link.py wall-local-setup.py wall-sleep.sh " "$(power_writers "$BACKLIGHT_MECHANISMS")" \
     "A11 only wall-sleep.sh changes the backlight; the witness only READS it"
 eq "wall-sleep.sh wall-touch-wakeup-report.sh " "$(power_writers "$SUSPEND_MECHANISMS")" \
     "A11 only wall-sleep.sh suspends; the wakeup report only READS the sleep nodes"
-eq "" "$(readonly_power_reader "$DIR/panel-amp-trigger.py" "$DIR/wall-local-setup.py" "$DIR/wall-touch-wakeup-report.sh")" \
+eq "" "$(readonly_power_reader "$DIR/panel-amp-trigger.py" "$DIR/wall-local-setup.py" "$DIR/wall-touch-wakeup-report.sh" "$DIR/wall-devpc-link.py")" \
     "A11 no admitted reader writes a backlight or sleep node (AST + redirection audit)"
 # The audit is proven to BITE, not merely to pass: a planted write in each
 # spelling the old regex missed must be caught. A guard nobody has seen fail is

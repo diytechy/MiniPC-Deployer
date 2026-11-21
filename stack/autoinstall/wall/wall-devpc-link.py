@@ -844,11 +844,13 @@ def serve_connection(core: LinkCore, writer: StateWriter, stop: _Stop) -> str:
             now = time.monotonic()
             if now >= next_poll:
                 next_poll = now + BACKLIGHT_POLL_S
-                message = tracker.observe(backlight_state(BACKLIGHT_ROOT))
-                if message is not None:
-                    if not send(message):
+                # Read-only, and audited as such by name: occupancy-power.test.sh
+                # A11 admits this file as a backlight READER only.
+                display = tracker.observe(backlight_state(BACKLIGHT_ROOT))
+                if display is not None:
+                    if not send(display):
                         return "write error"
-                    journal("display %s sent (seq %d)" % (message["state"], message["seq"]))
+                    journal("display %s sent (seq %d)" % (display["state"], display["seq"]))
             if now >= next_ping:
                 next_ping = now + PING_INTERVAL_S
                 if not send(ping_message()):

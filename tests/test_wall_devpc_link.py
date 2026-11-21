@@ -1,8 +1,9 @@
-"""SR-190, SR-191 (IF-090, IF-091): the office PC link, the panel image's half.
+"""SR-189..SR-191 (IF-090, IF-091): the office PC link, the panel image's half.
 
 Every layer is asserted against the shared contract, tests/fixtures/
 devpc-link-v1.json (byte-identical in MiniPC-Deployer, OfficeWallNaglight and
-EntertainmentPC), never against this module's output:
+EntertainmentPC), or against firstboot's own text, never against this
+module's output:
 
 * TC-1961 -- the fixture is the pinned one (sha256, size, LF).
 * TC-1962 -- every `panelReceives` line and the `panel` column of
@@ -19,13 +20,19 @@ EntertainmentPC), never against this module's output:
   a malformed line, EOF and silence, the 0640 tmp-then-replace write, a second
   instance replacing the first, the refusals.
 * TC-1982 -- the journal helpers.
+* TC-1967 -- the module's constants against the fixture and firstboot's text.
+* TC-1973..TC-1978 -- the firstboot block cut out between its markers and
+  EXECUTED under bash with every system command a recording stub.
+* TC-1983 -- the knob, LF, the git mode.
 
 WHAT THIS DOES NOT PROVE. No sshd is involved: that sshd runs the forced
-command with a clean stdout and that `restrict` holds are the coordinator's
+command with a clean stdout, that `restrict` holds, and the real account,
+tmpfiles directory and reader traverse on the panel are the coordinator's
 live steps.
 
 Implements tests: TC-1961, TC-1962, TC-1963, TC-1964, TC-1965, TC-1966,
-TC-1968, TC-1969, TC-1970, TC-1971, TC-1972, TC-1982.
+TC-1967, TC-1968, TC-1969, TC-1970, TC-1971, TC-1972, TC-1973, TC-1974,
+TC-1975, TC-1976, TC-1977, TC-1978, TC-1982, TC-1983.
 """
 from __future__ import annotations
 
@@ -634,3 +641,245 @@ def test_tc1982_received_lines_are_logged_escaped_and_bounded():
     veto = link.classify_line(json.dumps(FIXTURE["pcSends"]["vetoMedia"]).encode())
     assert link.describe(veto) == 'veto received (reason "media-playing", seq 6)'
     assert link.describe(link.classify_line(b'{"v":1,"type":"pong"}')) is None
+
+
+# ── TC-1967: the constants, the fixture and firstboot ────────────────────────
+
+def firstboot_text():
+    return (WALL / "wall-firstboot.sh").read_text(encoding="utf-8")
+
+
+def devpc_block():
+    found = re.search(r"# BEGIN devpc-link\n(.*?)# END devpc-link\n", firstboot_text(), re.S)
+    assert found, "wall-firstboot.sh lost its devpc-link block"
+    return found.group(1)
+
+
+def test_tc1967_the_module_constants_are_the_contracts():
+    same = {
+        "account": link.ACCOUNT, "forcedCommand": link.FORCED_COMMAND,
+        "authorizedKeysPrefix": link.AUTHORIZED_KEYS_PREFIX, "runDir": link.RUN_DIR,
+        "stateFile": link.STATE_FILE, "lockFile": link.LOCK_FILE, "protocolVersion": link.PROTOCOL_VERSION,
+        "maxLineBytes": link.MAX_LINE_BYTES, "presenceTtlMs": link.PRESENCE_TTL_MS,
+        "seqMin": link.SEQ_MIN, "seqMax": link.SEQ_MAX, "whyMaxChars": link.WHY_MAX_CHARS,
+        "agentMaxChars": link.AGENT_MAX_CHARS, "capabilityMaxChars": link.CAPABILITY_MAX_CHARS,
+        "capabilitiesMax": link.CAPABILITIES_MAX, "stateFileMaxBytes": link.STATE_MAX_BYTES,
+    }
+    for key, value in same.items():
+        assert value == C[key], key
+    assert link.PING_INTERVAL_S * 1000 == C["pingIntervalMs"]
+    assert link.SILENCE_TIMEOUT_S * 1000 == C["silenceTimeoutMs"]
+    assert link.BACKLIGHT_POLL_S * 1000 == C["backlightPollMs"]
+    assert "%04o" % link.STATE_MODE == C["stateFileMode"]
+    assert link.TMPFILES_LINE == "d {runDir} {runDirMode} {runDirOwner} {runDirGroup} -".format(**C)
+    assert C["authorizedKeysPath"] == C["accountHome"] + "/.ssh/authorized_keys"
+
+
+def test_tc1967_firstboot_says_what_the_contract_says():
+    block = devpc_block()
+    # C5: exactly the line the release manifest generator reads.
+    assert 'install -m 0755 "$PAYLOAD/wall-devpc-link.py" %s ||' % C["forcedCommand"] in block
+    # C1: the one key line, the prefix then the knob.
+    assert "printf '%s%%s\\n' \"$%s\"" % (C["authorizedKeysPrefix"], C["settingName"]) in block
+    assert "_devpc_keys=%s\n" % C["authorizedKeysPath"] in block
+    assert ': "${%s:=}"' % C["settingName"] in block
+    # C2: the tmpfiles rule, as a whole line of the heredoc.
+    rule = re.search(r"cat > /etc/tmpfiles.d/wall-devpc.conf <<'EOF'\n(.*?)\nEOF\n", block, re.S).group(1)
+    assert link.TMPFILES_LINE in rule.splitlines()
+    assert "= \"{runDirOwner}:{runDirGroup} {runDirMode}\" ]".format(**C) in block
+    assert "runuser -u %s -- test -x %s" % (C["readerGroup"], C["runDir"]) in block
+    # C1: firstboot's bash regex is the fixture's pattern once `\ ` reads as a space.
+    regex = re.search(r'=~ (\^ssh-ed25519\\ .*?\$) \]\]', block).group(1)
+    assert regex.replace("\\ ", " ") == C["pubkeyPattern"]
+
+
+def test_tc1967_the_block_sits_after_the_meeting_block_and_before_section_9():
+    text = firstboot_text()
+    assert text.index("# END meeting-recorder") < text.index("# BEGIN devpc-link") \
+        < text.index("# END devpc-link") < text.index("# ── 9. done")
+
+
+# ── TC-1973..TC-1978: the firstboot block, executed ──────────────────────────
+
+KEY = "ssh-ed25519 " + "A" * 68 + " devpc-link"
+OTHER_KEY = "ssh-ed25519 " + "A" * 67 + "B devpc-link"
+
+
+def run_block(tmp_path, *, pubkey=KEY, stat_out="wall-devpc:wall-sensors 2750", reader_ok=True, exists=True):
+    calls = tmp_path / "calls"
+    keys = tmp_path / "keys"
+    conf = tmp_path / "tmpfiles"
+    keys.mkdir(exist_ok=True)
+    conf.mkdir(exist_ok=True)
+    if calls.exists():
+        calls.unlink()
+    rec = 'printf "%s\\n" "{kind} $*" >> "' + calls.as_posix() + '"'
+    text = devpc_block().replace("/etc/tmpfiles.d/wall-devpc.conf", (conf / "wall-devpc.conf").as_posix())
+    text = text.replace(C["authorizedKeysPath"], (keys / "authorized_keys").as_posix())
+    stat_stub = ('stat() { %s; printf "%%s\\n" "%s"; }' % (rec.format(kind="stat"), stat_out)
+                 if stat_out is not None else 'stat() { %s; return 1; }' % rec.format(kind="stat"))
+    script = "\n".join([
+        "set -euo pipefail",
+        'PAYLOAD="{}"'.format(WALL.as_posix()),
+        ("WALL_DEVPC_LINK_PUBKEY='{}'".format(pubkey) if pubkey is not None else "unset WALL_DEVPC_LINK_PUBKEY"),
+        'log() { echo "[wall-firstboot] $*"; }',
+        'warn() { echo "[wall-firstboot] WARNING: $*" >&2; }',
+        'fail_step() { echo "[wall-firstboot] ERROR: $*" >&2; %s; }' % rec.format(kind="fail_step"),
+        'install() { %s; return 0; }' % rec.format(kind="install"),
+        'getent() { %s; return %d; }' % (rec.format(kind="getent"), 0 if exists else 2),
+        'id() { %s; return %d; }' % (rec.format(kind="id"), 0 if exists else 1),
+        'groupadd() { %s; }' % rec.format(kind="groupadd"),
+        'useradd() { %s; }' % rec.format(kind="useradd"),
+        'usermod() { %s; }' % rec.format(kind="usermod"),
+        'chown() { %s; }' % rec.format(kind="chown"),
+        'chmod() { %s; }' % rec.format(kind="chmod"),
+        'systemd-tmpfiles() { %s; }' % rec.format(kind="systemd-tmpfiles"),
+        stat_stub,
+        'runuser() { %s; return %d; }' % (rec.format(kind="runuser"), 0 if reader_ok else 1),
+        'pkill() { %s; return 1; }' % rec.format(kind="pkill"),
+        text,
+        "echo BLOCK-DONE",
+    ]) + "\n"
+    done = subprocess.run([BASH, "-s"], input=script, capture_output=True, timeout=60,
+                          text=True, encoding="utf-8", errors="replace")
+    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return done, lines, keys / "authorized_keys", conf / "wall-devpc.conf"
+
+
+def _ok(done):
+    assert done.returncode == 0 and "BLOCK-DONE" in done.stdout, done.stdout + done.stderr
+
+
+def _failures(calls):
+    return [c for c in calls if c.startswith("fail_step")]
+
+
+@needs_bash
+def test_tc1973_an_empty_key_removes_the_file_and_says_the_link_is_off(tmp_path):
+    for pubkey in ("", None):
+        (tmp_path / "keys").mkdir(exist_ok=True)
+        (tmp_path / "keys" / "authorized_keys").write_text("old\n")
+        done, calls, keys, _conf = run_block(tmp_path, pubkey=pubkey)
+        _ok(done)
+        assert not keys.exists()
+        assert "WALL_DEVPC_LINK_PUBKEY is empty; the office PC link is off" in done.stdout
+        assert _failures(calls) == []
+
+
+@needs_bash
+def test_tc1974_a_valid_key_writes_exactly_the_one_line(tmp_path):
+    for pubkey in (KEY, OTHER_KEY, "ssh-ed25519 " + "A" * 68):
+        done, calls, keys, _conf = run_block(tmp_path, pubkey=pubkey)
+        _ok(done)
+        assert keys.read_bytes() == (C["authorizedKeysPrefix"] + pubkey + "\n").encode()
+        tmp = keys.as_posix() + ".tmp"
+        assert "chown wall-devpc:wall-devpc " + tmp in calls
+        assert "chmod 0600 " + tmp in calls
+        assert not Path(tmp).exists()
+        assert _failures(calls) == []
+
+
+@needs_bash
+@pytest.mark.parametrize("bad", ["ssh-rsa " + "A" * 68, "ssh-ed25519 short", KEY + " extra words",
+                                 "ssh-ed25519 " + "A" * 68 + "===", 'ssh-ed25519 %s x"; rm -rf /' % ("A" * 68),
+                                 "ssh-ed25519 " + "A" * 68 + " " + "c" * 65])
+def test_tc1975_a_malformed_key_removes_the_file_and_fails_the_step(tmp_path, bad):
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "authorized_keys").write_text(C["authorizedKeysPrefix"] + KEY + "\n")
+    done, calls, keys, _conf = run_block(tmp_path, pubkey=bad)
+    _ok(done)
+    assert not keys.exists()
+    [failure] = _failures(calls)
+    assert "SR-189: WALL_DEVPC_LINK_PUBKEY is not one ssh-ed25519 public key" in failure
+    assert any(c.startswith("pkill") for c in calls)
+
+
+@needs_bash
+def test_tc1976_a_changed_or_removed_key_ends_the_sessions_an_unchanged_one_does_not(tmp_path):
+    def ends_sessions(pubkey):
+        done, calls, _keys, _conf = run_block(tmp_path, pubkey=pubkey)
+        _ok(done)
+        kills = [c for c in calls if c.startswith("pkill")]
+        assert kills in ([], ["pkill -TERM -u wall-devpc"]), kills
+        return bool(kills)
+
+    assert ends_sessions(KEY) is True          # none before: the content changed
+    assert ends_sessions(KEY) is False         # unchanged: an open link keeps running
+    assert ends_sessions(OTHER_KEY) is True    # rotated
+    assert ends_sessions(OTHER_KEY) is False
+    assert ends_sessions("") is True           # withdrawn
+    assert ends_sessions("") is False          # nothing left to withdraw
+    assert ends_sessions(KEY) is True
+    assert ends_sessions("not a key") is True  # malformed: removed
+
+
+@needs_bash
+def test_tc1977_the_account_the_directories_and_the_program(tmp_path):
+    done, calls, _keys, conf = run_block(tmp_path, exists=False)
+    _ok(done)
+    p = WALL.as_posix()
+    for expected in (
+            "groupadd --system wall-sensors",
+            "groupadd --system wall-devpc",
+            "useradd --system --gid wall-devpc --home-dir /var/lib/wall-devpc --shell /bin/sh wall-devpc",
+            "usermod -p * wall-devpc",
+            "install -d -o wall-devpc -g wall-devpc -m 0700 /var/lib/wall-devpc",
+            "install -d -o wall-devpc -g wall-devpc -m 0700 /var/lib/wall-devpc/.ssh",
+            "install -m 0755 {}/wall-devpc-link.py {}".format(p, C["forcedCommand"]),
+            "chmod 0644 " + conf.as_posix(),
+            "systemd-tmpfiles --create " + conf.as_posix()):
+        assert expected in calls, expected
+    # No other group, no sudo: nothing adds wall-devpc to a group.
+    assert not [c for c in calls if c.startswith(("usermod -a", "usermod -G", "gpasswd", "adduser"))]
+    assert link.TMPFILES_LINE in conf.read_text(encoding="utf-8").splitlines()
+    assert not [c for c in calls if c.startswith(("systemctl", "enable_unit"))]
+    # An existing account and groups are left alone.
+    done, calls, _keys, _conf = run_block(tmp_path, exists=True)
+    _ok(done)
+    assert not [c for c in calls if c.startswith(("groupadd", "useradd"))]
+    assert "usermod -p * wall-devpc" in calls
+
+
+@needs_bash
+@pytest.mark.parametrize("stat_out,reader_ok,problem", [
+    ("wall-devpc:wall-sensors 2750", True, None),
+    ("wall-devpc:wall-devpc 2750", True, "/run/wall-devpc is 'wall-devpc:wall-devpc 2750'"),
+    ("wall-devpc:wall-sensors 750", True, "not wall-devpc:wall-sensors 2750"),
+    ("root:root 755", True, "not wall-devpc:wall-sensors 2750"),
+    (None, True, "/run/wall-devpc is 'missing'"),
+    ("wall-devpc:wall-sensors 2750", False, "cannot enter /run/wall-devpc"),
+])
+def test_tc1978_the_run_directory_is_checked_by_stat_and_as_the_reader(tmp_path, stat_out, reader_ok, problem):
+    done, calls, keys, _conf = run_block(tmp_path, stat_out=stat_out, reader_ok=reader_ok)
+    _ok(done)
+    assert "runuser -u wall-sensors -- test -x /run/wall-devpc" in calls
+    assert "stat -c %U:%G %a /run/wall-devpc" in calls
+    failures = _failures(calls)
+    if problem is None:
+        assert failures == []
+    else:
+        [failure] = failures
+        assert failure.startswith("fail_step SR-189: ") and problem in failure
+    assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"   # the key step still runs
+
+
+# ── TC-1983: the knob, line endings, the git mode ────────────────────────────
+
+def test_tc1983_the_knob_is_declared_empty_and_documented():
+    env = (WALL / "wall.env.example").read_text(encoding="utf-8")
+    assert re.search(r"^WALL_DEVPC_LINK_PUBKEY=$", env, re.M)
+    block = env[:env.index("WALL_DEVPC_LINK_PUBKEY=")].rsplit("\n\n", 1)[-1]
+    assert "QUOTING RULE" in block and "devpc-link" in block and "Empty" in block
+
+
+def test_tc1983_the_program_is_lf_python3_and_executable_in_git():
+    source = (WALL / "wall-devpc-link.py").read_bytes()
+    assert b"\r" not in source
+    assert source.startswith(b"#!/usr/bin/env python3\n")
+    assert b"\r" not in FIXTURE_PATH.read_bytes()
+    listed = run_git(["git", "-C", str(WALL), "ls-files", "-s", "wall-devpc-link.py"], check=False)
+    if listed.returncode != 0 and "not a git repository" in listed.stderr:
+        # A Windows worktree's .git names a Windows path, which git under WSL
+        # cannot follow. The Windows run of this file asserts the mode.
+        pytest.skip("git cannot read this worktree from here: " + listed.stderr.strip())
+    assert listed.stdout.startswith("100755"), listed.stdout + listed.stderr

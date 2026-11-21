@@ -142,6 +142,65 @@ def test_parse_codex_ignores_the_per_limit_id_buckets_sr021():
     assert len(out) == 1
 
 
+# Observed on the hub 2026-11-20 (plan `plus`): `primary` became a 5-hour
+# window and the 7-day window moved to `secondary`. Reading `primary` put the
+# 5-hour figure (26 %) on the panel's "Codex weekly" gauge.
+CODEX_RESULT_2026_11_20 = json.loads("""
+{"rateLimits":{"limitId":"codex",
+  "primary":{"usedPercent":26,"windowDurationMins":300,"resetsAt":1795231170},
+  "secondary":{"usedPercent":11,"windowDurationMins":10080,"resetsAt":1795569253},
+  "planType":"plus"},
+ "rateLimitsByLimitId":{"codex":{"limitId":"codex",
+  "primary":{"usedPercent":26,"windowDurationMins":300,"resetsAt":1795231170},
+  "secondary":{"usedPercent":11,"windowDurationMins":10080,"resetsAt":1795569253}}}}
+""")
+NOW_2026_11_20 = 1795224098
+
+
+def test_tc1960_parse_codex_reads_the_weekly_window_from_secondary():
+    out = feeder.parse_codex(CODEX_RESULT_2026_11_20, NOW_2026_11_20)
+    assert set(out) == {"ai-usage-codex"}
+    reading = out["ai-usage-codex"]
+    assert reading.percent == 11.0, "the 7-day bucket, not the 5-hour primary"
+    assert reading.window_seconds == 10080 * 60
+    assert reading.window_end == 1795569253
+
+
+def test_tc1960_a_payload_with_no_weekly_window_is_a_source_failure():
+    payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
+    payload["rateLimits"]["secondary"] = None
+    with pytest.raises(feeder.SourceFailure) as caught:
+        feeder.parse_codex(payload, NOW_2026_11_20)
+    assert "no 7-day window" in str(caught.value)
+    assert "primary 300 min" in str(caught.value)
+    payload["rateLimits"]["secondary"] = {
+        "usedPercent": 11, "windowDurationMins": 1440, "resetsAt": 1795300000}
+    with pytest.raises(feeder.SourceFailure):
+        feeder.parse_codex(payload, NOW_2026_11_20)
+
+
+@pytest.mark.parametrize("used", [None, "11", 101, -1, True, float("nan")])
+def test_tc1960_the_weekly_bucket_percent_is_still_validated(used):
+    payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
+    payload["rateLimits"]["secondary"]["usedPercent"] = used
+    with pytest.raises(feeder.SourceFailure):
+        feeder.parse_codex(payload, NOW_2026_11_20)
+
+
+def test_tc1960_primary_wins_when_both_slots_are_weekly():
+    payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
+    payload["rateLimits"]["primary"] = {
+        "usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1795569253}
+    assert feeder.parse_codex(payload, NOW_2026_11_20)["ai-usage-codex"].percent == 40.0
+
+
+def test_tc1960_a_bool_window_never_counts_as_weekly():
+    payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
+    payload["rateLimits"]["secondary"]["windowDurationMins"] = True
+    with pytest.raises(feeder.SourceFailure):
+        feeder.parse_codex(payload, NOW_2026_11_20)
+
+
 def test_parse_claude_reads_both_windows_and_discards_severity_sr021():
     out = feeder.parse_claude(CLAUDE_BODY, NOW)
     assert out["ai-usage-claude-session"].percent == 79.0

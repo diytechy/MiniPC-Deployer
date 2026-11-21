@@ -563,7 +563,16 @@ def parse_codex(payload, now):
     the panel as the vendor renames a model, so the panel gets the one bucket
     the vendor itself calls the compatible view.
 
-    Implements: LLR-005
+    THE GAUGE IS THE WEEKLY WINDOW, CHOSEN BY ITS LENGTH, NOT BY ITS SLOT. On
+    2026-09-09 (plan `prolite`) `primary` was the 7-day window and `secondary`
+    was null. On 2026-11-20 (plan `plus`) `primary` was a 5-hour window (300
+    min) and the 7-day one had moved to `secondary`, so reading `primary`
+    put the 5-hour figure on the panel's "Codex weekly" gauge. Whichever of
+    `primary` / `secondary` is exactly 7 days long is the one read; a payload
+    with no 7-day window is a SourceFailure, so the gauge goes grey rather than
+    show another window under the weekly label.
+
+    Implements: LLR-005, LLR-1680
     """
     if not isinstance(payload, dict):
         raise SourceFailure("codex: result is not an object")
@@ -573,9 +582,10 @@ def parse_codex(payload, now):
     primary = limits.get("primary")
     if not isinstance(primary, dict):
         raise SourceFailure("codex: rateLimits.primary is absent or null")
-    percent = check_percent(primary.get("usedPercent"), "codex primary")
+    bucket, slot = codex_weekly_bucket(limits)
+    percent = check_percent(bucket.get("usedPercent"), "codex " + slot)
 
-    minutes = primary.get("windowDurationMins")
+    minutes = bucket.get("windowDurationMins")
     # Junk survives the multiply as junk (NaN*60 is NaN, True is left alone)
     # and check_window refuses it on type or on value, so exactly one place in
     # this file decides what a usable window is.
@@ -583,8 +593,40 @@ def parse_codex(payload, now):
                if isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
                else minutes)
     window_end, window_seconds = check_window(
-        primary.get("resetsAt"), seconds, now, "codex primary")
+        bucket.get("resetsAt"), seconds, now, "codex " + slot)
     return {"ai-usage-codex": Reading(percent, window_end, window_seconds)}
+
+
+# The one window length the "Codex weekly" gauge may show (LLR-1680).
+CODEX_WEEKLY_MINUTES = 7 * 24 * 60
+
+
+def codex_weekly_bucket(limits):
+    """Pick the 7-day bucket out of `rateLimits`' `primary` / `secondary`.
+
+    Contract:
+      Inputs:  limits: the `rateLimits` object (a dict).
+      Outputs: (bucket dict, slot name) for the first of primary, secondary
+               whose `windowDurationMins` is exactly CODEX_WEEKLY_MINUTES
+               (an int or float, never a bool).
+      Raises:  SourceFailure naming both slots' window lengths when neither
+               is a 7-day window -- a 5-hour-only payload must not reach the
+               weekly gauge.
+
+    Implements: LLR-1680
+    """
+    seen = []
+    for slot in ("primary", "secondary"):
+        bucket = limits.get(slot)
+        if not isinstance(bucket, dict):
+            seen.append("%s none" % slot)
+            continue
+        minutes = bucket.get("windowDurationMins")
+        if (isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
+                and minutes == CODEX_WEEKLY_MINUTES):
+            return bucket, slot
+        seen.append("%s %r min" % (slot, minutes))
+    raise SourceFailure("codex: no 7-day window in rateLimits (%s)" % ", ".join(seen))
 
 
 # Claude's payload names its windows in the FIELD NAME, and the observed body

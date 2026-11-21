@@ -15,6 +15,11 @@ A panel with only face unlock ticked (camera on and consented, face-shape
 presence and motion off) is no longer kept awake, because face unlock sits under
 attention under face-shape presence and is not a wake source. The two rows that
 were xfail(strict, 'Q5') are ordinary passing rows.
+
+SR-192 / LLR-1694 (TC-1979..TC-1981, at the end of this file): the office PC
+link is one more configured wake input. With the link's authorized_keys a
+non-empty regular file every row answers true; without it every row answers
+its fixture value, unchanged; an invalid config is unknown either way.
 """
 
 import hashlib
@@ -97,3 +102,91 @@ def test_fixture_byte_identical_tc1223():
         pytest.skip("OfficeWallNaglight checkout not found; set OWN_REPO")
     assert hashlib.sha256(FIXTURE_PATH.read_bytes()).hexdigest() == hashlib.sha256(sibling.read_bytes()).hexdigest()
     assert FIXTURE_PATH.read_bytes() == sibling.read_bytes()
+
+
+# ── SR-192 / LLR-1694: the office PC link is a configured wake input ─────────
+# TC-1979..TC-1981. The link's presence wakes a dark panel through the one
+# presence state, so the policy also answers true when the link is configured:
+# its authorized_keys (the artifact firstboot writes only for a valid key) is a
+# non-empty regular file. The 64-row fixture is the camera hierarchy with the
+# link absent and does not change.
+
+DEVPC_FIXTURE = json.loads((ROOT / "tests/fixtures/devpc-link-v1.json").read_text(encoding="utf-8"))
+KEY_LINE = DEVPC_FIXTURE["constants"]["authorizedKeysPrefix"] + "ssh-ed25519 " + "A" * 68 + " devpc-link\n"
+NOTHING_CONFIGURED = {"schemaVersion": 2, "cameraEnabled": False, "cameraConsentVersion": 0,
+                      "presenceFace": False, "presenceMotion": False, "faceLoginEnabled": False,
+                      "bluetoothEnabled": False}
+
+
+def write_keys(path, kind):
+    if kind == "empty":
+        path.write_text("", encoding="utf-8")
+    elif kind == "non-empty":
+        path.write_text(KEY_LINE, encoding="utf-8")
+    elif kind == "directory":
+        path.mkdir()
+    return path
+
+
+def run_cli(capsys, *argv):
+    assert POLICY.main(["policy", *argv]) == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("row", [pytest.param(row, id=row_id(row)) for row in FIXTURE["rows"]])
+def test_tc1979_every_row_without_the_link_is_unchanged_and_with_it_awake(row):
+    config = stored_config(row["inputs"])
+    assert POLICY.keep_awake(config, link_configured=False) is row["keepAwake"]
+    assert POLICY.keep_awake(config, link_configured=True) is True
+
+
+def test_tc1979_the_default_keys_path_is_the_contracts():
+    assert POLICY.DEVPC_KEYS == DEVPC_FIXTURE["constants"]["authorizedKeysPath"]
+
+
+@pytest.mark.parametrize("kind,expected", [("missing", "false"), ("empty", "false"),
+                                           ("non-empty", "true"), ("directory", "false")])
+def test_tc1980_the_cli_reads_the_link_keys_file(tmp_path, capsys, kind, expected):
+    keys = write_keys(tmp_path / "authorized_keys", kind)
+    config = tmp_path / "sensor.json"
+    config.write_text(json.dumps(NOTHING_CONFIGURED), encoding="utf-8")
+    assert run_cli(capsys, "--devpc-keys", str(keys), str(config)) == "KEEP_AWAKE=%s\n" % expected
+    assert run_cli(capsys, str(config), "--devpc-keys", str(keys)) == "KEEP_AWAKE=%s\n" % expected
+
+
+def test_tc1980_the_one_argument_form_reads_the_real_path(tmp_path, capsys, monkeypatch):
+    """wall-sleep.sh's three call sites pass the config alone."""
+    config = tmp_path / "sensor.json"
+    config.write_text(json.dumps(NOTHING_CONFIGURED), encoding="utf-8")
+    monkeypatch.setattr(POLICY, "DEVPC_KEYS", str(write_keys(tmp_path / "authorized_keys", "non-empty")))
+    assert run_cli(capsys, str(config)) == "KEEP_AWAKE=true\n"
+    monkeypatch.setattr(POLICY, "DEVPC_KEYS", str(tmp_path / "absent"))
+    assert run_cli(capsys, str(config)) == "KEEP_AWAKE=false\n"
+
+
+@pytest.mark.parametrize("argv", [(), ("a", "b"), ("--devpc-keys",), ("cfg", "--devpc-keys"),
+                                  ("--devpc-keys", "k")])
+def test_tc1980_any_other_command_line_is_unknown(capsys, argv):
+    assert run_cli(capsys, *argv) == "KEEP_AWAKE=unknown\n"
+
+
+@pytest.mark.parametrize("text", [
+    None,                                                   # missing
+    "{",                                                    # not JSON
+    json.dumps(dict(NOTHING_CONFIGURED, schemaVersion=1)),  # unsupported
+    json.dumps(dict(NOTHING_CONFIGURED, cameraEnabled=1)),  # not a boolean
+    json.dumps(dict(NOTHING_CONFIGURED, cameraConsentVersion=2)),
+    "[]",
+])
+def test_tc1981_an_invalid_sensor_config_is_unknown_with_or_without_the_link(tmp_path, capsys, text):
+    config = tmp_path / "sensor.json"
+    if text is not None:
+        config.write_text(text, encoding="utf-8")
+    for kind in ("missing", "non-empty"):
+        keys = tmp_path / ("keys-" + kind)
+        if not keys.exists():
+            write_keys(keys, kind)
+        assert run_cli(capsys, "--devpc-keys", str(keys), str(config)) == "KEEP_AWAKE=unknown\n"
+    if text is not None and text != "{":
+        with pytest.raises(ValueError):
+            POLICY.keep_awake(json.loads(text), link_configured=True)

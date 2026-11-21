@@ -1,0 +1,1306 @@
+{
+  "contract": "office-pc-link",
+  "contractVersion": 1,
+  "authority": "OfficeWallNaglight docs/design/office-pc-link-and-dark-room-motion.md section 5, as pinned by the build plan of 2026-11-20 (PLAN.md, section 2). Byte-identical copies live in MiniPC-Deployer, OfficeWallNaglight and EntertainmentPC at tests/fixtures/devpc-link-v1.json; each repo's tests pin this file's sha256.",
+  "constants": {
+    "protocolVersion": 1,
+    "maxLineBytes": 4096,
+    "presenceHeartbeatMs": 15000,
+    "presenceTtlMs": 45000,
+    "pingIntervalMs": 30000,
+    "silenceTimeoutMs": 90000,
+    "backlightPollMs": 250,
+    "futureToleranceMs": 1000,
+    "whyMaxChars": 64,
+    "agentMaxChars": 64,
+    "capabilityMaxChars": 32,
+    "capabilitiesMax": 8,
+    "seqMin": 1,
+    "seqMax": 2147483647,
+    "inputHoldMs": 180000,
+    "mediaHoldCapMs": 10800000,
+    "account": "wall-devpc",
+    "accountHome": "/var/lib/wall-devpc",
+    "readerGroup": "wall-sensors",
+    "forcedCommand": "/usr/local/lib/wall-panel/wall-devpc-link",
+    "authorizedKeysPath": "/var/lib/wall-devpc/.ssh/authorized_keys",
+    "authorizedKeysPrefix": "restrict,command=\"/usr/local/lib/wall-panel/wall-devpc-link\" ",
+    "settingName": "WALL_DEVPC_LINK_PUBKEY",
+    "pubkeyPattern": "^ssh-ed25519 [A-Za-z0-9+/]{68}(=){0,2}( [A-Za-z0-9@._-]{1,64})?$",
+    "pubkeyComment": "devpc-link",
+    "runDir": "/run/wall-devpc",
+    "runDirOwner": "wall-devpc",
+    "runDirGroup": "wall-sensors",
+    "runDirMode": "2750",
+    "stateFile": "/run/wall-devpc/state.json",
+    "stateFileMode": "0640",
+    "stateFileMaxBytes": 4096,
+    "lockFile": "/run/wall-devpc/link.lock",
+    "evidenceSource": "devpc-link",
+    "helloCapabilitiesWithoutLamp": [
+      "monitors"
+    ],
+    "helloCapabilitiesWithLamp": [
+      "monitors",
+      "lamp"
+    ],
+    "lampValues": [
+      "off",
+      "on",
+      "failed",
+      "skipped"
+    ],
+    "lampFieldRule": "a lights line carries lamp when the lamp module was available at the START of the action it answers (so the action that makes it unavailable reports \"failed\"); absent (not null) otherwise. hello lists \"lamp\" when the module is available as hello is sent.",
+    "reconnect": {
+      "initialMs": 5000,
+      "factor": 2,
+      "maxMs": 300000,
+      "jitterFraction": 0.2,
+      "resetAfterUpMs": 60000
+    }
+  },
+  "pcSends": {
+    "hello": {
+      "v": 1,
+      "type": "hello",
+      "agent": "EntertainmentPC.DevPcLink/1.0.0",
+      "capabilities": [
+        "monitors"
+      ]
+    },
+    "helloWithLamp": {
+      "v": 1,
+      "type": "hello",
+      "agent": "EntertainmentPC.DevPcLink/1.0.0",
+      "capabilities": [
+        "monitors",
+        "lamp"
+      ]
+    },
+    "presenceInput": {
+      "v": 1,
+      "type": "presence",
+      "why": "input"
+    },
+    "presenceMedia": {
+      "v": 1,
+      "type": "presence",
+      "why": "media"
+    },
+    "lightsOffReply": {
+      "v": 1,
+      "type": "lights",
+      "state": "off",
+      "seq": 3,
+      "monitors": {
+        "ok": 2,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "lightsOffReplyWithLamp": {
+      "v": 1,
+      "type": "lights",
+      "state": "off",
+      "seq": 3,
+      "monitors": {
+        "ok": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      "lamp": "off"
+    },
+    "lightsOnReplyWithLampFailed": {
+      "v": 1,
+      "type": "lights",
+      "state": "on",
+      "seq": 4,
+      "monitors": {
+        "ok": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      "lamp": "failed"
+    },
+    "lightsOnReplyObserveOnly": {
+      "v": 1,
+      "type": "lights",
+      "state": "on",
+      "seq": 4,
+      "monitors": {
+        "ok": 0,
+        "failed": 0,
+        "skipped": 2
+      }
+    },
+    "lightsOnLocal": {
+      "v": 1,
+      "type": "lights",
+      "state": "on",
+      "monitors": {
+        "ok": 1,
+        "failed": 1,
+        "skipped": 0
+      }
+    },
+    "vetoInput": {
+      "v": 1,
+      "type": "veto",
+      "reason": "recent-input",
+      "seq": 5
+    },
+    "vetoMedia": {
+      "v": 1,
+      "type": "veto",
+      "reason": "media-playing",
+      "seq": 6
+    },
+    "pong": {
+      "v": 1,
+      "type": "pong"
+    }
+  },
+  "panelSends": {
+    "displayOn": {
+      "v": 1,
+      "type": "display",
+      "state": "on",
+      "seq": 1
+    },
+    "displayOff": {
+      "v": 1,
+      "type": "display",
+      "state": "off",
+      "seq": 2
+    },
+    "ping": {
+      "v": 1,
+      "type": "ping"
+    }
+  },
+  "panelReceives": [
+    {
+      "line": "{\"v\":1,\"type\":\"presence\"}",
+      "kind": "presence"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\",\"why\":\"input\"}",
+      "kind": "presence"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\",\"why\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "kind": "presence"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\",\"why\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\",\"why\":7}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\",\"why\":null}",
+      "kind": "presence"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":3,\"monitors\":{\"ok\":2,\"failed\":0,\"skipped\":0}}",
+      "kind": "lights",
+      "state": "off"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"on\"}",
+      "kind": "lights",
+      "state": "on"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":null}",
+      "kind": "lights",
+      "state": "off"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"on\",\"lamp\":\"on\"}",
+      "kind": "lights",
+      "state": "on"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"on\",\"monitors\":\"two\"}",
+      "kind": "lights",
+      "state": "on"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"lamp\":7}",
+      "kind": "lights",
+      "state": "off"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"lamp\":null}",
+      "kind": "lights",
+      "state": "off"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"dim\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":0}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":2147483648}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":\"3\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"veto\",\"reason\":\"recent-input\",\"seq\":5}",
+      "kind": "veto"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"veto\",\"reason\":\"something-new\"}",
+      "kind": "veto"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"veto\"}",
+      "kind": "veto"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"veto\",\"reason\":7}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"veto\",\"reason\":\"recent-input\",\"seq\":-1}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"pong\"}",
+      "kind": "pong"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"EntertainmentPC.DevPcLink/1.0.0\",\"capabilities\":[\"monitors\"]}",
+      "kind": "hello"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"x\",\"capabilities\":\"monitors\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"capabilities\":[\"monitors\"]}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"\",\"capabilities\":[]}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"x\",\"capabilities\":[]}",
+      "kind": "hello"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"x\",\"capabilities\":[\"c0\",\"c1\",\"c2\",\"c3\",\"c4\",\"c5\",\"c6\",\"c7\",\"c8\"]}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"x\",\"capabilities\":[\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"]}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"hello\",\"agent\":\"x\",\"capabilities\":[\"monitors\",\"lamp\"]}",
+      "kind": "hello"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"off\",\"seq\":1}",
+      "kind": "ignored"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"teleport\"}",
+      "kind": "ignored"
+    },
+    {
+      "line": "{\"v\":2,\"type\":\"presence\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1.0,\"type\":\"presence\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":true,\"type\":\"presence\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":\"1\",\"type\":\"presence\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"type\":\"presence\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":5}",
+      "kind": "malformed"
+    },
+    {
+      "line": "[1,2]",
+      "kind": "malformed"
+    },
+    {
+      "line": "not json",
+      "kind": "malformed"
+    },
+    {
+      "line": "Welcome to Ubuntu",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"pong\"}\r",
+      "kind": "pong"
+    },
+    {
+      "line": "",
+      "kind": "ignored"
+    },
+    {
+      "line": "\r",
+      "kind": "ignored"
+    }
+  ],
+  "pcReceives": [
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"off\",\"seq\":1}",
+      "kind": "display",
+      "state": "off",
+      "seq": 1
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":2147483647}",
+      "kind": "display",
+      "state": "on",
+      "seq": 2147483647
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":7,\"extra\":true}",
+      "kind": "display",
+      "state": "on",
+      "seq": 7
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":null}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":0}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":2147483648}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"on\",\"seq\":1.5}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"display\",\"state\":\"dim\",\"seq\":1}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"ping\"}",
+      "kind": "ping"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"ping\",\"extra\":1}",
+      "kind": "ping"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"presence\"}",
+      "kind": "ignored"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"reboot\"}",
+      "kind": "ignored"
+    },
+    {
+      "line": "{\"v\":2,\"type\":\"ping\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1.0,\"type\":\"ping\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":true,\"type\":\"ping\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"type\":\"ping\"}",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,",
+      "kind": "malformed"
+    },
+    {
+      "line": "Welcome to Ubuntu",
+      "kind": "malformed"
+    },
+    {
+      "line": "{\"v\":1,\"type\":\"ping\"}\r",
+      "kind": "ping"
+    },
+    {
+      "line": "",
+      "kind": "ignored"
+    }
+  ],
+  "lengthCases": {
+    "comment": "Build the line as prefix + fill repeated + suffix so the line (without its LF) has exactly `bytes` bytes. Expectations are per receiver: `panel` is wall-devpc-link reading the PC, `pc` is the agent reading the panel (a pong is not a type the PC handles, so a 4096-byte pong is ignored there). A line longer than maxLineBytes is malformed on both; the reader discards up to and including the next LF and carries on.",
+    "prefix": "{\"v\":1,\"type\":\"pong\",\"pad\":\"",
+    "suffix": "\"}",
+    "fill": "x",
+    "cases": [
+      {
+        "bytes": 4096,
+        "panel": "pong",
+        "pc": "ignored"
+      },
+      {
+        "bytes": 4097,
+        "panel": "malformed",
+        "pc": "malformed"
+      }
+    ]
+  },
+  "stateFiles": {
+    "now": 1763600000000,
+    "comment": "Reader vectors (OfficeWallNaglight sensor service). `valid` false means the document is no observation at all: no evidence, and the re-learn watcher ignores it. `evidence` null means no presence input; otherwise the exact reading handed to aggregate_presence. `lightsChangedAt` is what the re-learn watcher reads from a valid document (null when absent or not an integer). The evidence's ttlMs is min(120000, presentAt + ttlMs - observedAt): root's validate_wake refuses a lease over 120000 ms.",
+    "cases": [
+      {
+        "name": "fresh",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599999000,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "oldest still fresh",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599955001,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599955001,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "lapsed at exactly the ttl",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599955000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": null,
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "link down but within the ttl",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599990000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": false
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599990000,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "never present",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": null,
+          "ttlMs": 45000,
+          "lightsState": null,
+          "lightsChangedAt": null,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "future within tolerance",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763600001000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763600000000,
+          "ttlMs": 46000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "longest ttl, fresh",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 120000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599999000,
+          "ttlMs": 120000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "longest ttl with presentAt in the future within tolerance: the lease is capped at 120000",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763600001000,
+          "ttlMs": 120000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763600000000,
+          "ttlMs": 120000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "future beyond tolerance",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763600001001,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": null,
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "lightsChangedAt in the future beyond tolerance is not read",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763600001001,
+          "linkUp": true
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599999000,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": null
+      },
+      {
+        "name": "not owned by the account",
+        "owner": "other",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "schema 2",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 2,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "schema true",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": true,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "schema missing",
+        "owner": "wall-devpc",
+        "document": {
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "presentAt fractional",
+        "owner": "wall-devpc",
+        "raw": "{\"schemaVersion\":1,\"presentAt\":1763599999000.5,\"ttlMs\":45000,\"lightsState\":\"on\",\"lightsChangedAt\":1763599400000,\"linkUp\":true}",
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "presentAt a string",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": "1763599999000",
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "presentAt missing",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "ttl zero",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 0,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "ttl over 120000",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 120001,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "ttl missing",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true
+        },
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "optional fields of the wrong type are absent, not fatal",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": 3,
+          "lightsChangedAt": "soon",
+          "linkUp": "yes"
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599999000,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": null
+      },
+      {
+        "name": "unknown keys are ignored",
+        "owner": "wall-devpc",
+        "document": {
+          "schemaVersion": 1,
+          "presentAt": 1763599999000,
+          "ttlMs": 45000,
+          "lightsState": "on",
+          "lightsChangedAt": 1763599400000,
+          "linkUp": true,
+          "lamp": "on"
+        },
+        "valid": true,
+        "evidence": {
+          "source": "devpc-link",
+          "state": "positive",
+          "observedAt": 1763599999000,
+          "ttlMs": 45000,
+          "reason": null
+        },
+        "lightsChangedAt": 1763599400000
+      },
+      {
+        "name": "not json",
+        "owner": "wall-devpc",
+        "raw": "{",
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      },
+      {
+        "name": "an array",
+        "owner": "wall-devpc",
+        "raw": "[]",
+        "valid": false,
+        "evidence": null,
+        "lightsChangedAt": null
+      }
+    ],
+    "sizeCases": {
+      "comment": "A valid document padded with an unknown key \"pad\" of `fill` characters to exactly `bytes` bytes on disk: over stateFileMaxBytes is not read at all.",
+      "fill": "x",
+      "cases": [
+        {
+          "bytes": 4096,
+          "valid": true
+        },
+        {
+          "bytes": 4097,
+          "valid": false
+        }
+      ]
+    },
+    "missingFile": {
+      "valid": false,
+      "evidence": null
+    }
+  },
+  "relearnSequence": {
+    "comment": "One re-learn watcher, fed valid documents (by their lightsChangedAt) or `invalid` (a missing, unreadable or invalid file). It re-learns when a valid document's lightsChangedAt is an integer that differs from the previous valid document's value. The first valid document only records. An invalid read changes nothing.",
+    "steps": [
+      {
+        "lightsChangedAt": 1763599000000,
+        "relearn": false
+      },
+      {
+        "lightsChangedAt": 1763599000000,
+        "relearn": false
+      },
+      {
+        "lightsChangedAt": 1763599100000,
+        "relearn": true
+      },
+      {
+        "invalid": true,
+        "relearn": false
+      },
+      {
+        "lightsChangedAt": 1763599100000,
+        "relearn": false
+      },
+      {
+        "lightsChangedAt": null,
+        "relearn": false
+      },
+      {
+        "lightsChangedAt": 1763599200000,
+        "relearn": true
+      },
+      {
+        "lightsChangedAt": 1763599150000,
+        "relearn": true
+      },
+      {
+        "lightsChangedAt": 1763599150000,
+        "relearn": false
+      }
+    ]
+  },
+  "linkWriter": {
+    "comment": "What wall-devpc-link writes to the state file (key set exactly these six). `prior` is the file found when the connection starts; a prior that is not a valid document (stateFiles rules) is treated as absent. `state` \"unchanged\" means no write is required.",
+    "sessions": [
+      {
+        "name": "first connection",
+        "prior": null,
+        "steps": [
+          {
+            "at": 1763600000000,
+            "event": "connect",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": null,
+              "ttlMs": 45000,
+              "lightsState": null,
+              "lightsChangedAt": null,
+              "linkUp": true
+            }
+          },
+          {
+            "at": 1763600002000,
+            "recv": "{\"v\":1,\"type\":\"presence\",\"why\":\"input\"}",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": 1763600002000,
+              "ttlMs": 45000,
+              "lightsState": null,
+              "lightsChangedAt": null,
+              "linkUp": true
+            }
+          },
+          {
+            "at": 1763600003000,
+            "recv": "{\"v\":1,\"type\":\"veto\",\"reason\":\"recent-input\",\"seq\":2}",
+            "state": "unchanged"
+          },
+          {
+            "at": 1763600004000,
+            "recv": "not json",
+            "state": "unchanged"
+          },
+          {
+            "at": 1763600005000,
+            "recv": "{\"v\":1,\"type\":\"lights\",\"state\":\"off\",\"seq\":3}",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": 1763600002000,
+              "ttlMs": 45000,
+              "lightsState": "off",
+              "lightsChangedAt": 1763600005000,
+              "linkUp": true
+            }
+          },
+          {
+            "at": 1763600006000,
+            "recv": "{\"v\":1,\"type\":\"lights\",\"state\":\"on\"}",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": 1763600002000,
+              "ttlMs": 45000,
+              "lightsState": "on",
+              "lightsChangedAt": 1763600006000,
+              "linkUp": true
+            }
+          },
+          {
+            "at": 1763600007000,
+            "event": "disconnect",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": 1763600002000,
+              "ttlMs": 45000,
+              "lightsState": "on",
+              "lightsChangedAt": 1763600006000,
+              "linkUp": false
+            }
+          }
+        ]
+      },
+      {
+        "name": "a reconnect carries the last readings forward",
+        "prior": {
+          "schemaVersion": 1,
+          "presentAt": 1763599980000,
+          "ttlMs": 45000,
+          "lightsState": "off",
+          "lightsChangedAt": 1763599100000,
+          "linkUp": false
+        },
+        "steps": [
+          {
+            "at": 1763600000000,
+            "event": "connect",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": 1763599980000,
+              "ttlMs": 45000,
+              "lightsState": "off",
+              "lightsChangedAt": 1763599100000,
+              "linkUp": true
+            }
+          }
+        ]
+      },
+      {
+        "name": "an invalid prior is ignored",
+        "prior": {
+          "schemaVersion": 2,
+          "presentAt": 1763599980000,
+          "ttlMs": 45000,
+          "lightsState": "off",
+          "lightsChangedAt": 1763599100000,
+          "linkUp": false
+        },
+        "steps": [
+          {
+            "at": 1763600000000,
+            "event": "connect",
+            "state": {
+              "schemaVersion": 1,
+              "presentAt": null,
+              "ttlMs": 45000,
+              "lightsState": null,
+              "lightsChangedAt": null,
+              "linkUp": true
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "displaySession": {
+    "comment": "What wall-devpc-link sends as the backlight is polled (every backlightPollMs). `lit`: some valid backlight reads above 0; `dark`: at least one valid backlight and all read 0; `unknown`: no valid backlight (wall-local-setup.py backlight_dark's rule). The first known state is sent at once; afterwards only a change of lit/dark is sent; unknown sends nothing and does not reset the last state sent. seq counts from 1 per connection.",
+    "steps": [
+      {
+        "backlight": "unknown",
+        "send": null
+      },
+      {
+        "backlight": "lit",
+        "send": {
+          "v": 1,
+          "type": "display",
+          "state": "on",
+          "seq": 1
+        }
+      },
+      {
+        "backlight": "lit",
+        "send": null
+      },
+      {
+        "backlight": "dark",
+        "send": {
+          "v": 1,
+          "type": "display",
+          "state": "off",
+          "seq": 2
+        }
+      },
+      {
+        "backlight": "unknown",
+        "send": null
+      },
+      {
+        "backlight": "dark",
+        "send": null
+      },
+      {
+        "backlight": "lit",
+        "send": {
+          "v": 1,
+          "type": "display",
+          "state": "on",
+          "seq": 3
+        }
+      }
+    ]
+  },
+  "presenceJudgement": {
+    "comment": "The dev PC's rule (design B4, ruling 9.2). Real input is hook-observed input without the injected flag. sinceRealInputMs null = none since the agent started: nothing is seeded at start (GetLastInputInfo counts injected input too), so injected-only activity before or after a start leaves it null.",
+    "cases": [
+      {
+        "sinceRealInputMs": 0,
+        "mediaPlaying": false,
+        "present": true,
+        "reason": "recent-input"
+      },
+      {
+        "sinceRealInputMs": 179999,
+        "mediaPlaying": false,
+        "present": true,
+        "reason": "recent-input"
+      },
+      {
+        "sinceRealInputMs": 180000,
+        "mediaPlaying": false,
+        "present": false,
+        "reason": null
+      },
+      {
+        "sinceRealInputMs": 179999,
+        "mediaPlaying": true,
+        "present": true,
+        "reason": "recent-input"
+      },
+      {
+        "sinceRealInputMs": 180000,
+        "mediaPlaying": true,
+        "present": true,
+        "reason": "media-playing"
+      },
+      {
+        "sinceRealInputMs": 10799999,
+        "mediaPlaying": true,
+        "present": true,
+        "reason": "media-playing"
+      },
+      {
+        "sinceRealInputMs": 10800000,
+        "mediaPlaying": true,
+        "present": false,
+        "reason": null
+      },
+      {
+        "sinceRealInputMs": null,
+        "mediaPlaying": true,
+        "present": false,
+        "reason": null
+      },
+      {
+        "sinceRealInputMs": null,
+        "mediaPlaying": false,
+        "present": false,
+        "reason": null
+      }
+    ]
+  },
+  "pcDisplayHandling": {
+    "comment": "The dev PC's answer to one `display` line, given its presence judgement at that moment. `replies` are sent in order, at once; a lights reply is sent when the monitor action finishes.",
+    "cases": [
+      {
+        "display": {
+          "v": 1,
+          "type": "display",
+          "state": "off",
+          "seq": 4
+        },
+        "present": false,
+        "reason": null,
+        "action": "lights-off",
+        "replies": [
+          {
+            "v": 1,
+            "type": "lights",
+            "state": "off",
+            "seq": 4
+          }
+        ]
+      },
+      {
+        "display": {
+          "v": 1,
+          "type": "display",
+          "state": "off",
+          "seq": 5
+        },
+        "present": true,
+        "reason": "recent-input",
+        "action": null,
+        "replies": [
+          {
+            "v": 1,
+            "type": "veto",
+            "reason": "recent-input",
+            "seq": 5
+          },
+          {
+            "v": 1,
+            "type": "presence",
+            "why": "input"
+          }
+        ]
+      },
+      {
+        "display": {
+          "v": 1,
+          "type": "display",
+          "state": "off",
+          "seq": 6
+        },
+        "present": true,
+        "reason": "media-playing",
+        "action": null,
+        "replies": [
+          {
+            "v": 1,
+            "type": "veto",
+            "reason": "media-playing",
+            "seq": 6
+          },
+          {
+            "v": 1,
+            "type": "presence",
+            "why": "media"
+          }
+        ]
+      },
+      {
+        "display": {
+          "v": 1,
+          "type": "display",
+          "state": "on",
+          "seq": 7
+        },
+        "present": false,
+        "reason": null,
+        "action": "lights-on",
+        "replies": [
+          {
+            "v": 1,
+            "type": "lights",
+            "state": "on",
+            "seq": 7
+          }
+        ]
+      },
+      {
+        "display": {
+          "v": 1,
+          "type": "display",
+          "state": "on",
+          "seq": 8
+        },
+        "present": true,
+        "reason": "recent-input",
+        "action": "lights-on",
+        "replies": [
+          {
+            "v": 1,
+            "type": "lights",
+            "state": "on",
+            "seq": 8
+          }
+        ]
+      }
+    ],
+    "repliesCompareIgnoring": [
+      "monitors",
+      "lamp"
+    ]
+  },
+  "reconnectDelaysNoJitter": [
+    5000,
+    10000,
+    20000,
+    40000,
+    80000,
+    160000,
+    300000,
+    300000
+  ]
+}

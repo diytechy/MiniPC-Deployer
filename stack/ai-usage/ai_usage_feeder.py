@@ -545,9 +545,9 @@ def parse_codex(payload, now):
                now: this cycle's clock, against which the window is checked.
       Outputs: dict of gauge key -> Reading. Empty is NOT valid; a payload with
                no usable bucket raises rather than reporting "all clear".
-      Raises:  SourceFailure on a non-object, a missing or null `rateLimits`, a
-               missing `primary`, an unusable `usedPercent`, or a window that
-               `check_window` refuses.
+      Raises:  SourceFailure on a non-object, a missing or null `rateLimits`, no
+               7-day window in `primary` / `secondary`, an unusable
+               `usedPercent`, or a window that `check_window` refuses.
 
     THE WINDOW IS VALIDATED HERE, INSIDE THE READER'S CATCH, AND THAT PLACEMENT
     IS THE FIX FOR A REAL DEFECT. `usedPercent: 34` with a `windowDurationMins`
@@ -569,8 +569,9 @@ def parse_codex(payload, now):
     min) and the 7-day one had moved to `secondary`, so reading `primary`
     put the 5-hour figure on the panel's "Codex weekly" gauge. Whichever of
     `primary` / `secondary` is exactly 7 days long is the one read; a payload
-    with no 7-day window is a SourceFailure, so the gauge goes grey rather than
-    show another window under the weekly label.
+    with no 7-day window is a SourceFailure, so no other window ever reaches
+    the weekly label (run_cycle then reposts the last good weekly reading with
+    its own timestamp until it ages out, as for any source failure).
 
     Implements: LLR-005, LLR-1680
     """
@@ -579,9 +580,8 @@ def parse_codex(payload, now):
     limits = payload.get("rateLimits")
     if not isinstance(limits, dict):
         raise SourceFailure("codex: no rateLimits object in result")
-    primary = limits.get("primary")
-    if not isinstance(primary, dict):
-        raise SourceFailure("codex: rateLimits.primary is absent or null")
+    # No "primary must exist" guard: the 7-day window may sit in either slot,
+    # and codex_weekly_bucket refuses a payload where neither is one.
     bucket, slot = codex_weekly_bucket(limits)
     percent = check_percent(bucket.get("usedPercent"), "codex " + slot)
 

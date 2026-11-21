@@ -187,6 +187,14 @@ def test_tc1960_the_weekly_bucket_percent_is_still_validated(used):
         feeder.parse_codex(payload, NOW_2026_11_20)
 
 
+def test_tc1960_a_null_primary_does_not_hide_a_weekly_secondary():
+    payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
+    payload["rateLimits"]["primary"] = None
+    assert feeder.parse_codex(payload, NOW_2026_11_20)["ai-usage-codex"].percent == 11.0
+    del payload["rateLimits"]["primary"]
+    assert feeder.parse_codex(payload, NOW_2026_11_20)["ai-usage-codex"].percent == 11.0
+
+
 def test_tc1960_primary_wins_when_both_slots_are_weekly():
     payload = json.loads(json.dumps(CODEX_RESULT_2026_11_20))
     payload["rateLimits"]["primary"] = {

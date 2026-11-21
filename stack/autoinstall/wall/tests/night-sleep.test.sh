@@ -891,7 +891,9 @@ stamp="$(cat "$ROOT/run/wall-occupancy/last-wake" 2>/dev/null | tr -d '[:space:]
 [ -n "$stamp" ] && [ "$stamp" -le "$(( $(uptime_s) + 60 ))" ] \
     && pass "N12 a PANEL_POWER_TEST_UPTIME_SHIFT line in wall.env does not move the clock ($stamp)" \
     || fail "N12 the wall.env shift moved the clock: last-wake '$stamp', expected about $(uptime_s)"
-for root in / /. /tmp/..; do
+# Aliases of / too (Sol, fix round 3): `pwd -P` prints `//` for `//`, and
+# /proc/self/root/.. resolves through /proc; the guard compares device and inode.
+for root in / /. /tmp/.. // /// /proc/self/root/..; do
     scenario n12-root
     prepare_script
     PANEL_POWER_TEST_ROOT="$root" bash "$SCRIPT_UNDER_TEST" nonsense > "$ROOT/out.log" 2>&1
@@ -899,6 +901,12 @@ for root in / /. /tmp/..; do
     has 'resolves to /; refusing' "$ROOT/out.log" "N12 PANEL_POWER_TEST_ROOT=$root: ...saying so"
     hasnt 'usage:' "$ROOT/out.log" "N12 PANEL_POWER_TEST_ROOT=$root: ...before any verb runs"
 done
+scenario n12-unresolvable
+prepare_script
+PANEL_POWER_TEST_ROOT="$ROOT/does-not-exist" bash "$SCRIPT_UNDER_TEST" nonsense > "$ROOT/out.log" 2>&1
+eq "2" "$?" "N12 a test root that cannot be resolved is refused (exit 2), failing closed"
+has 'cannot be resolved; refusing' "$ROOT/out.log" "N12 ...saying so"
+hasnt 'usage:' "$ROOT/out.log" "N12 ...before any verb runs"
 
 printf '\n%s PASS  %s FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

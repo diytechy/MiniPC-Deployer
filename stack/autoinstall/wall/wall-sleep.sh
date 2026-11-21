@@ -199,9 +199,22 @@ POWER_TEST_ROOT="${PANEL_POWER_TEST_ROOT:-}"
 # A test root that resolves to `/` is not a sandbox: every path would address
 # the real host while the clock seam shifted this script's stamps alone. Refused
 # outright, before anything is read or written (Sol, fix round 2).
-if [ -n "$POWER_TEST_ROOT" ] && [ "$(cd "$POWER_TEST_ROOT" 2>/dev/null && pwd -P)" = "/" ]; then
-    echo "[wall-sleep] ERROR: PANEL_POWER_TEST_ROOT='$POWER_TEST_ROOT' resolves to /; refusing to run with the test seams on the real host." >&2
-    exit 2
+#
+# Compared by DEVICE AND INODE (`-ef`), not by spelling (Sol, fix round 3): `pwd
+# -P` prints `//` for `//`, and `/proc/self/root/..` resolves to a /proc path,
+# so a string comparison let both through. A root that cannot be resolved at all
+# is refused too: a sandbox that does not exist is not one.
+if [ -n "$POWER_TEST_ROOT" ]; then
+    _test_root_resolved="$(cd "$POWER_TEST_ROOT" 2>/dev/null && pwd -P)" || _test_root_resolved=
+    if [ -z "$_test_root_resolved" ]; then
+        echo "[wall-sleep] ERROR: PANEL_POWER_TEST_ROOT='$POWER_TEST_ROOT' cannot be resolved; refusing to run with the test seams." >&2
+        exit 2
+    fi
+    if [ "$POWER_TEST_ROOT" -ef / ] || [ "$_test_root_resolved" -ef / ]; then
+        echo "[wall-sleep] ERROR: PANEL_POWER_TEST_ROOT='$POWER_TEST_ROOT' resolves to /; refusing to run with the test seams on the real host." >&2
+        exit 2
+    fi
+    unset _test_root_resolved
 fi
 BACKLIGHT_ROOT="${POWER_TEST_ROOT}/sys/class/backlight"
 # Read-only, and both are how the alarm is ESTABLISHED rather than assumed: the

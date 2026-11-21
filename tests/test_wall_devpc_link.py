@@ -998,10 +998,16 @@ FLOOD = {"PING_INTERVAL_S": 0.001, "SELECT_TIMEOUT_S": 0.005}
 def test_tc1985_sigterm_ends_a_session_whose_output_nobody_reads(rig):
     read_end, write_end, size = unread_pipe()
     try:
-        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=60.0, **FLOOD)
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=60.0,
+                           PING_INTERVAL_S=0.0005, SELECT_TIMEOUT_S=0.001)
         os.close(write_end)
         wait_pipe_full(read_end, size)
-        time.sleep(0.3)                                    # and the queue behind it grows
+        time.sleep(1.0)                                    # the queue behind it grows past a page
+        # The reader takes one pipe's worth and stops again: stdout is writable
+        # with room for one page while more than a page waits. A blocking write
+        # would now hang in the kernel for good, deaf to the SIGTERM below.
+        os.read(read_end, 65536)
+        time.sleep(0.2)
         link_process.proc.send_signal(signal.SIGTERM)
         assert link_process.proc.wait(3) == 0
         assert link_process.state()["linkUp"] is False
@@ -1027,16 +1033,23 @@ def test_tc1985_a_queue_over_its_bound_ends_the_session(rig):
 def test_tc1985_output_stalled_for_the_stall_time_ends_the_session_while_the_pc_still_talks(rig):
     read_end, write_end, size = unread_pipe()
     try:
-        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=1.0,
-                           SILENCE_TIMEOUT_S=30.0, **FLOOD)
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=2.0,
+                           SILENCE_TIMEOUT_S=30.0, PING_INTERVAL_S=0.0005, SELECT_TIMEOUT_S=0.001)
         os.close(write_end)
         wait_pipe_full(read_end, size)
-        deadline = time.monotonic() + 8.0
+        time.sleep(0.5)                                    # more than a page waits behind it
+        # The reader takes one pipe's worth and stops for good, inside the stall
+        # time: one more write, with more waiting than fits. Non-blocking, that
+        # write is short and the stall clock runs on; a blocking one would sit
+        # in the kernel and no timer of the loop would ever run again.
+        os.read(read_end, 65536)
+        started = time.monotonic()
+        deadline = started + 8.0
         while link_process.proc.poll() is None and time.monotonic() < deadline:
             link_process.send('{"v":1,"type":"pong"}')     # never silent, never reading
             time.sleep(0.2)
         assert link_process.proc.wait(1) == 0
-        assert "disconnect: output stalled (the PC took nothing for 1 s)" in link_process.log()
+        assert "disconnect: output stalled (the PC took nothing for 2 s)" in link_process.log()
         assert link_process.state()["linkUp"] is False
     finally:
         os.close(read_end)

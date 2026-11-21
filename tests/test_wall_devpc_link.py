@@ -24,6 +24,10 @@ module's output:
 * TC-1973..TC-1978 -- the firstboot block cut out between its markers and
   EXECUTED under bash with every system command a recording stub.
 * TC-1983 -- the knob, LF, the git mode.
+* TC-1984 -- the bounded output queue (pure). TC-1985 -- a PC that stops
+  reading, as a process with an unread stdout pipe: SIGTERM still ends the
+  session promptly, the overflow and stall rules end it, and output that
+  backs up still arrives whole and in order (Sol review, fix round 1).
 
 WHAT THIS DOES NOT PROVE. No sshd is involved: that sshd runs the forced
 command with a clean stdout, that `restrict` holds, and the real account,
@@ -32,7 +36,7 @@ live steps.
 
 Implements tests: TC-1961, TC-1962, TC-1963, TC-1964, TC-1965, TC-1966,
 TC-1967, TC-1968, TC-1969, TC-1970, TC-1971, TC-1972, TC-1973, TC-1974,
-TC-1975, TC-1976, TC-1977, TC-1978, TC-1982, TC-1983.
+TC-1975, TC-1976, TC-1977, TC-1978, TC-1982, TC-1983, TC-1984, TC-1985.
 """
 from __future__ import annotations
 
@@ -286,7 +290,9 @@ sys.exit(module.main())
 class LinkProcess:
     """One wall-devpc-link run as the test user against temp paths."""
 
-    def __init__(self, base: Path, name: str, environ=None, **patches):
+    def __init__(self, base: Path, name: str, environ=None, stdout=None, **patches):
+        """stdout: a file descriptor to hand the program instead of a pipe this
+        object reads (the unread-pipe tests); read_message is then unusable."""
         import pwd
 
         self.base, self.name = base, name
@@ -312,7 +318,8 @@ class LinkProcess:
         env = {k: v for k, v in os.environ.items() if k != "SSH_ORIGINAL_COMMAND"}
         env.update(environ or {})
         self.proc = subprocess.Popen([sys.executable, str(wrapper)], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                     stdout=subprocess.PIPE if stdout is None else stdout,
+                                     stderr=subprocess.PIPE, env=env,
                                      preexec_fn=lambda: os.umask(0o077))
         self._pending = b""
 
@@ -883,3 +890,187 @@ def test_tc1983_the_program_is_lf_python3_and_executable_in_git():
         # cannot follow. The Windows run of this file asserts the mode.
         pytest.skip("git cannot read this worktree from here: " + listed.stderr.strip())
     assert listed.stdout.startswith("100755"), listed.stdout + listed.stderr
+
+
+# ── TC-1984, TC-1985: a PC that stops reading (Sol review, fix round 1) ──────
+
+PING_LINE = link.encode_message(link.ping_message())
+
+
+def taking(count, into):
+    """A write() that takes at most `count` bytes, as a short pipe write does."""
+    def write(data):
+        into.extend(data[:count])
+        return min(count, len(data))
+    return write
+
+
+def blocked(_data):
+    raise BlockingIOError
+
+
+def test_tc1984_the_output_queue_keeps_order_through_partial_and_refused_writes():
+    queue = link.OutputQueue(1000, 90.0)
+    display = link.encode_message(link.display_message("on", 1))
+    assert queue.put(display, 0.0) and queue.put(PING_LINE, 0.0)
+    written = bytearray()
+    queue.flush(taking(5, written), 1.0)                  # a short write splits a line
+    assert queue.pending == len(display) + len(PING_LINE) - 5
+    queue.flush(blocked, 2.0)                              # EAGAIN takes nothing
+    assert queue.pending == len(display) + len(PING_LINE) - 5
+    queue.flush(taking(7, written), 3.0)
+    queue.flush(taking(10000, written), 4.0)
+    assert bytes(written) == display + PING_LINE and queue.pending == 0
+    queue.flush(taking(10000, written), 5.0)               # nothing waiting: nothing offered
+    assert bytes(written) == display + PING_LINE
+
+
+def test_tc1984_the_output_queue_refuses_past_its_bound_and_appends_nothing():
+    queue = link.OutputQueue(2 * len(PING_LINE), 90.0)
+    assert queue.put(PING_LINE, 0.0) and queue.put(PING_LINE, 0.0)
+    assert queue.put(PING_LINE, 0.0) is False
+    assert queue.pending == 2 * len(PING_LINE)
+
+
+def test_tc1984_a_stall_is_bytes_waiting_with_none_taken_for_the_stall_time():
+    queue = link.OutputQueue(1000, 90.0)
+    assert not queue.stalled(500.0)                        # nothing waiting is never a stall
+    queue.put(PING_LINE, 10.0)
+    assert not queue.stalled(99.9) and queue.stalled(100.0)
+    queue.flush(blocked, 100.0)                            # refused: still no progress
+    assert queue.stalled(100.0)
+    queue.flush(taking(1, bytearray()), 100.0)             # one byte taken: the clock restarts
+    assert not queue.stalled(189.9) and queue.stalled(190.0)
+    queue.flush(taking(10000, bytearray()), 190.0)
+    queue.put(PING_LINE, 300.0)                            # empty, then waiting again: counted afresh
+    assert not queue.stalled(389.9) and queue.stalled(390.0)
+
+
+def test_tc1984_a_broken_pipe_is_not_swallowed():
+    queue = link.OutputQueue(1000, 90.0)
+    queue.put(PING_LINE, 0.0)
+
+    def broken(_data):
+        raise BrokenPipeError
+
+    with pytest.raises(OSError):
+        queue.flush(broken, 1.0)
+
+
+def unread_pipe():
+    """A pipe of one page whose read end the test never reads while filling."""
+    import fcntl
+
+    read_end, write_end = os.pipe()
+    size = fcntl.fcntl(write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), 4096)
+    return read_end, write_end, size
+
+
+def wait_pipe_full(read_end, size, timeout=10.0):
+    """Until the pipe holds bytes and has taken no more for 0.3 s.
+
+    Not `size` bytes: a one-page pipe reports itself unwritable to select as
+    soon as its one buffer holds anything, so the program stops writing then.
+    """
+    import array
+    import fcntl
+    import termios
+
+    deadline = time.monotonic() + timeout
+    last, since = -1, time.monotonic()
+    while time.monotonic() < deadline:
+        count = array.array("i", [0])
+        fcntl.ioctl(read_end, termios.FIONREAD, count)
+        if count[0] != last:
+            last, since = count[0], time.monotonic()
+        elif last > 0 and time.monotonic() - since >= 0.3:
+            return
+        time.sleep(0.02)
+    raise AssertionError("the program's stdout pipe never stopped taking bytes (%d)" % last)
+
+
+# Pings every 1 ms fill a one-page pipe within a second and then back up into
+# the program's own queue.
+FLOOD = {"PING_INTERVAL_S": 0.001, "SELECT_TIMEOUT_S": 0.005}
+
+
+@linux_only
+def test_tc1985_sigterm_ends_a_session_whose_output_nobody_reads(rig):
+    read_end, write_end, size = unread_pipe()
+    try:
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=60.0, **FLOOD)
+        os.close(write_end)
+        wait_pipe_full(read_end, size)
+        time.sleep(0.3)                                    # and the queue behind it grows
+        link_process.proc.send_signal(signal.SIGTERM)
+        assert link_process.proc.wait(3) == 0
+        assert link_process.state()["linkUp"] is False
+        assert "disconnect: signal SIGTERM" in link_process.log()
+    finally:
+        os.close(read_end)
+
+
+@linux_only
+def test_tc1985_a_queue_over_its_bound_ends_the_session(rig):
+    read_end, write_end, size = unread_pipe()
+    try:
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=2048, OUTPUT_STALL_S=60.0, **FLOOD)
+        os.close(write_end)
+        assert link_process.proc.wait(10) == 0
+        assert link_process.state()["linkUp"] is False
+        assert "disconnect: output overflow (over 2048 bytes queued" in link_process.log()
+    finally:
+        os.close(read_end)
+
+
+@linux_only
+def test_tc1985_output_stalled_for_the_stall_time_ends_the_session_while_the_pc_still_talks(rig):
+    read_end, write_end, size = unread_pipe()
+    try:
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=1.0,
+                           SILENCE_TIMEOUT_S=30.0, **FLOOD)
+        os.close(write_end)
+        wait_pipe_full(read_end, size)
+        deadline = time.monotonic() + 8.0
+        while link_process.proc.poll() is None and time.monotonic() < deadline:
+            link_process.send('{"v":1,"type":"pong"}')     # never silent, never reading
+            time.sleep(0.2)
+        assert link_process.proc.wait(1) == 0
+        assert "disconnect: output stalled (the PC took nothing for 1 s)" in link_process.log()
+        assert link_process.state()["linkUp"] is False
+    finally:
+        os.close(read_end)
+
+
+@linux_only
+def test_tc1985_output_that_backs_up_arrives_whole_and_in_order(rig):
+    import select
+
+    read_end, write_end, size = unread_pipe()
+    try:
+        link_process = rig(stdout=write_end, OUTPUT_QUEUE_MAX=1 << 20, OUTPUT_STALL_S=60.0,
+                           PING_INTERVAL_S=0.002, SELECT_TIMEOUT_S=0.005)
+        os.close(write_end)
+        wait_pipe_full(read_end, size)
+        (rig.backlight / "brightness").write_text("0\n")    # display off, queued behind pings
+        time.sleep(0.3)
+        (rig.backlight / "brightness").write_text("80\n")   # display on again
+        time.sleep(0.3)
+        received = bytearray()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:                  # now read: the backlog drains
+            if select.select([read_end], [], [], 0.1)[0]:
+                received += os.read(read_end, 65536)
+            if b'"seq":3' in received and received.count(b"\n") > 400:
+                break
+        complete = bytes(received).split(b"\n")[:-1]       # the tail may be a part line
+        messages = [json.loads(line.decode("utf-8")) for line in complete]
+        assert {m["type"] for m in messages} == {"display", "ping"}
+        displays = [(m["state"], m["seq"]) for m in messages if m["type"] == "display"]
+        assert displays == [("on", 1), ("off", 2), ("on", 3)]
+        # Over 400 whole lines through one-page writes of the queue: lines were
+        # split across writes (4096 is no multiple of a line) and came out whole.
+        assert len(messages) > 400 and len(received) > size
+        assert link_process.finish() == 0
+    finally:
+        os.close(read_end)

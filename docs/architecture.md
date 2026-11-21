@@ -490,7 +490,7 @@ sequenceDiagram
     R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
 ```
 
-### The office PC link: presence in, the screen's state out (SR-189..SR-192, LLR-1682, LLR-1683, LLR-1687, LLR-1688, LLR-1690, LLR-1691, LLR-1692, LLR-1694, LLR-1643)
+### The office PC link: presence in, the screen's state out (SR-189..SR-192, LLR-1682, LLR-1683, LLR-1687, LLR-1688, LLR-1690, LLR-1691, LLR-1692, LLR-1694, LLR-1695, LLR-1643)
 
 OfficeWallNaglight `docs/design/office-pc-link-and-dark-room-motion.md` part B,
 as built on 2026-11-20 (IF-090, IF-091; the shared fixture
@@ -544,9 +544,10 @@ sequenceDiagram
         L->>F: lightsState, lightsChangedAt = the panel's clock (LLR-1687)
         S->>F: lightsChangedAt differs from the last valid value: re-learn the room
     end
-    alt EOF, SIGTERM or SIGHUP, a write error, 90 s without a line
+    alt EOF, SIGTERM or SIGHUP, a write error, 90 s without a line, output the PC does not take
         L->>F: linkUp false, the readings kept: presentAt lapses by its ttl (LLR-1691)
     end
+    Note over L,PC: stdout is non-blocking behind a 16 KiB queue: over it, or 90 s with nothing taken, ends the connection, and a stalled PC never blocks the loop (LLR-1695)
     Note over S: missing, stale, foreign or invalid file: no evidence at all, never unknown
     Note over D,L: firstboot every boot: tmpfiles 2750 wall-devpc:wall-sensors, checked by stat and as the reader (LLR-1683)
     Note over R: wall-sleep.sh asks wall-sensor-power-policy, a configured link is KEEP_AWAKE=true (SR-192, LLR-1694)

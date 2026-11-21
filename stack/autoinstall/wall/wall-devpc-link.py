@@ -28,27 +28,32 @@ Contract:
            MAX_LINE_BYTES before the LF (IF-090 v1; classify_line has the rules).
            Environment: SSH_ORIGINAL_COMMAND only, which must be empty. No other
            variable is read; tests patch the module constants below instead.
-  Outputs: stdout: `display` and `ping` lines (IF-090 v1).
+  Outputs: stdout: `display` and `ping` lines (IF-090 v1), non-blocking,
+           through a bounded queue (OutputQueue), so a PC that stops reading
+           never stalls the loop.
            STATE_FILE: the IF-091 schema-1 document (state_document), mode 0640,
            group wall-sensors through the setgid run directory, replaced
            atomically and only by the holder of LOCK_FILE.
            syslog, ident `wall-devpc-link`: stderr goes to the PC, so the one
            refusal line is the only thing ever written there. No key is logged.
   Exit:    0 after any end of a served connection (stdin EOF, SIGTERM or SIGHUP,
-           a write error on stdout, SILENCE_TIMEOUT_S without a line), having
-           written linkUp false; 2 refused (SSH_ORIGINAL_COMMAND not empty, or the
+           a read or write error, SILENCE_TIMEOUT_S without a line, or output
+           the PC does not take: over OUTPUT_QUEUE_MAX bytes queued, or
+           OUTPUT_STALL_S with bytes waiting and none taken), having written
+           linkUp false; 2 refused (SSH_ORIGINAL_COMMAND not empty, or the
            effective uid is not ACCOUNT's), with one stderr line; 1 when the lock
            cannot be taken or on an unexpected error (logged, never on stderr).
 
 Layout: a pure core that imports anywhere, Windows included (classify_line,
-LineBuffer, encode_message, valid_document, prior_document, LinkCore,
-DisplayTracker, backlight_state, describe, MalformedLog, PresenceLog), and a
-thin I/O shell under "I/O shell" (refusal checks, the lock and replacement,
-the select loop, the timers, signals, the atomic write, syslog). The shell
-imports fcntl, pwd, select and syslog inside its functions for that reason.
+LineBuffer, encode_message, OutputQueue, valid_document, prior_document,
+LinkCore, DisplayTracker, backlight_state, describe, MalformedLog,
+PresenceLog), and a thin I/O shell under "I/O shell" (refusal checks, the lock
+and replacement, the select loop over stdin and stdout, the timers, signals,
+the atomic write, syslog). The shell imports fcntl, pwd, select and syslog
+inside its functions for that reason.
 
 Implements: SR-190, SR-191, LLR-1685, LLR-1686, LLR-1687, LLR-1688, LLR-1689,
-LLR-1690, LLR-1691, LLR-1692, LLR-1693
+LLR-1690, LLR-1691, LLR-1692, LLR-1693, LLR-1695
 """
 from __future__ import annotations
 
@@ -98,6 +103,13 @@ REPLACE_WAIT_S = 3.0             # for the replaced instance to let go of the lo
 KILL_WAIT_S = 2.0                # after SIGKILL, for the kernel to release it
 MALFORMED_LOG_INTERVAL_S = 60.0
 READ_CHUNK = 65536
+# What the PC may leave unread before it counts as gone (OutputQueue). The
+# panel sends a ping every 30 s and a display line per screen change, a few
+# dozen bytes each, and the kernel and ssh buffer far more in front of this
+# queue, so 16 KiB is reached only by a PC that has stopped reading; 90 s with
+# bytes waiting and none taken is the silence rule's output twin.
+OUTPUT_QUEUE_MAX = 16384
+OUTPUT_STALL_S = 90.0
 
 LIT, DARK, UNKNOWN = "lit", "dark", "unknown"
 _DIGITS = re.compile(r"[0-9]+")
@@ -270,6 +282,65 @@ def encode_message(message: dict) -> bytes:
     Implements: LLR-1686
     """
     return (json.dumps(message, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+
+
+class OutputQueue:
+    """The lines waiting for the PC: bounded, and written only as fast as it reads.
+
+    Contract:
+      OutputQueue(limit, stall_s): limit in bytes, stall_s in seconds
+        (OUTPUT_QUEUE_MAX and OUTPUT_STALL_S in the shell).
+      put(data, now_s) -> bool: append one whole encoded line; False, with
+        nothing appended, when the queue would then hold more than `limit`
+        bytes: the PC is not reading, and the caller ends the connection.
+      flush(write, now_s): offer every waiting byte to write(bytes) -> int
+        once; what it took leaves the front and the rest keeps its order, so a
+        partial write never splits or reorders a line. BlockingIOError counts as
+        nothing taken; any other OSError propagates (the connection is gone).
+      stalled(now_s) -> bool: bytes have waited stall_s seconds with no byte
+        taken (counted from when the queue last went from empty to non-empty,
+        or from the last byte taken).
+      pending -> int: the bytes waiting.
+      now_s is a monotonic clock in seconds.
+    WHY. A blocking write to a PC that has stopped reading would block the
+    whole loop once the pipe and ssh's buffers filled, and with it every check
+    that ends a connection: SIGTERM only sets a flag, so firstboot's key
+    withdrawal, the silence timeout and the final linkUp false would all wait
+    forever (Sol review of 2026-11-21, fix round 1).
+    Implements: LLR-1695
+    """
+
+    def __init__(self, limit: int, stall_s: float):
+        self.limit = limit
+        self.stall_s = stall_s
+        self._data = bytearray()
+        self._progress = None
+
+    @property
+    def pending(self) -> int:
+        return len(self._data)
+
+    def put(self, data: bytes, now_s: float) -> bool:
+        if len(self._data) + len(data) > self.limit:
+            return False
+        if not self._data:
+            self._progress = now_s
+        self._data += data
+        return True
+
+    def flush(self, write, now_s: float) -> None:
+        if not self._data:
+            return
+        try:
+            taken = write(bytes(self._data))
+        except BlockingIOError:
+            taken = 0
+        if taken:
+            del self._data[:taken]
+            self._progress = now_s
+
+    def stalled(self, now_s: float) -> bool:
+        return bool(self._data) and now_s - self._progress >= self.stall_s
 
 
 def valid_document(document) -> bool:
@@ -770,15 +841,12 @@ class StateWriter:
         return True
 
 
-def send(message: dict) -> bool:
-    """Write one line to the PC; False on a write error (the connection is gone)."""
-    view = memoryview(encode_message(message))
-    try:
-        while view:
-            view = view[os.write(STDOUT, view):]
-    except OSError:
-        return False
-    return True
+def write_stdout(data: bytes) -> int:
+    """One non-blocking write to the PC: the bytes taken (BlockingIOError when none).
+
+    Implements: LLR-1695
+    """
+    return os.write(STDOUT, data)
 
 
 class _Stop:
@@ -822,21 +890,32 @@ def serve_connection(core: LinkCore, writer: StateWriter, stop: _Stop) -> str:
 
     Contract:
       Outputs: why the connection ended (for the disconnect line): a signal,
-               end of input, a write error, or SILENCE_TIMEOUT_S of silence.
+               end of input, a read or write error, SILENCE_TIMEOUT_S of
+               silence, or output the PC does not read (OutputQueue: over
+               OUTPUT_QUEUE_MAX bytes queued, or OUTPUT_STALL_S with bytes
+               waiting and none taken).
     Every SELECT_TIMEOUT_S at most: the backlight is polled every
     BACKLIGHT_POLL_S (DisplayTracker decides what to send), a ping goes every
     PING_INTERVAL_S, and any complete line (malformed and empty ones too)
     resets the silence clock.
-    Implements: LLR-1691
+    STDOUT IS NON-BLOCKING. Lines go into a bounded OutputQueue and are written
+    when select says stdout is writable, in the same select as stdin. A PC
+    that stops reading therefore never blocks this loop: SIGTERM (firstboot's
+    key withdrawal included), the silence timeout and the final linkUp false
+    all stay live while output is stalled (Sol review, fix round 1).
+    Implements: LLR-1691, LLR-1695
     """
     import select
 
+    os.set_blocking(STDOUT, False)
     buffer = LineBuffer()
     tracker = DisplayTracker()
     malformed = MalformedLog()
+    output = OutputQueue(OUTPUT_QUEUE_MAX, OUTPUT_STALL_S)
     presence = PresenceLog(PRESENCE_TTL_MS, core.present_at, epoch_ms())
     started = time.monotonic()
     last_line, next_ping, next_poll = started, started + PING_INTERVAL_S, started
+    overflow = "output overflow (over %d bytes queued: the PC is not reading)" % OUTPUT_QUEUE_MAX
     try:
         while True:
             if stop.reason:
@@ -848,28 +927,43 @@ def serve_connection(core: LinkCore, writer: StateWriter, stop: _Stop) -> str:
                 # A11 admits this file as a backlight READER only.
                 display = tracker.observe(backlight_state(BACKLIGHT_ROOT))
                 if display is not None:
-                    if not send(display):
-                        return "write error"
+                    if not output.put(encode_message(display), now):
+                        return overflow
                     journal("display %s sent (seq %d)" % (display["state"], display["seq"]))
             if now >= next_ping:
                 next_ping = now + PING_INTERVAL_S
-                if not send(ping_message()):
-                    return "write error"
+                if not output.put(encode_message(ping_message()), now):
+                    return overflow
             if now - last_line >= SILENCE_TIMEOUT_S:
                 return "silence (no line for %g s)" % SILENCE_TIMEOUT_S
+            if output.stalled(now):
+                return "output stalled (the PC took nothing for %g s)" % OUTPUT_STALL_S
             for line in (presence.tick(epoch_ms()), malformed.flush(now)):
                 if line:
                     journal(line)
             try:
-                readable = select.select([STDIN], [], [], SELECT_TIMEOUT_S)[0]
+                readable, writable, _ = select.select(
+                    [STDIN], [STDOUT] if output.pending else [], [], SELECT_TIMEOUT_S)
+            except OSError as exc:
+                return "select error (%s)" % exc
+            if writable:
+                try:
+                    output.flush(write_stdout, time.monotonic())
+                except OSError as exc:
+                    return "write error (%s)" % exc
+            if not readable:
+                continue
+            try:
                 # One read takes everything available: a pipe holds at most
                 # READ_CHUNK (64 KiB) by default, so this is "every complete
                 # line available" in one iteration, and one write after it.
-                data = os.read(STDIN, READ_CHUNK) if readable else None
+                data = os.read(STDIN, READ_CHUNK)
+            except BlockingIOError:
+                # stdin can share stdout's open file (sshd may hand over one
+                # socket for both), and so its non-blocking flag: not ready yet.
+                continue
             except OSError as exc:
                 return "read error (%s)" % exc
-            if data is None:
-                continue
             if not data:
                 return "end of input"
             lines = buffer.feed(data)

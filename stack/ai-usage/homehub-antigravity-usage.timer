@@ -1,0 +1,33 @@
+[Unit]
+Description=Read Antigravity usage every five minutes (SR-197)
+Documentation=file:///opt/homehub/stack/ai-usage/README.md
+
+[Timer]
+# EVERY FIVE MINUTES, NOT EVERY MINUTE, AND NOT INSIDE THE FEEDER'S CYCLE.
+#
+# The feeder's timer fires every minute (homehub-ai-usage.timer) and each source
+# has its own schedule there (SR-095). The Antigravity SOURCE is read every minute
+# like the other files it reads -- it is a local file -- but agy itself runs here,
+# on its own clock, because:
+#   * each run starts a 273 MB binary and lasts about 3 s (measured on the hub
+#     2026-11-22), and a dead login holds it for agy's own 60 s, so once a
+#     minute would keep agy running a twentieth of every minute -- all of it
+#     on a dead login -- for a figure that moves over a week;
+#   * agy may write ~/.gemini and the feeder may not (see the service), so it
+#     cannot run under the feeder's sandbox, and it must not run from a
+#     per-minute schedule that a timer-less hand run could not reproduce.
+# The cost is age: a ring's value is up to one period old (plus the feeder's
+# minute), which is nothing against NagLight's 24 h weekly horizon. The feeder
+# calls the file stale after ANTIGRAVITY_MAX_AGE_SECONDS (three periods and a
+# minute: ai_usage_feeder.py) and tests/test_antigravity_usage.py holds that
+# constant to THIS line.
+OnBootSec=2min
+OnUnitActiveSec=5min
+# A little spread; small, because it is added to every reading's age.
+RandomizedDelaySec=20s
+AccuracySec=10s
+# A missed run is one stale reading, not a lost login: no catch-up at boot.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

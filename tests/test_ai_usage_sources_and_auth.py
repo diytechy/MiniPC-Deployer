@@ -125,11 +125,16 @@ def test_claude2_gauges_group_under_their_own_provider_not_claude_sr067():
         match = PANEL_PROVIDER_REGEX.match(spec.key)
         assert match, spec.key
         providers.setdefault(spec.source, set()).add(match.group(1))
-    # One provider per reader, and the readers' providers are all different: two
-    # accounts sharing `claude` would merge into one ring on the panel.
+    # The readers' providers are all different: two accounts sharing `claude`
+    # would merge into one ring on the panel. One provider per reader, except
+    # Antigravity, which posts one per POOL (SR-197): its three pools never share
+    # a reset, so each needs a ring of its own rather than a band inside one.
     assert providers == {"codex": {"codex"}, "claude": {"claude"},
                          "claude2": {"claude2"}, "gemini": {"gemini"},
-                         "opencode": {"opencode"}}
+                         "opencode": {"opencode"},
+                         "antigravity": {"antigravity", "antigravity3p", "antigravityargon"}}
+    owners = [p for ps in providers.values() for p in ps]
+    assert len(owners) == len(set(owners)), "a provider id is claimed by two sources"
 
 
 def test_account_one_keeps_exactly_the_ids_it_always_had_sr067():

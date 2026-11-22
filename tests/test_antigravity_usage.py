@@ -1,0 +1,764 @@
+"""The Antigravity source: the collector that runs agy, the feeder's reader of its
+file, the collector's unit and timer, setup, and the status step (SR-197).
+
+Every assertion is made against the OTHER side of a contract where there is one:
+
+  * agy's real answers, captured 2026-11-22 (tests/fixtures/antigravity/):
+      usage-ok-2026-11-22.json         a signed-in `agy -p /usage --output-format json`
+                                       (agy 1.5.14, the Owner's Pro plan; no account data)
+      usage-noauth-2026-11-22.stdout.json / .stderr.txt
+                                       the same command with no login: exit 1 after
+                                       agy's own 60 s wait. In the stderr copy the
+                                       OAuth URL's client_id, code_challenge, scope and
+                                       state are elided; the tests put a canary back in.
+  * the file the feeder reads is WRITTEN BY THE COLLECTOR'S OWN CODE
+    (`result_record` + `write_result`), never hand-built JSON;
+  * the wire body NagLight receives, through the real `run_cycle` and reader;
+  * the shipped unit and timer files, and the real setup-ai-usage.sh.
+
+Verifies: TC-2240..TC-2243, TC-2245 (SR-197; LLR-1730..LLR-1733, LLR-1735)
+"""
+
+import calendar
+import configparser
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ai_usage_sources_and_auth as ts   # noqa: E402  (run_setup: the real setup script, stubbed)
+import test_ai_cli_integration as ti          # noqa: E402  (Box: the real status step, stubbed)
+
+REPO = Path(__file__).resolve().parents[1]
+AI_DIR = REPO / "stack" / "ai-usage"
+FIX = REPO / "tests" / "fixtures" / "antigravity"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+feeder = _load("ai_usage_feeder_antigravity", AI_DIR / "ai_usage_feeder.py")
+collector = _load("antigravity_usage_collect_under_test", AI_DIR / "antigravity_usage_collect.py")
+
+OK_TEXT = (FIX / "usage-ok-2026-11-22.json").read_text(encoding="utf-8")
+OK_DOC = json.loads(OK_TEXT)
+USAGE = OK_DOC["command"]["data"]
+NOAUTH_OUT = (FIX / "usage-noauth-2026-11-22.stdout.json").read_bytes()
+NOAUTH_ERR_TEXT = (FIX / "usage-noauth-2026-11-22.stderr.txt").read_text(encoding="utf-8")
+# A live sign-in link carries a `state`; this one stands for it and must never surface.
+CANARY = "CANARYSTATE7f3a91c0e5d24b8a"
+NOAUTH_ERR = NOAUTH_ERR_TEXT.replace("state=<elided>", "state=" + CANARY).encode("utf-8")
+assert CANARY.encode() in NOAUTH_ERR
+
+
+def _utc(text):
+    return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+# The fixture was read at 18:03:10 UTC: the two never-used pools report a reset
+# exactly one window from the moment of asking (plan 2.4).
+OBSERVED = _utc("2026-11-22T18:03:10Z")
+NOW = OBSERVED + 60
+IDS = {"gemini-5h": "ai-usage-antigravity-session", "gemini-weekly": "ai-usage-antigravity-weekly",
+       "3p-5h": "ai-usage-antigravity3p-session", "3p-weekly": "ai-usage-antigravity3p-weekly",
+       "gemini-argon-wtu-weekly": "ai-usage-antigravityargon-weekly"}
+CREDENTIAL = ".gemini/antigravity-cli/antigravity-oauth-token"
+
+
+def fractions(usage=USAGE):
+    return {b["id"]: b["remaining_fraction"] for g in usage["groups"] for b in g["buckets"]}
+
+
+def usage_with(edit):
+    """A deep copy of the observed usage with `edit(bucket_by_id, groups)` applied."""
+    usage = json.loads(json.dumps(USAGE))
+    by_id = {b["id"]: b for g in usage["groups"] for b in g["buckets"]}
+    edit(by_id, usage["groups"])
+    return usage
+
+
+def drop(bucket_id):
+    def edit(by_id, groups):
+        for group in groups:
+            group["buckets"] = [b for b in group["buckets"] if b["id"] != bucket_id]
+    return edit
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TC-2240 - the collector: one agy run, classified, never copied (LLR-1730)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def test_the_command_is_usage_json_and_the_child_gets_both_controls_tc2240():
+    assert collector.agy_argv() == ["/usr/local/bin/agy", "-p", "/usage", "--output-format", "json",
+                                    "--print-timeout", "60s"]
+    env = collector.child_env({"HOME": "/home/x", "PATH": "/opt/evil:/usr/bin",
+                               "AGY_CLI_DISABLE_AUTO_UPDATE": "false"})
+    assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
+    assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true" and env["AGY_CLI_HIDE_ACCOUNT_INFO"] == "true"
+    assert env["HOME"] == "/home/x"
+
+
+def test_the_observed_answer_is_ok_and_keeps_command_data_only_tc2240():
+    outcome, detail, usage = collector.classify(0, OK_TEXT.encode("utf-8"), b"", None)
+    assert (outcome, detail) == ("ok", "ok")
+    assert usage == USAGE and "response" not in usage and "conversation_id" not in usage
+
+
+def test_the_observed_dead_login_is_auth_from_agys_own_answer_tc2240():
+    assert collector.classify(1, NOAUTH_OUT, NOAUTH_ERR, None) == ("auth", "auth-answer", None)
+    # The stderr sign-in line alone is enough (agy printed no JSON, or something else).
+    assert collector.classify(1, b"", NOAUTH_ERR, None) == ("auth", "auth-prompt", None)
+    assert collector.classify(None, b"", NOAUTH_ERR, "timeout") == ("auth", "auth-prompt", None)
+
+
+@pytest.mark.parametrize("case,expect", [
+    ((None, b"", b"", "launch"), "launch"),
+    ((None, b"", b"", "timeout"), "timeout"),
+    ((0, b"", b"", None), "no-json"),
+    ((0, b"Loading...\nnot json\n", b"", None), "no-json"),
+    ((1, OK_TEXT.encode(), b"", None), "exit"),
+    ((0, json.dumps(dict(OK_DOC, status="PARTIAL")).encode(), b"", None), "status"),
+    ((0, json.dumps(dict(OK_DOC, command={"name": "usage", "data": {"groups": {}}})).encode(), b"", None), "shape"),
+    ((0, json.dumps(dict(OK_DOC, command=None)).encode(), b"", None), "shape"),
+    ((0, b"{" + b" " * (collector.MAX_ANSWER_BYTES + 1) + b"}", b"", None), "too-large"),
+    # An ERROR that is not about authentication is an error, not a dead login.
+    ((1, json.dumps({"status": "ERROR", "error": "network unreachable"}).encode(), b"", None), "exit"),
+])
+def test_everything_else_is_an_error_with_a_fixed_detail_tc2240(case, expect):
+    outcome, detail, usage = collector.classify(*case)
+    assert (outcome, detail, usage) == ("error", expect, None)
+    assert detail in collector.DETAILS
+
+
+def test_a_noisy_prefix_line_does_not_hide_the_answer_tc2240():
+    out = b"Checking for updates... skipped\n" + OK_TEXT.encode("utf-8")
+    assert collector.classify(0, out, b"", None)[0] == "ok"
+
+
+def _collect(tmp_path, runner, clock=lambda: OBSERVED):
+    state = tmp_path / "collector"
+    state.mkdir(exist_ok=True)
+    outcome, detail, path = collector.collect(agy="/no/agy", state_dir=str(state), runner=runner,
+                                              clock=clock, environ={"HOME": str(tmp_path)})
+    return outcome, detail, Path(path)
+
+
+def test_the_file_is_the_documented_record_written_0600_and_atomically_tc2240(tmp_path):
+    seen = {}
+
+    def runner(argv, timeout, env):
+        seen.update(argv=argv, timeout=timeout, env=env)
+        return 0, OK_TEXT.encode("utf-8"), b"", None
+
+    outcome, detail, path = _collect(tmp_path, runner)
+    assert seen["argv"][1:] == ["-p", "/usage", "--output-format", "json", "--print-timeout", "60s"]
+    assert seen["timeout"] == collector.HARD_TIMEOUT_SECONDS
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record == {"schema": 1, "observed_at": OBSERVED, "outcome": "ok",
+                      "detail": collector.DETAILS["ok"], "usage": USAGE}
+    assert sorted(p.name for p in path.parent.iterdir()) == ["usage.json"], "temp file left behind"
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_dead_login_writes_auth_and_nothing_agy_printed_reaches_the_file_or_the_journal_tc2240(
+        tmp_path, monkeypatch, capsys):
+    def runner(argv, timeout, env):
+        return 1, NOAUTH_OUT, NOAUTH_ERR, None
+
+    outcome, detail, path = _collect(tmp_path, runner)
+    text = path.read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert (record["outcome"], record["usage"]) == ("auth", None)
+    assert record["detail"] in collector.DETAILS.values()
+    for leaked in (CANARY, "accounts.google.com", "oauth2", "client_id", "Waiting for"):
+        assert leaked not in text
+    # main() prints one fixed line and exits 4 (the Gemini keeper's DEAD LOGIN code).
+    monkeypatch.setattr(collector, "run_agy", lambda argv, timeout, env: (1, NOAUTH_OUT, NOAUTH_ERR, None))
+    monkeypatch.setenv("STATE_DIRECTORY", str(path.parent))
+    assert collector.main() == 4
+    printed = capsys.readouterr()
+    assert printed.out.strip() == "antigravity-usage: outcome=auth detail=" + collector.DETAILS["auth-answer"]
+    assert CANARY not in printed.out + printed.err and printed.err == ""
+
+
+def test_stderr_is_never_kept_even_on_success_tc2240(tmp_path):
+    outcome, _detail, path = _collect(tmp_path, lambda a, t, e: (0, OK_TEXT.encode(), b"debug " + CANARY.encode(), None))
+    assert outcome == "ok" and CANARY not in path.read_text(encoding="utf-8")
+
+
+def test_an_unwritable_state_dir_is_exit_2_and_says_so_without_agys_words(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(collector, "run_agy", lambda argv, timeout, env: (1, NOAUTH_OUT, NOAUTH_ERR, None))
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "no" / "such" / "dir"))
+    assert collector.main() == 2
+    out = capsys.readouterr().out
+    assert "FAILED to write" in out and CANARY not in out
+
+
+def test_the_collector_never_opens_the_login_file_tc2240(tmp_path, monkeypatch):
+    """It has no business with the token: agy reads its own login."""
+    home = tmp_path / "home"
+    token = home / CREDENTIAL
+    token.parent.mkdir(parents=True)
+    token.write_text("token-" + CANARY, encoding="utf-8")
+    opened = []
+    real_open, real_os_open = open, os.open
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: (opened.append(str(p)), real_open(p, *a, **k))[1])
+    monkeypatch.setattr(collector.os, "open", lambda p, *a, **k: (opened.append(str(p)), real_os_open(p, *a, **k))[1])
+    state = tmp_path / "collector"
+    state.mkdir()
+    collector.collect(agy="/no/agy", state_dir=str(state), clock=lambda: OBSERVED,
+                      runner=lambda a, t, e: (0, OK_TEXT.encode(), b"", None), environ={"HOME": str(home)})
+    assert opened and not [p for p in opened if "antigravity-oauth-token" in p or "antigravity-cli" in p]
+
+
+FAKE_AGY = r'''
+import json, os, sys, time
+log = os.environ.get("FAKE_AGY_LOG")
+if log:
+    with open(log, "w", encoding="utf-8") as h:
+        json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read(),
+                   "update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE"),
+                   "hide": os.environ.get("AGY_CLI_HIDE_ACCOUNT_INFO")}, h)
+mode = os.environ.get("FAKE_AGY_MODE", "ok")
+if mode == "hang":
+    time.sleep(60)
+if mode == "ok":
+    sys.stdout.write(open(os.environ["FAKE_AGY_OK"], encoding="utf-8").read())
+    sys.exit(0)
+sys.stdout.write(open(os.environ["FAKE_AGY_NOAUTH_OUT"], encoding="utf-8").read())
+sys.stderr.write(open(os.environ["FAKE_AGY_NOAUTH_ERR"], encoding="utf-8").read())
+sys.exit(1)
+'''
+
+
+@pytest.fixture
+def fake_agy(tmp_path):
+    script = tmp_path / "fake_agy.py"
+    script.write_text(FAKE_AGY, encoding="utf-8")
+    err = tmp_path / "noauth.err"
+    err.write_bytes(NOAUTH_ERR)
+    env = dict(os.environ, FAKE_AGY_OK=str(FIX / "usage-ok-2026-11-22.json"),
+               FAKE_AGY_NOAUTH_OUT=str(FIX / "usage-noauth-2026-11-22.stdout.json"),
+               FAKE_AGY_NOAUTH_ERR=str(err), FAKE_AGY_LOG=str(tmp_path / "agy.log"))
+
+    def runner(argv, timeout, child):
+        # The real run_agy, on a real process, with the collector's own argv tail and env.
+        return collector.run_agy([sys.executable, str(script)] + argv[1:], timeout, child)
+
+    return env, runner, tmp_path / "agy.log"
+
+
+@pytest.mark.parametrize("mode,outcome", [("ok", "ok"), ("noauth", "auth")])
+def test_a_real_process_end_to_end_tc2240(tmp_path, fake_agy, mode, outcome):
+    env, runner, log = fake_agy
+    env["FAKE_AGY_MODE"] = mode
+    state = tmp_path / "collector"
+    state.mkdir()
+    got, _detail, path = collector.collect(agy="/x/agy", state_dir=str(state), runner=runner,
+                                           clock=lambda: OBSERVED, environ=env)
+    assert got == outcome
+    seen = json.loads(log.read_text(encoding="utf-8"))
+    assert seen["argv"] == ["-p", "/usage", "--output-format", "json", "--print-timeout", "60s"]
+    assert seen["stdin"] == "", "stdin must be /dev/null, never a terminal agy could wait on"
+    assert seen["update"] == "true" and seen["hide"] == "true"
+    assert CANARY not in Path(path).read_text(encoding="utf-8")
+
+
+def test_a_hung_agy_is_killed_at_the_hard_bound_tc2240(tmp_path, fake_agy):
+    env, _runner, _log = fake_agy
+    env["FAKE_AGY_MODE"] = "hang"
+    started = time.monotonic()
+    rc, out, err, why = collector.run_agy([sys.executable, str(tmp_path / "fake_agy.py")], 2, env)
+    assert why == "timeout" and rc is None
+    assert time.monotonic() - started < 30
+    assert collector.classify(rc, out, err, why)[:2] == ("error", "timeout")
+
+
+def test_the_hard_bound_sits_above_agys_own_wait_and_below_the_units_tc2240():
+    unit = (AI_DIR / "homehub-antigravity-usage.service").read_text(encoding="utf-8")
+    timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
+    assert 60 < collector.HARD_TIMEOUT_SECONDS < timeout
+
+
+def test_the_collector_is_lf_stdlib_only_and_says_what_it_implements_tc2240():
+    raw = (AI_DIR / "antigravity_usage_collect.py").read_bytes()
+    assert b"\r" not in raw and raw.startswith(b"#!/usr/bin/env python3\n")
+    imports = set(re.findall(r"^(?:import|from) (\w+)", raw.decode("utf-8"), re.M))
+    assert imports <= {"json", "os", "re", "signal", "subprocess", "sys", "time"}, imports
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TC-2242 / TC-2243 - the feeder's reader and the five gauges (LLR-1732, LLR-1733)
+# ═══════════════════════════════════════════════════════════════════════════
+
+class Hub(object):
+    """The feeder's view of a hub: an account home, the collector's directory, agy."""
+
+    def __init__(self, tmp_path, monkeypatch, signed_in=True, installed=True):
+        self.tmp = tmp_path
+        self.home = tmp_path / "home"
+        self.state = tmp_path / "feeder-state"
+        self.collector_dir = tmp_path / "collector"
+        for d in (self.home, self.state, self.collector_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        self.file = self.collector_dir / "usage.json"
+        self.agy = tmp_path / "bin" / "agy"
+        self.token = self.home / CREDENTIAL
+        monkeypatch.setattr(feeder, "ANTIGRAVITY_USAGE_FILE", str(self.file))
+        monkeypatch.setattr(feeder, "ANTIGRAVITY_AGY", str(self.agy))
+        if signed_in:
+            self.sign_in()
+        if installed:
+            self.agy.parent.mkdir(parents=True, exist_ok=True)
+            self.agy.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    def sign_in(self):
+        self.token.parent.mkdir(parents=True, exist_ok=True)
+        self.token.write_text("token-" + CANARY, encoding="utf-8")
+
+    def collected(self, outcome="ok", detail="ok", usage=USAGE, observed_at=OBSERVED):
+        """The file, written by the collector's OWN record and writer."""
+        collector.write_result(str(self.collector_dir),
+                               collector.result_record(outcome, detail, usage, observed_at))
+
+    def env(self, **extra):
+        env = {"AI_USAGE_ENABLED": "true", "AI_USAGE_USER": "108000000000000000001",
+               "AI_USAGE_STATE_FILE": str(self.state / "usage-state.json"),
+               "AI_USAGE_SOURCES": "antigravity", "STATE_DIRECTORY": str(self.state),
+               "HOME": str(self.home), "_identity": "108000000000000000001",
+               "_feed_url": "http://127.0.0.1:8787/api/feed", "PATH": os.environ.get("PATH", "")}
+        env.update(extra)
+        return env
+
+    def cycle(self, now=NOW, **extra):
+        env = self.env(**extra)
+        rec = ts.Recorder()
+        posted, failures = feeder.run_cycle(env, now=now, poster=rec)
+        return env, rec, posted, failures
+
+
+def test_the_observed_answer_becomes_five_gauges_keyed_on_bucket_ids_tc2243():
+    readings, problems = feeder.parse_antigravity_usage(USAGE, NOW, OBSERVED)
+    assert problems == []
+    assert sorted(readings) == sorted(IDS.values())
+    f = fractions()
+    for bucket_id, key in IDS.items():
+        reading = readings[key]
+        assert reading.percent == pytest.approx((1 - f[bucket_id]) * 100, abs=1e-9), bucket_id
+        assert reading.observed_at == OBSERVED
+    assert readings["ai-usage-antigravity-weekly"].percent == pytest.approx(21.79057002067566)
+    assert readings["ai-usage-antigravity-weekly"].window_end == _utc("2026-11-28T23:17:27Z")
+    assert readings["ai-usage-antigravity-weekly"].window_seconds == 7 * 24 * 3600
+    assert readings["ai-usage-antigravity-session"].window_end == _utc("2026-11-22T21:50:05Z")
+    assert readings["ai-usage-antigravity-session"].window_seconds == 5 * 3600
+    assert readings["ai-usage-antigravityargon-weekly"].percent == 0.0
+
+
+def test_ids_decide_not_names_or_group_order_tc2243():
+    """Swap every display name and reverse the groups: the gauges do not move."""
+    def scramble(by_id, groups):
+        for group in groups:
+            group["name"] = "Something Else"
+            for bucket in group["buckets"]:
+                bucket["name"] = "Weekly Limit Remaining"
+        groups.reverse()
+    readings, _ = feeder.parse_antigravity_usage(usage_with(scramble), NOW, OBSERVED)
+    base, _ = feeder.parse_antigravity_usage(USAGE, NOW, OBSERVED)
+    assert {k: r.percent for k, r in readings.items()} == {k: r.percent for k, r in base.items()}
+    # ...and each id lands on ITS gauge: give every bucket a distinct fraction.
+    distinct = {"gemini-5h": 0.9, "gemini-weekly": 0.8, "3p-5h": 0.7, "3p-weekly": 0.6,
+                "gemini-argon-wtu-weekly": 0.5}
+
+    def mark(by_id, groups):
+        for bucket_id, value in distinct.items():
+            by_id[bucket_id]["remaining_fraction"] = value
+    readings, _ = feeder.parse_antigravity_usage(usage_with(mark), NOW, OBSERVED)
+    for bucket_id, value in distinct.items():
+        assert readings[IDS[bucket_id]].percent == pytest.approx((1 - value) * 100), bucket_id
+
+
+@pytest.mark.parametrize("field,value", [
+    ("window", "5h"), ("window", "weekly-ish"), ("window", None),
+    ("remaining_fraction", 1.5), ("remaining_fraction", -0.01), ("remaining_fraction", float("nan")),
+    ("remaining_fraction", True), ("remaining_fraction", "0.5"), ("remaining_fraction", None),
+    ("reset_time", "next week"), ("reset_time", None), ("reset_time", "2026-11-01T00:00:00Z"),
+])
+def test_a_refused_bucket_is_a_missing_reading_and_only_that_one_tc2243(field, value):
+    def edit(by_id, groups):
+        by_id["gemini-weekly"][field] = value
+    readings, problems = feeder.parse_antigravity_usage(usage_with(edit), NOW, OBSERVED)
+    assert "ai-usage-antigravity-weekly" not in readings
+    assert len(readings) == 4 and len(problems) == 1 and "gemini-weekly" in problems[0]
+
+
+def test_a_bucket_named_twice_is_refused_tc2243():
+    def twice(by_id, groups):
+        groups[1]["buckets"].append(dict(by_id["gemini-weekly"], remaining_fraction=0.1))
+    readings, problems = feeder.parse_antigravity_usage(usage_with(twice), NOW, OBSERVED)
+    assert "ai-usage-antigravity-weekly" not in readings and "twice" in problems[0]
+
+
+def test_an_absent_optional_argon_bucket_is_not_a_problem_but_a_required_one_is_tc2243():
+    readings, problems = feeder.parse_antigravity_usage(usage_with(drop("gemini-argon-wtu-weekly")),
+                                                         NOW, OBSERVED)
+    assert len(readings) == 4 and problems == []
+    readings, problems = feeder.parse_antigravity_usage(usage_with(drop("3p-weekly")), NOW, OBSERVED)
+    assert "ai-usage-antigravity3p-weekly" not in readings and "3p-weekly" in problems[0]
+
+
+def test_optional_is_argon_and_only_argon_tc2243():
+    specs = [s for s in feeder.GAUGE_SPECS if s.source == "antigravity"]
+    assert sorted(s.key for s in specs) == sorted(IDS.values())
+    assert [s.key for s in specs if s.optional] == ["ai-usage-antigravityargon-weekly"]
+    for spec in specs:
+        assert spec.icon == "\U0001FA90" and len(spec.label) <= feeder.RUNE_LIMIT
+        assert spec.label.startswith("Antigravity ")
+
+
+def test_an_answer_with_no_usable_bucket_is_a_failure_not_all_clear_tc2243():
+    with pytest.raises(feeder.SourceFailure):
+        feeder.parse_antigravity_usage({"groups": []}, NOW, OBSERVED)
+    with pytest.raises(feeder.SourceFailure):
+        feeder.parse_antigravity_usage({"groups": "x"}, NOW, OBSERVED)
+
+
+def test_a_full_cycle_posts_the_five_gauges_at_the_collectors_stamp_tc2243(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected()
+    env, rec, posted, failures = hub.cycle()
+    assert failures == [] and not env.get("_notes")
+    bodies = rec.by_id()
+    assert sorted(bodies) == sorted(IDS.values())
+    assert all(fresh and ok for _key, fresh, ok in posted)
+    f = fractions()
+    for bucket_id, key in IDS.items():
+        body = bodies[key]
+        # REMAINING on the wire: exactly what agy said, as a percent.
+        assert body["value"] == pytest.approx(f[bucket_id] * 100, abs=1e-9), key
+        # stamped when agy read it, never with the feeder's own clock
+        assert body["observed_at"] == feeder.rfc3339_utc(OBSERVED) != feeder.rfc3339_utc(NOW)
+        assert body["icon"] == "\U0001FA90" and body["direction"] == "down"
+    assert bodies["ai-usage-antigravity-weekly"]["window"]["kind"] == "weekly"
+    assert bodies["ai-usage-antigravity-session"]["window"]["kind"] == "daily"
+    # The state keeps the collector's stamp too, so a later failure reposts it honestly.
+    state = json.loads((hub.state / "usage-state.json").read_text(encoding="utf-8"))
+    assert state["ai-usage-antigravity-weekly"]["observed_at"] == OBSERVED
+    assert "token" not in json.dumps(state).lower() and CANARY not in json.dumps(state)
+
+
+def test_a_missing_bucket_posts_unavailable_never_a_fresh_0_or_100_tc2243(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected(usage=usage_with(drop("gemini-weekly")))
+    env, rec, posted, failures = hub.cycle()
+    body = rec.by_id()["ai-usage-antigravity-weekly"]
+    assert "observed_at" not in body, "never measured: stale on arrival"
+    assert dict((k, fresh) for k, fresh, _ok in posted)["ai-usage-antigravity-weekly"] is False
+    assert any("gemini-weekly" in n for n in env["_notes"])
+    assert failures == []
+    # With history: the last REAL reading at the stamp it was true -- not a new number.
+    hub2 = Hub(tmp_path / "b", monkeypatch)
+    hub2.collected()
+    hub2.cycle(now=NOW)
+    hub2.collected(usage=usage_with(drop("gemini-weekly")), observed_at=OBSERVED + 300)
+    _env, rec, posted, _f = hub2.cycle(now=NOW + 300)
+    body = rec.by_id()["ai-usage-antigravity-weekly"]
+    assert body["observed_at"] == feeder.rfc3339_utc(OBSERVED)
+    assert body["value"] == pytest.approx(fractions()["gemini-weekly"] * 100)
+    assert rec.by_id()["ai-usage-antigravity-session"]["observed_at"] == feeder.rfc3339_utc(OBSERVED + 300)
+
+
+def test_argon_never_seen_is_not_posted_and_once_seen_keeps_being_posted_tc2243(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected(usage=usage_with(drop("gemini-argon-wtu-weekly")))
+    _env, rec, _p, failures = hub.cycle()
+    assert "ai-usage-antigravityargon-weekly" not in rec.by_id() and failures == []
+    hub.collected(observed_at=OBSERVED + 120)
+    _env, rec, _p, _f = hub.cycle(now=NOW + 120)
+    assert "observed_at" in rec.by_id()["ai-usage-antigravityargon-weekly"]
+    hub.collected(usage=usage_with(drop("gemini-argon-wtu-weekly")), observed_at=OBSERVED + 240)
+    _env, rec, posted, _f = hub.cycle(now=NOW + 240)
+    assert "ai-usage-antigravityargon-weekly" in rec.by_id(), "a pool that disappears goes stale in plain sight"
+    assert dict((k, fresh) for k, fresh, _ok in posted)["ai-usage-antigravityargon-weekly"] is False
+
+
+def test_never_signed_in_is_login_owed_and_quiet_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch, signed_in=False)
+    env, rec, posted, failures = hub.cycle()
+    assert failures == [] and len(env["_notes"]) == 1 and "login owed" in env["_notes"][0]
+    assert posted and all(fresh is False for _k, fresh, _ok in posted)
+    assert all("observed_at" not in b for b in rec.bodies)
+
+
+def test_not_installed_yet_is_quiet_and_names_the_provisioner_key_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch, installed=False)
+    clis = tmp_path / "clis"
+    clis.mkdir()
+    (clis / "state.json").write_text(json.dumps({"clis": {"agy": {"pending": {"reason": "download in progress"}}}}),
+                                     encoding="utf-8")
+    env, _rec, _p, failures = hub.cycle(AI_CLIS_STATE_DIR=str(clis))
+    assert failures == []
+    assert "antigravity: not installed yet (provisioning: download in progress)" in env["_notes"]
+
+
+def test_signed_in_but_never_collected_is_a_loud_failure_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    _env, _rec, posted, failures = hub.cycle()
+    assert any("collector has written no reading" in f for f in failures), failures
+    assert all(fresh is False for _k, fresh, _ok in posted)
+
+
+@pytest.mark.parametrize("label,setup,words", [
+    ("collector error", dict(outcome="error", detail="timeout"), "last run failed"),
+    ("stale", dict(observed_at=NOW - feeder.ANTIGRAVITY_MAX_AGE_SECONDS - 1), "old"),
+    ("future", dict(observed_at=NOW + feeder.MAX_CLOCK_SKEW_SECONDS + 5), "future"),
+    ("stale auth", dict(outcome="auth", detail="auth-answer",
+                        observed_at=NOW - feeder.ANTIGRAVITY_MAX_AGE_SECONDS - 1), "old"),
+])
+def test_an_error_or_an_old_file_is_a_plain_failure_not_auth_tc2242(tmp_path, monkeypatch, label, setup, words):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected(**setup)
+    env, rec, posted, failures = hub.cycle()
+    assert any(words in f for f in failures), failures
+    assert not any("authentication failure" in f for f in failures), failures
+    assert all(fresh is False for _k, fresh, _ok in posted)
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"[]", json.dumps({"schema": 2}).encode(),
+                                 json.dumps({"schema": 1, "observed_at": "now", "outcome": "ok"}).encode(),
+                                 json.dumps({"schema": 1, "observed_at": OBSERVED, "outcome": "maybe"}).encode(),
+                                 b"{" + b" " * (300 * 1024) + b"}"],
+                         ids=["text", "list", "schema-2", "stamp-text", "outcome-unknown", "oversized"])
+def test_a_malformed_file_is_a_plain_failure_tc2242(tmp_path, monkeypatch, raw):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.file.write_bytes(raw)
+    _env, _rec, posted, failures = hub.cycle()
+    assert failures and not any("authentication failure" in f for f in failures), failures
+    assert all(fresh is False for _k, fresh, _ok in posted)
+
+
+def test_auth_from_the_collector_greys_the_rings_once_confirmed_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected()
+    hub.cycle(now=NOW)                                         # a real reading first
+    t = NOW
+    lines, said = [], []
+    for step in range(12):                                     # one feeder read a minute
+        t += 60
+        hub.collected(outcome="auth", detail="auth-answer", observed_at=t - 30)
+        _env, rec, _p, failures = hub.cycle(now=t)
+        lines += [f for f in failures if "authentication failure" in f]
+        said += failures
+        if step == 0:
+            # Not yet confirmed: the last real reading stays at the stamp it was true.
+            assert rec.by_id()["ai-usage-antigravity-weekly"]["observed_at"] == feeder.rfc3339_utc(OBSERVED)
+    assert lines and "CONFIRMED" not in lines[0] and "CONFIRMED" in lines[-1]
+    assert lines[0].startswith("antigravity: authentication failure, attempt 1")
+    # Confirmed: every gauge of the source carries the never-measured body.
+    assert len(rec.bodies) == 5 and all("observed_at" not in b for b in rec.bodies), rec.bodies
+    # What the journal says is the collector's fixed wording, and nothing agy printed.
+    assert any("agy reports the sign-in is not valid (%s)" % collector.DETAILS["auth-answer"] in f
+               for f in said), said
+
+
+def test_the_login_moved_aside_is_an_authentication_failure_tc2242(tmp_path, monkeypatch):
+    """The Owner's dead-login drill: the collector's own gate then SKIPS agy, so the
+    feeder is the only place the removal can be seen."""
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected()
+    hub.token.unlink()
+    _env, _rec, _p, failures = hub.cycle()
+    assert any("the sign-in at %s is gone" % hub.token in f for f in failures), failures
+    assert any(f.startswith("antigravity: authentication failure, attempt 1") for f in failures), failures
+    assert CANARY not in " ".join(failures)
+
+
+def test_the_feeder_never_runs_agy_and_never_opens_the_login_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected()
+
+    def forbidden(*a, **k):
+        raise AssertionError("the feeder started a process: %r" % (a[:1],))
+
+    monkeypatch.setattr(feeder.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(feeder.subprocess, "run", forbidden)
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: (opened.append(str(p)), real_open(p, *a, **k))[1])
+    readings = feeder.read_antigravity(hub.env(_now=NOW))
+    assert len(readings) == 5
+    assert not [p for p in opened if "antigravity-oauth-token" in p], opened
+
+
+def test_the_stale_bound_is_three_collector_periods_and_the_timer_says_so_tc2241():
+    secs = _sections((AI_DIR / "homehub-antigravity-usage.timer").read_text(encoding="utf-8"))["Timer"]
+    timer = dict(l.split("=", 1) for l in secs)
+    period = _seconds(timer["OnUnitActiveSec"])
+    assert period == feeder.ANTIGRAVITY_COLLECT_PERIOD_SECONDS == 300
+    worst = period + _seconds(timer["RandomizedDelaySec"]) + _seconds(timer["AccuracySec"]) \
+        + collector.HARD_TIMEOUT_SECONDS
+    # one missed run is not news; the bound is about three periods, never a day
+    assert 2 * worst <= feeder.ANTIGRAVITY_MAX_AGE_SECONDS <= 4 * period
+    # and agy does not run every minute
+    assert period >= 5 * 60
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TC-2241 - the collector's unit, timer and setup (LLR-1731)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _sections(text):
+    out, cur = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = line[1:-1]
+            out.setdefault(cur, [])
+        elif cur is not None:
+            out[cur].append(line)
+    return out
+
+
+def _seconds(value):
+    m = re.fullmatch(r"(\d+)(s|min)?", value.strip())
+    assert m, value
+    return int(m.group(1)) * (60 if m.group(2) == "min" else 1)
+
+
+# The usage feeder's sandbox, the reference (plan: "every hardening property of
+# homehub-ai-usage.service").
+HARDENING = ("NoNewPrivileges", "ProtectHome", "ProtectSystem", "PrivateTmp", "PrivateDevices",
+             "ProtectKernelTunables", "ProtectKernelModules", "ProtectControlGroups", "RestrictSUIDSGID",
+             "RestrictNamespaces", "LockPersonality", "CapabilityBoundingSet", "AmbientCapabilities",
+             "SystemCallFilter", "SystemCallErrorNumber", "UMask", "StateDirectoryMode")
+
+
+def test_the_collector_unit_keeps_every_line_of_the_feeders_hardening_tc2241():
+    feeder_unit = _sections((AI_DIR / "homehub-ai-usage.service").read_text(encoding="utf-8"))["Service"]
+    unit = _sections((AI_DIR / "homehub-antigravity-usage.service").read_text(encoding="utf-8"))
+    service = unit["Service"]
+    for key in HARDENING:
+        want = [l for l in feeder_unit if l.startswith(key + "=")]
+        got = [l for l in service if l.startswith(key + "=")]
+        assert want and got == want, (key, want, got)
+    assert "StateDirectory=homehub-ai-antigravity" in service
+    assert "WorkingDirectory=/var/lib/homehub-ai-antigravity" in service
+    for line in ("Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true", "Environment=AGY_CLI_HIDE_ACCOUNT_INFO=true",
+                 "Environment=PATH=/usr/local/bin:/usr/bin:/bin", "Type=oneshot", "Restart=no"):
+        assert line in service, line
+    # The account, HOME and the ONE writable home path come from the drop-in only.
+    assert not [l for l in service if l.startswith(("User=", "Group=", "ReadWritePaths=", "EnvironmentFile="))]
+    # The CLI gate: one ExecCondition, in [Service], and no Condition*=| anywhere.
+    gates = [l for l in service if l.startswith("ExecCondition=")]
+    assert gates == ["ExecCondition=+/bin/sh -c '[ -e \"$$1\" ] || [ -L \"$$1\" ]' gate /usr/local/bin/agy"]
+    assert not [l for sec in unit.values() for l in sec if l.startswith("Condition")]
+    assert [l for l in service if l.startswith("ExecStart=")] == [
+        "ExecStart=/usr/bin/python3 /opt/homehub/stack/ai-usage/antigravity_usage_collect.py"]
+    assert collector.DEFAULT_STATE_DIR == "/var/lib/homehub-ai-antigravity"
+    assert feeder.ANTIGRAVITY_USAGE_FILE == collector.DEFAULT_STATE_DIR + "/" + collector.RESULT_NAME
+
+
+def test_the_units_are_lf_and_the_timer_is_installed_not_the_service_tc2241():
+    for name in ("homehub-antigravity-usage.service", "homehub-antigravity-usage.timer"):
+        assert b"\r" not in (AI_DIR / name).read_bytes(), name
+    parser = configparser.ConfigParser(strict=False, interpolation=None)
+    parser.read_string((AI_DIR / "homehub-antigravity-usage.timer").read_text(encoding="utf-8"))
+    assert parser["Install"]["WantedBy"] == "timers.target"
+
+
+def test_setup_installs_the_collector_for_the_source_and_removes_it_without_tc2241(tmp_path):
+    sandbox_state = (tmp_path / "sandbox" / "var-lib-antigravity").as_posix()
+    done, units, calls = ts.run_setup(tmp_path, "claude,codex,antigravity,opencode",
+                                      extra_env={"AI_USAGE_ANTIGRAVITY_STATE_DIR": sandbox_state,
+                                                 "AI_CLI_SKIP_STATUS": "1"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (units / "homehub-antigravity-usage.service").read_bytes() == \
+        (AI_DIR / "homehub-antigravity-usage.service").read_bytes()
+    assert (units / "homehub-antigravity-usage.timer").exists()
+    dropin = _sections((units / "homehub-antigravity-usage.service.d" / "10-account.conf").read_text(encoding="utf-8"))
+    service = dropin["Service"]
+    assert "User=homehub-ai" in service and "Group=homehub-ai" in service
+    assert "Environment=HOME=/home/homehub-ai" in service
+    assert [l for l in service if l.startswith("ReadWritePaths=")] == ["ReadWritePaths=-/home/homehub-ai/.gemini"]
+    gates = [l for l in service if l.startswith("ExecCondition=")]
+    assert len(gates) == 1 and gates[0].endswith(" gate /home/homehub-ai/" + CREDENTIAL), gates
+    assert gates[0].startswith("ExecCondition=+/bin/sh -c ")
+    assert "enable --now homehub-antigravity-usage.timer" in calls
+    assert not [c for c in calls if "homehub-antigravity-usage.service" in c and c.startswith("enable")]
+    assert Path(sandbox_state).is_dir(), "the sign-in's working directory exists before any run"
+    # The Gemini keeper is NOT part of this source (D5: Gemini is a separate, retiring source).
+    assert not (units / "homehub-gemini-refresh.timer").exists()
+    # Dropping the source takes the collector with it.
+    done, units, calls = ts.run_setup(tmp_path, "claude,codex,opencode",
+                                      extra_env={"AI_USAGE_ANTIGRAVITY_STATE_DIR": sandbox_state,
+                                                 "AI_CLI_SKIP_STATUS": "1"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (units / "homehub-antigravity-usage.service").exists()
+    assert not (units / "homehub-antigravity-usage.timer").exists()
+    assert not (units / "homehub-antigravity-usage.service.d").exists()
+    assert "disable --now homehub-antigravity-usage.timer" in calls
+
+
+def test_a_box_that_never_named_the_source_gets_nothing_of_it_tc2241(tmp_path):
+    done, units, calls = ts.run_setup(tmp_path, "codex,claude,opencode", extra_env={"AI_CLI_SKIP_STATUS": "1"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not list(units.glob("homehub-antigravity-usage*"))
+    assert not [c for c in calls if c.startswith("enable") and "antigravity" in c]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TC-2245 - the status step knows the source and its CLI (LLR-1735)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _antigravity_box(tmp_path, installed=True):
+    status = json.loads(json.dumps(ti.ALL_INSTALLED))
+    status["clis"]["agy"] = {"installed": installed, "identity": "agy-id" if installed else None,
+                             "version": "1.5.14" if installed else None,
+                             "link_target": "/usr/local/bin/agy" if installed else None,
+                             "activation_state": "committed" if installed else None,
+                             "pending_reason": None if installed else "download in progress"}
+    if not installed:
+        status["provisioning"] = "incomplete"
+    return ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=antigravity", "AI_USAGE_USER_ACCOUNT=alice"],
+                  status=status)
+
+
+def test_status_owes_the_antigravity_login_with_the_agy_recipe_tc2245(tmp_path):
+    box = _antigravity_box(tmp_path)
+    out = ti._status(box)
+    assert "login antigravity: login owed" in out
+    assert "LOGINS OWED: antigravity (login owed)" in out
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE=true AGY_CLI_HIDE_ACCOUNT_INFO=true" in out
+    assert "cd /var/lib/homehub-ai-antigravity 2>/dev/null || cd ~; exec /usr/local/bin/agy" in out
+    assert "agy 1.5.14: installed, operation not yet verified" in out
+
+
+def test_status_verifies_antigravity_through_any_of_its_three_providers_tc2245(tmp_path):
+    box = _antigravity_box(tmp_path)
+    box.cred("alice", CREDENTIAL, "token-" + CANARY)
+    out = ti._status(box)
+    assert "login antigravity: credential present (not verified)" in out and CANARY not in out
+    box.journal({"gauges": [("ai-usage-antigravity3p-weekly", "live"),
+                            ("ai-usage-antigravity-weekly", "UNAVAILABLE")]})
+    out = ti._status(box)
+    assert "login antigravity: verified" in out and "agy 1.5.14: consumer operation verified" in out
+    assert "LOGINS OWED: none" in out
+
+
+def test_status_says_agy_is_being_provisioned_tc2245(tmp_path):
+    out = ti._status(_antigravity_box(tmp_path, installed=False))
+    assert "agy: being provisioned (download in progress)" in out

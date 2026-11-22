@@ -110,7 +110,7 @@ def as_account(*cmd):
 # --- what the box is configured to need --------------------------------------
 
 USAGE_CLI = {"claude": "claude", "claude2": "claude", "codex": "codex",
-             "gemini": "gemini", "opencode": "opencode"}
+             "gemini": "gemini", "opencode": "opencode", "antigravity": "agy"}
 # (source, knob, supported path under HOME)
 USAGE_KNOBS = {
     "claude": ("AI_USAGE_CLAUDE_CREDENTIALS", HOME + "/.claude/.credentials.json"),
@@ -118,6 +118,12 @@ USAGE_KNOBS = {
     "gemini": ("AI_USAGE_GEMINI_CREDENTIALS", HOME + "/.gemini/oauth_creds.json"),
     "opencode": ("AI_USAGE_OPENCODE_AUTH", HOME + "/.local/share/opencode/auth.json"),
 }
+# Antigravity has NO knob: agy decides where its login lives (a file, on a box
+# with no keyring: measured 2026-11-22), and only its collector reads it, as the
+# same account, from that one place. Its collector's state directory is the
+# sign-in's working directory (homehub-antigravity-usage.service).
+ANTIGRAVITY_CREDENTIAL = HOME + "/.gemini/antigravity-cli/antigravity-oauth-token"
+ANTIGRAVITY_STATE_DIR = "/var/lib/homehub-ai-antigravity"
 
 
 def enabled_openai_or_anthropic():
@@ -164,6 +170,11 @@ for src in sources:
         checks.append(dict(label="codex (usage)", cli="codex", knob=None,
                            path=CODEX_USAGE_HOME + "/auth.json", default=None,
                            kind="codex-usage", source="codex"))
+        continue
+    if src == "antigravity":
+        checks.append(dict(label="antigravity", cli="agy", knob=None,
+                           path=ANTIGRAVITY_CREDENTIAL, default=None,
+                           kind="antigravity", source="antigravity"))
         continue
     knob, default = USAGE_KNOBS[src]
     checks.append(dict(label=src, cli=cli, knob=knob, path=ENV.get(knob, ""),
@@ -398,6 +409,10 @@ def recipe(check, reason):
         return base + "sh -c 'cd ~ && /usr/local/bin/opencode auth login'"
     if kind == "gemini":
         return (base + "NO_BROWSER=true sh -c 'cd ~ && /usr/local/bin/gemini'")
+    if kind == "antigravity":
+        # gauge_login.py login antigravity is the guided form of the same run.
+        return (base + "AGY_CLI_DISABLE_AUTO_UPDATE=true AGY_CLI_HIDE_ACCOUNT_INFO=true "
+                + "sh -c 'cd %s 2>/dev/null || cd ~; exec /usr/local/bin/agy'" % ANTIGRAVITY_STATE_DIR)
     return None
 
 

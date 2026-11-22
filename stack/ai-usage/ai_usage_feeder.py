@@ -74,6 +74,26 @@ Two readers were added 2026-10-11 (plan R2, docs/GAUGE_RINGS_AND_SLEEP_PLAN):
             still unproven. Unlike the three observed sources above it fails
             closed on anything it does not recognise.
 
+One reader was added 2026-11-22 (HomeHub docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md):
+
+  antigravity  NOT A CALL AT ALL. `agy -p /usage --output-format json` is run by
+            homehub-antigravity-usage.service (antigravity_usage_collect.py),
+            a separate unit that may write agy's own state in ~/.gemini; this
+            feeder only READS the file that collector leaves, and so never runs
+            agy and never touches a Google token (SR-021). The answer's shape
+            was OBSERVED on the dev PC and on the hub 2026-11-22 (agy 1.5.14):
+              {"status":"SUCCESS", ..., "command":{"name":"usage","data":{
+                "groups":[{"name":"Gemini Models","buckets":[
+                  {"id":"gemini-weekly","window":"weekly",
+                   "remaining_fraction":0.782,"reset_time":"2026-11-28T23:17:27Z"},
+                  {"id":"gemini-5h","window":"5h", ...}]},
+                 {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly",...},
+                                                            {"id":"3p-5h",...}]},
+                 {"name":"Gemini 4 Argon","buckets":[
+                  {"id":"gemini-argon-wtu-weekly","window":"weekly",...}]}]}}}
+            One source, three pools, five gauges, keyed on bucket IDS
+            (ANTIGRAVITY_BUCKETS), never on the display names.
+
 THE FOUR ACCEPTANCE PROPERTIES, each with the symbol that enforces it:
   1. never writes a vendor credential file  -> `open_for_write`
   2. a failing source posts "unavailable", never a green gauge
@@ -494,18 +514,31 @@ class Reading(object):
     A Reading is what a source RETURNS; a gauge is what we POST. Keeping them
     apart is what lets `build_post` treat "no reading" as one case rather than
     scattering the unavailable path through three parsers.
+
+    `observed_at` is when the number was TRUE, and it is None for every reader
+    that asks the vendor itself during the cycle: the number is then true NOW,
+    and the cycle's own clock stamps it. Only a reader whose number was taken by
+    SOMEONE ELSE earlier sets it -- the Antigravity reader, whose collector ran
+    `agy` up to a few minutes before this cycle -- and the gauge then carries
+    that earlier instant, never `now`: restamping a five-minute-old number as
+    current is the fabricated freshness `build_post` exists to prevent.
     """
 
-    __slots__ = ("percent", "window_end", "window_seconds")
+    __slots__ = ("percent", "window_end", "window_seconds", "observed_at")
 
-    def __init__(self, percent, window_end, window_seconds):
+    def __init__(self, percent, window_end, window_seconds, observed_at=None):
         self.percent = percent
         self.window_end = window_end            # epoch seconds, or None
         self.window_seconds = window_seconds    # window length, or None
+        self.observed_at = observed_at          # epoch seconds, or None = this cycle
 
     def __repr__(self):
-        return "Reading(percent=%r, window_end=%r, window_seconds=%r)" % (
-            self.percent, self.window_end, self.window_seconds)
+        return "Reading(percent=%r, window_end=%r, window_seconds=%r, observed_at=%r)" % (
+            self.percent, self.window_end, self.window_seconds, self.observed_at)
+
+    def stamp(self, now):
+        """When this number was true: its own `observed_at`, else this cycle's `now`."""
+        return now if self.observed_at is None else self.observed_at
 
 
 class GaugeSpec(object):
@@ -1080,6 +1113,232 @@ def parse_gemini_quota(payload, now, models=()):
     return {GEMINI_GAUGE_KEY: Reading(check_percent(consumed, "gemini"), end, length)}
 
 
+# ── Antigravity: the collector's file, never `agy` itself ───────────────────
+#
+# Google stopped serving Google AI Pro / Ultra through Gemini CLI on 2026-06-18
+# and moved them to the Antigravity CLI, `agy`. Its `/usage` answer is three
+# POOLS ("groups"), each with its own week and, for two of them, a 5-hour limit;
+# the shape is quoted in the module header and in README.md ("Antigravity").
+#
+# WHO RUNS agy. Not this feeder: `agy` must write its own state (and, when it
+# refreshes, its token) under ~/.gemini, which this unit's ProtectHome=read-only
+# forbids, and SR-021 says the feeder never touches a Google token. So
+# homehub-antigravity-usage.service runs antigravity_usage_collect.py every five
+# minutes, as the same account, with write access to ~/.gemini and to its own
+# StateDirectory only, and leaves ONE file:
+#   {"schema":1, "observed_at":<epoch>, "outcome":"ok"|"auth"|"error",
+#    "detail":<one of the collector's fixed strings>, "usage":<command.data>|null}
+# This reader turns that file into readings. It never opens the token file: it
+# only asks whether something is at its path (`path_absent`, lstat).
+#
+# THE FILE IS INPUT, NOT MEMORY, exactly as the state file is: every field is
+# re-checked here, and a reading older than ANTIGRAVITY_MAX_AGE_SECONDS is a
+# failure -- a collector that has stopped must not leave three rings green.
+ANTIGRAVITY_USAGE_FILE = "/var/lib/homehub-ai-antigravity/usage.json"
+# Where agy 1.5.14 keeps its login on a box with no keyring: a FILE, mode 0600
+# (measured on the hub 2026-11-22, phase 0). Relative to the account's home.
+ANTIGRAVITY_CREDENTIAL = ".gemini/antigravity-cli/antigravity-oauth-token"
+# The provisioner's managed link (ai-clis.manifest.tsv row `agy`).
+ANTIGRAVITY_AGY = "/usr/local/bin/agy"
+# The collector's period: homehub-antigravity-usage.timer's OnUnitActiveSec
+# (tests/test_antigravity_usage.py reads the timer and holds the two equal).
+ANTIGRAVITY_COLLECT_PERIOD_SECONDS = 300
+# "About three collector periods": one missed run (a slow agy, a reboot) is not
+# news, three in a row are. The extra minute covers the timer's own jitter and
+# the run itself; the test holds this above two whole worst-case periods.
+ANTIGRAVITY_MAX_AGE_SECONDS = 3 * ANTIGRAVITY_COLLECT_PERIOD_SECONDS + 60
+ANTIGRAVITY_FILE_MAX_BYTES = 256 * 1024
+ANTIGRAVITY_SCHEMA = 1
+# The planet: no panel brand mark is keyed on it (OfficeWallNaglight
+# js/gauge-brand.js), so the ring's mark comes from the provider id and the
+# derived `gaugeRings` slot, never from the icon.
+ANTIGRAVITY_ICON = "\U0001FA90"
+# A bucket's `window` word -> its length. A bucket whose word is not the one its
+# id implies is REFUSED rather than re-sized.
+ANTIGRAVITY_WINDOWS = {"weekly": 7 * 24 * 3600, "5h": 5 * 3600}
+# (bucket id, the window it must name, gauge key, label, optional).
+#
+# KEYED ON THE BUCKET ID, never on the group's display name ("Gemini Models")
+# or the bucket's ("Weekly Limit Remaining"): those are prose and two of the
+# five share a name. The ids are not a documented API either -- Google changed
+# these pools twice in 2026 -- so a missing id is a missing reading, never 0 %.
+#
+# THE PROVIDER IS IN THE GAUGE ID, one per POOL: `antigravity` (the Gemini
+# pool), `antigravity3p` (Claude and GPT), `antigravityargon`. The panel groups
+# rings by `/^ai-usage-([a-z0-9]+)(?:-|$)/`, and the pools never share a reset
+# (each week starts at its own first use), so each needs its own ring rather
+# than a band inside one. The 5-hour gauges ride on the wire, off the wall, as
+# Claude's session gauge does (Owner ruling 2026-09-12: a ring draws its
+# provider's longest window).
+#
+# WHICH ARE OPTIONAL (GaugeSpec.optional: posted only once the vendor has named
+# them). The Gemini pool and the Claude+GPT pool, both windows each, are what
+# the Owner's Pro plan reports and what Google's own answer says every group
+# carries ("models share a weekly limit and a 5-hour limit"): if one goes
+# missing that is news, so it must read unavailable rather than vanish. ARGON IS
+# OPTIONAL because its existence is the plan's: Google's own text in the same
+# answer is "For paid Pro plans, Argon quota is separate. Higher Argon quota
+# (included as part of the larger Gemini quota bucket) is available on Ultra
+# plans" -- on Ultra there is no Argon bucket at all, and a ring that read
+# "unavailable" every cycle forever would teach the household to ignore the
+# word. Once seen it keeps being posted, so an Argon pool that disappears from a
+# Pro plan still goes stale in plain sight.
+ANTIGRAVITY_BUCKETS = (
+    ("gemini-5h", "5h", "ai-usage-antigravity-session", "Antigravity Gemini 5h", False),
+    ("gemini-weekly", "weekly", "ai-usage-antigravity-weekly", "Antigravity Gemini weekly", False),
+    ("3p-5h", "5h", "ai-usage-antigravity3p-session", "Antigravity Claude+GPT 5h", False),
+    ("3p-weekly", "weekly", "ai-usage-antigravity3p-weekly", "Antigravity Claude+GPT weekly", False),
+    ("gemini-argon-wtu-weekly", "weekly", "ai-usage-antigravityargon-weekly",
+     "Antigravity Argon weekly", True),
+)
+
+
+def antigravity_reading(bucket, window, now, observed_at, where):
+    """One `/usage` bucket -> a Reading, or SourceFailure. Pure.
+
+    Contract:
+      Inputs:  bucket: the bucket object as agy wrote it; window: the window
+               word its id implies ("weekly" | "5h"); now: this cycle's clock;
+               observed_at: when the collector read it (epoch seconds);
+               where: str for the message.
+      Outputs: Reading(consumed percent, reset epoch, window seconds,
+               observed_at). Consumed = (1 - remaining_fraction) * 100.
+      Raises:  SourceFailure for a `window` other than `window`, a
+               remaining_fraction that is not a finite number in 0..1 (a bool
+               is not a number), an unparseable reset_time, and a window
+               `check_window` refuses.
+
+    `remaining_fraction` is REMAINING (Google's name, and the measured values
+    fall as quota is spent: Argon 0.9899 -> 0.9797 across one call, 2026-11-22);
+    the Reading holds CONSUMED percent like every other source, so it is
+    inverted here, once, and `build_gauge` inverts it back for the wire.
+
+    A remaining figure may RISE without a reset (measured 2026-11-22) and an
+    unused pool's reset is "one window from now" on every read: both are
+    accepted as they come. Neither is an error, and neither is smoothed.
+
+    Implements: SR-197, LLR-1733
+    """
+    named = bucket.get("window")
+    if named != window:
+        raise SourceFailure("%s: window %r, expected %r" % (where, named, window))
+    fraction = bucket.get("remaining_fraction")
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) \
+            or not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+        raise SourceFailure("%s: remaining_fraction is not a number in 0..1: %r"
+                            % (where, fraction))
+    consumed = check_percent((1.0 - float(fraction)) * 100.0, where)
+    reset = bucket.get("reset_time")
+    window_end, window_seconds = check_window(
+        None if reset is None else parse_iso8601_utc(reset, where),
+        ANTIGRAVITY_WINDOWS[window], now, where)
+    return Reading(consumed, window_end, window_seconds, observed_at=observed_at)
+
+
+def parse_antigravity_usage(usage, now, observed_at):
+    """agy's `command.data` -> ({gauge key: Reading}, [problem]). Pure.
+
+    Contract:
+      Inputs:  usage: the collector's `usage` (agy's command.data);
+               now: this cycle's clock; observed_at: the collector's stamp.
+      Outputs: one Reading per ANTIGRAVITY_BUCKETS row whose bucket is present
+               and usable, and a list of what was not, worded for the journal.
+               A REQUIRED bucket that is absent is listed; an OPTIONAL one that
+               is absent is not (Argon on an Ultra plan is ordinary).
+      Raises:  SourceFailure when `groups` is not a list, or when NOT ONE row
+               is usable -- an answer with nothing in it is not "all clear".
+
+    A MISSING OR REFUSED BUCKET IS A MISSING READING, NEVER 0 % AND NEVER 100 %.
+    Its gauge then goes down `build_post`'s unavailable path like any failed
+    source: the last real reading at the stamp it was true, or the never-measured
+    body (no `observed_at`, stale on arrival). A bucket id that appears TWICE is
+    treated as missing: two answers for one pool cannot both be right, and
+    picking one would be a guess.
+
+    Implements: SR-197, LLR-1733
+    """
+    if not isinstance(usage, dict) or not isinstance(usage.get("groups"), list):
+        raise SourceFailure("antigravity: the reading carries no groups list")
+    found, twice = {}, set()
+    for group in usage["groups"]:
+        buckets = group.get("buckets") if isinstance(group, dict) else None
+        for bucket in buckets if isinstance(buckets, list) else ():
+            bucket_id = bucket.get("id") if isinstance(bucket, dict) else None
+            if not isinstance(bucket_id, str):
+                continue
+            if bucket_id in found:
+                twice.add(bucket_id)
+            found[bucket_id] = bucket
+    readings, problems = {}, []
+    for bucket_id, window, key, _label, optional in ANTIGRAVITY_BUCKETS:
+        where = "antigravity " + bucket_id
+        if bucket_id in twice:
+            problems.append("%s: the answer names it twice" % where)
+            continue
+        if bucket_id not in found:
+            if not optional:
+                problems.append("%s: absent from the answer" % where)
+            continue
+        try:
+            readings[key] = antigravity_reading(found[bucket_id], window, now, observed_at, where)
+        except SourceFailure as exc:
+            problems.append(str(exc))
+    if not readings:
+        raise SourceFailure("antigravity: no usable bucket (%s)"
+                            % ("; ".join(problems) or "none of the known ids"))
+    return readings, problems
+
+
+def parse_antigravity_file(doc, now):
+    """The collector's whole file -> ({gauge key: Reading}, [problem]). Pure.
+
+    Contract:
+      Inputs:  doc: the decoded file; now: this cycle's clock.
+      Outputs: as `parse_antigravity_usage`, for outcome "ok".
+      Raises:  AuthFailure for outcome "auth" (agy says the sign-in is not
+               valid); SourceFailure for outcome "error", an unknown outcome,
+               a schema other than 1, an `observed_at` that is absent, before
+               EPOCH_FLOOR or in the future, and a reading OLDER than
+               ANTIGRAVITY_MAX_AGE_SECONDS.
+
+    THE AGE IS CHECKED BEFORE THE OUTCOME, so a stale "auth" is a plain failure
+    too: an old verdict is not evidence about the login now, and greying a ring
+    on it would turn a stopped collector into a dead login.
+
+    `detail` is the collector's own fixed wording, but the file is input, so it
+    goes through `redact_remote_text` like any other text this feeder did not
+    write itself.
+
+    Implements: SR-197, SR-068, LLR-1732
+    """
+    if not isinstance(doc, dict) or doc.get("schema") != ANTIGRAVITY_SCHEMA:
+        raise SourceFailure("antigravity: the collector's file is not schema %d"
+                            % ANTIGRAVITY_SCHEMA)
+    stamp = _epoch_int(doc.get("observed_at"))
+    if stamp is None or stamp < EPOCH_FLOOR:
+        raise SourceFailure("antigravity: the collector's file has no usable observed_at")
+    if stamp > now + MAX_CLOCK_SKEW_SECONDS:
+        raise SourceFailure("antigravity: the collector's reading is stamped in the "
+                            "future (%d, now %d)" % (stamp, now))
+    age = now - stamp
+    if age > ANTIGRAVITY_MAX_AGE_SECONDS:
+        raise SourceFailure(
+            "antigravity: the collector's last reading is %ds old (more than %ds): "
+            "homehub-antigravity-usage.timer is not running or not finishing"
+            % (age, ANTIGRAVITY_MAX_AGE_SECONDS))
+    outcome = doc.get("outcome")
+    raw_detail = doc.get("detail")
+    detail = redact_remote_text(raw_detail if isinstance(raw_detail, str) else "", 120)
+    if outcome == "auth":
+        raise AuthFailure("antigravity: agy reports the sign-in is not valid (%s)" % detail,
+                          code="agy_auth")
+    if outcome == "error":
+        raise SourceFailure("antigravity: the collector's last run failed (%s)" % detail)
+    if outcome != "ok":
+        raise SourceFailure("antigravity: the collector's file has an unknown outcome")
+    return parse_antigravity_usage(doc.get("usage"), now, stamp)
+
+
 GAUGE_SPECS = (
     GaugeSpec("ai-usage-codex", "Codex weekly", "🤖", "codex"),
     GaugeSpec("ai-usage-claude-session", "Claude session", "🧠", "claude"),
@@ -1107,6 +1366,12 @@ GAUGE_SPECS = (
     # brand marks on the provider id in the gauge id (`gemini`) or on this
     # emoji, whichever the panel builder bundles.
     GaugeSpec(GEMINI_GAUGE_KEY, gemini_label(()), "✨", "gemini"),
+) + tuple(
+    # One source, three providers (one per pool): see ANTIGRAVITY_BUCKETS for the
+    # ids, the labels and which are optional. Built from that table so the ids
+    # the reader produces and the ids this feeder posts are one fact.
+    GaugeSpec(key, label, ANTIGRAVITY_ICON, "antigravity", optional=optional)
+    for _bucket, _window, key, label, optional in ANTIGRAVITY_BUCKETS
 )
 
 
@@ -1748,14 +2013,17 @@ def build_post(spec, reading, last, now, auth_confirmed=False):
                         not history any more: it is skipped and the
                         stale-on-arrival body goes out.
       Outputs: (body: dict, fresh: bool). `fresh` is True only when the body
-               carries THIS cycle's timestamp.
+               carries THIS cycle's reading, at the stamp it was true.
       Raises:  ValueError only for a body this repo should never build.
 
     THE INVARIANT, and it is the acceptance criterion in one line:
-        observed_at == now  IF AND ONLY IF  reading is not None.
+        observed_at == reading.stamp(now)  IF AND ONLY IF  reading is not None,
+    where `stamp` is `now` for every source this feeder asks itself, and the
+    collector's own read time for Antigravity (see `Reading`).
     Everything else follows from NagLight's own rule that `observed_at` is when
     the value was TRUE, so:
-      * source read      -> the real number, stamped now -> a live gauge;
+      * source read      -> the real number, stamped when it was true -> a
+                            live gauge;
       * source failed, a previous reading exists -> that number, stamped WHEN
         IT WAS TRUE. It is not a lie and it goes stale on the horizon for its
         window kind, so the panel shows "unavailable" instead of a stale green;
@@ -1775,7 +2043,7 @@ def build_post(spec, reading, last, now, auth_confirmed=False):
     Implements: SR-021, LLR-005, LLR-1055
     """
     if reading is not None:
-        return build_gauge(spec, reading.percent, now,
+        return build_gauge(spec, reading.percent, reading.stamp(now),
                            reading.window_end, reading.window_seconds), True
     checked = None if auth_confirmed else validate_stored_reading(last, now)
     if checked is not None:
@@ -2875,21 +3143,98 @@ def read_opencode(env):
     return parse_opencode(body, cycle_now(env))
 
 
+def antigravity_credential_path(env):
+    """Where agy keeps the account's login: <HOME>/ANTIGRAVITY_CREDENTIAL.
+
+    HOME is the account's own (systemd sets it from the unit's User=), so the
+    path follows the effective account without a knob of its own: agy decides
+    where its login lives, and there is no second place it could be."""
+    home = env.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, *ANTIGRAVITY_CREDENTIAL.split("/"))
+
+
+def load_antigravity_file(path):
+    """The collector's file, decoded, or SourceFailure. Read-only, size-bounded."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(ANTIGRAVITY_FILE_MAX_BYTES + 1)
+    except OSError as exc:
+        raise SourceFailure("antigravity: %s unreadable: %s" % (path, type(exc).__name__))
+    if len(raw) > ANTIGRAVITY_FILE_MAX_BYTES:
+        raise SourceFailure("antigravity: %s is larger than %d bytes"
+                            % (path, ANTIGRAVITY_FILE_MAX_BYTES))
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise SourceFailure("antigravity: %s is not JSON" % path)
+
+
+def read_antigravity(env):
+    """Source 5: the file homehub-antigravity-usage.service leaves. Never agy.
+
+    THE FEEDER NEVER RUNS agy AND NEVER OPENS A GOOGLE TOKEN (SR-021). It asks
+    whether anything is at the login's path (lstat, `path_absent`) and reads
+    the collector's file; that is all.
+
+    The quiet and loud states, in the order they are decided:
+      * no login AND no file   -> PendingState "login owed" (never signed in);
+      * no login BUT a file    -> AuthFailure: the login was removed after the
+                                  file was written, so the reading in it is not
+                                  backed by a sign-in any more (the Owner's
+                                  dead-login drill moves the credential aside;
+                                  the collector's own gate then skips it, so
+                                  agy is never asked and this is the only
+                                  place the removal can be seen);
+      * a login, no file, no agy -> PendingState "not installed yet";
+      * a login, no file         -> SourceFailure (the collector has not run);
+      * the file                 -> `parse_antigravity_file`.
+    Problems with single buckets (a missing required id, a refused window) go
+    into one INFO note, not a failure: the gauges concerned are already
+    unavailable, and the source as a whole answered.
+
+    Implements: SR-197, SR-021, SR-068, LLR-1732
+    """
+    now = cycle_now(env)
+    credential = antigravity_credential_path(env)
+    path = ANTIGRAVITY_USAGE_FILE
+    if path_absent(credential):
+        if path_absent(path):
+            raise PendingState("antigravity: login owed: no Antigravity sign-in at %s yet"
+                               % credential)
+        raise AuthFailure("antigravity: the sign-in at %s is gone, so the collector's "
+                          "last reading is not backed by a login" % credential,
+                          code="credential_absent")
+    if path_absent(path):
+        if binary_absent(ANTIGRAVITY_AGY, env):
+            raise PendingState("antigravity: not installed yet%s"
+                               % provisioning_hint(env, "agy"))
+        raise SourceFailure("antigravity: the collector has written no reading at %s yet "
+                            "(homehub-antigravity-usage.timer runs every %d min)"
+                            % (path, ANTIGRAVITY_COLLECT_PERIOD_SECONDS // 60))
+    readings, problems = parse_antigravity_file(load_antigravity_file(path), now)
+    if problems:
+        env.setdefault("_notes", []).append(
+            "antigravity: gauge(s) unavailable this cycle: %s" % "; ".join(problems))
+    return readings
+
+
 SOURCE_READERS = {
     "codex": read_codex,
     "claude": read_claude,
     "claude2": read_claude2,
     "gemini": read_gemini,
     "opencode": read_opencode,
+    "antigravity": read_antigravity,
 }
 
 
 def enabled_sources(env):
     """Which sources to read. Absent knob = the original three; each is optional.
 
-    `claude2` and `gemini` are OPT-IN: they need a second sign-in and a second
-    credential file, so an absent knob must not start posting a gauge for a
-    login nobody has made.
+    `claude2`, `gemini` and `antigravity` are OPT-IN: each needs its own
+    sign-in (and Antigravity its own collector unit, which setup-ai-usage.sh
+    installs only for a box that names it), so an absent knob must not start
+    posting a gauge for a login nobody has made.
 
     A source whose credential the Owner has not supplied is switched OFF here
     rather than left to fail every cycle - a permanently unavailable gauge on
@@ -3104,7 +3449,7 @@ def run_cycle(env, now=None, readers=None, poster=None):
         if not ok:
             failures.append("post %s: %s" % (spec.key, detail))
         if reading is not None:
-            state[spec.key] = {"value": reading.percent, "observed_at": now,
+            state[spec.key] = {"value": reading.percent, "observed_at": reading.stamp(now),
                                "window_end": reading.window_end,
                                "window_seconds": reading.window_seconds}
     try:

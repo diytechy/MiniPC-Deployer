@@ -401,7 +401,7 @@ VERIFY = r"""set -u
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 cp -r @@DIR@@/sandbox/units/. $W/
 chmod -R a-x $W; find $W -type d -exec chmod 755 {} +
-for u in homehub-claude-refresh@claude.service homehub-claude-refresh@claude2.service homehub-gemini-refresh.service; do
+for u in homehub-claude-refresh@claude.service homehub-claude-refresh@claude2.service homehub-gemini-refresh.service homehub-antigravity-usage.service; do
   SYSTEMD_UNIT_PATH=$W: systemd-analyze verify --man=no $W/$u 2>&1 | sed "s/^/VERIFY $u: /"
 done
 # positive control: an ExecCondition under [Unit] IS flagged by systemd itself
@@ -412,9 +412,11 @@ SYSTEMD_UNIT_PATH=$W: systemd-analyze verify --man=no $W/homehub-gemini-refresh.
 
 
 def test_systemd_itself_accepts_the_generated_drop_ins_and_flags_a_misplaced_gate(tmp_path):
-    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini",
+    # antigravity (SR-197): the collector unit and its generated drop-in, the same gate shape.
+    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini,antigravity",
                                           "AI_USAGE_USER_ACCOUNT=alice"])
     assert box.run(ti.SETUP_USAGE, STUB_HOME_BASE="/home").returncode == 0
+    assert (box.units / "homehub-antigravity-usage.service.d" / "10-account.conf").exists()
     done = ti._wsl_root(VERIFY, tmp_path)
     if "systemd-analyze" in done.stderr and "not found" in done.stderr:
         pytest.skip("no systemd-analyze in WSL")

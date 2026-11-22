@@ -351,7 +351,17 @@ def validate_wake(params: dict, status: dict, now_ms: int | None = None, *,
     `presence` when the service is allowed to produce it, and a call is
     presence whether or not the camera is on. `camera` and `bluetooth` stay
     accepted, unchanged, for a shell that still claims by source.
-    Implements: LLR-912, LLR-1643
+
+    THE OFFICE PC LINK'S FOLLOW RULE (SR-196; the v2 build plan of 2026-11-21,
+    C8). A shell following the dev PC's screens never claims `presence`, which
+    includes the PC's own report; it claims `localPresence` (the service's
+    reading of the panel's own sensors only), checked exactly as `presence`
+    against its own key, or `devpcDisplay` (the PC's screens awake on this
+    connection), checked against the status's devpcDisplay object: `fresh`
+    exactly True and `state` exactly "on", then the same freshness and
+    claim-age checks. No setting is consulted: root validates evidence, and
+    whether the panel follows the PC is the shell's display rule.
+    Implements: LLR-912, LLR-1643, LLR-1709
     """
     if witness:
         # The contact was observed by this process from a kernel device node.
@@ -361,17 +371,19 @@ def validate_wake(params: dict, status: dict, now_ms: int | None = None, *,
             raise Refused("wake-request-invalid")
         return
     if set(params) != {"source", "observedAt", "ttlMs"} \
-            or params.get("source") not in {"camera", "bluetooth", "presence"}:
+            or params.get("source") not in {"camera", "bluetooth", "presence",
+                                             "localPresence", "devpcDisplay"}:
         raise Refused("wake-request-invalid")
     observed = params.get("observedAt")
     ttl = params.get("ttlMs")
     if (type(observed) not in (int, float) or type(ttl) not in (int, float)
             or not math.isfinite(observed) or not math.isfinite(ttl) or not 0 < ttl <= 120000):
         raise Refused("wake-request-invalid")
-    if params["source"] == "presence":
-        # The aggregate reading is the service's own conclusion over every
-        # source it is allowed to read; no per-source setting to consult.
-        candidates = [("presence", None)]
+    if params["source"] in ("presence", "localPresence", "devpcDisplay"):
+        # The service's own readings: the aggregate over every source it is
+        # allowed to read, the panel's own sensors alone, the PC's screens on
+        # this connection. Each is its own conclusion; no setting to consult.
+        candidates = [(params["source"], None)]
     else:
         config = status.get("config")
         if not isinstance(config, dict) or config.get("schemaVersion") != 2:
@@ -386,7 +398,14 @@ def validate_wake(params: dict, status: dict, now_ms: int | None = None, *,
     matches = [(name, status.get(name)) for name, setting in candidates
                if setting is None or status["config"].get(setting) is True]
     for name, reading in matches:
-        if not isinstance(reading, dict) or reading.get("state") != "positive":
+        if not isinstance(reading, dict):
+            continue
+        if name == "devpcDisplay":
+            # Not a presence reading: the PC's screens, fresh on this
+            # connection and on. Anything else is not observed.
+            if reading.get("fresh") is not True or reading.get("state") != "on":
+                continue
+        elif reading.get("state") != "positive":
             continue
         # Protocol v4 carries face evidence as a count: the faceCount reading
         # must state one above zero. No other candidate is held to a value.

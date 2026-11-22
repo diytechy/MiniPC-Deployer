@@ -104,9 +104,11 @@ AUTH_USAGE = re.compile(r"ai-usage:\s+([a-z0-9]+): authentication failure\b")
 AUTH_CONFIRMED = re.compile(r"ai-usage:\s+([a-z0-9]+): authentication failure\b.*\bCONFIRMED\b")
 # Sources whose single authentication failure is NOT evidence of a dead login: Antigravity's
 # collector cannot always tell agy's no-login answer from its answer during an outage, so its
-# rings grey only once the feeder CONFIRMS (3 consecutive distinct collector runs over 900 s).
-# Until then `status` says `unavailable` with a note, so the menu does not ask for a sign-in
-# nobody needs. Every other source keeps DEAD on its first authentication line.
+# rings grey only once the feeder CONFIRMS (by the feeder's rule for that evidence: collector
+# runs or, for a removed login file, the house rule). Until then `status` says `unavailable`
+# ("sign-in failing, not yet confirmed"), or `owed` when the login file is gone, so the menu
+# does not ask for a sign-in nobody needs. Every other source keeps DEAD on its first
+# authentication line.
 DEAD_ONLY_WHEN_CONFIRMED = ("antigravity",)
 # "carries no usable key" is an auth failure ONLY for Claude: the feeder promotes NoUsableKey to
 # AuthFailure in _read_claude_account alone. For OpenCode the same words came from a renamed
@@ -573,6 +575,18 @@ def source_row(ctx, name):
             row.update(state="owed", detail="auth type is %s, not oauth-personal: sign in with "
                        "\"Login with Google\"" % (selected or "not selected"))
             return row
+    elif name == "antigravity" and not _nonempty(path):
+        # A MISSING login file is "owed" on a first setup, but it can also be a login that
+        # DIED: agy may delete its own token when Google refuses a refresh. So the feeder's
+        # evidence is consulted first, and its CONFIRMED authentication failure wins: DEAD,
+        # which the menu offers to fix. Without that confirmation it stays "owed" (fix round 3).
+        ev, _reason = feeder_verdict(ctx, name)
+        if ev is not None and ev["auth"] and ev.get("auth_confirmed") and not ev["live"]:
+            row.update(state="DEAD", detail="the login file is gone and the feeder CONFIRMED the "
+                                            "authentication failure")
+        else:
+            row.update(state="owed", detail="no credential at " + path)
+        return row
     else:
         if not _nonempty(path):
             row.update(state="owed", detail="no credential at " + path)
@@ -592,9 +606,9 @@ def source_row(ctx, name):
             row["detail"] = "live: " + ", ".join(sorted(ev["live"]))
     elif ev["auth"] and name in DEAD_ONLY_WHEN_CONFIRMED and not ev.get("auth_confirmed"):
         row.update(state="unavailable",
-                   detail="sign-in failing, unconfirmed: agy says it is not signed in, but the feeder "
-                          "has not confirmed it (3 consecutive collector runs over 15 min) and the rings "
-                          "keep their last reading. Re-run status later; sign in once it reads DEAD")
+                   detail="sign-in failing, not yet confirmed: the feeder reports an authentication "
+                          "failure but has not confirmed it, and the rings keep their last reading. "
+                          "Re-run status later; sign in once it reads DEAD")
     elif ev["auth"]:
         row.update(state="DEAD", detail="the feeder reports an authentication failure for it")
     else:

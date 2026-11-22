@@ -421,9 +421,11 @@ collector read it, and restamping it would fabricate freshness.
   consecutive `auth` run (about 15 minutes) `… CONFIRMED, its gauges are posted
   unavailable`;
 * `gauge_login.py status`: `antigravity  unavailable` with "sign-in failing,
-  unconfirmed" while the streak is short of the rule (so the menu does not ask),
-  then `antigravity  DEAD` on the CONFIRMED line. `login antigravity` signs it
-  in again (stack/ai-cli/README.md).
+  not yet confirmed" while the evidence is short of its rule (so the menu does
+  not ask), then `antigravity  DEAD` on the CONFIRMED line. With the login file
+  GONE (agy may delete its own token when Google refuses a refresh) the row reads
+  `owed` until the feeder confirms, then `DEAD` too, so the menu offers the
+  sign-in. `login antigravity` signs it in again (stack/ai-cli/README.md).
 
 ### Not proven
 

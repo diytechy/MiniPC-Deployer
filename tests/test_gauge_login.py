@@ -993,7 +993,8 @@ def test_antigravity_is_dead_only_on_the_confirmed_line_tc2245(tmp_path, monkeyp
     unavailable = [(k, "UNAVAILABLE") for k in AG_IDS]
     sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=False)]})
     row = row_of(sb.ctx(), "antigravity")
-    assert row["state"] == "unavailable" and "sign-in failing, unconfirmed" in row["detail"], row
+    assert row["state"] == "unavailable" and "sign-in failing, not yet confirmed" in row["detail"], row
+    assert "15 min" not in row["detail"] and "3 consecutive" not in row["detail"], "the note names no rule"
     asked = []
     monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
     assert gl.cmd_menu(sb.ctx()) == 0
@@ -1004,6 +1005,35 @@ def test_antigravity_is_dead_only_on_the_confirmed_line_tc2245(tmp_path, monkeyp
     # A removed login file confirms by the house rule; its CONFIRMED line is DEAD too.
     removed = {"auth_since": 1000, "auth_last": 1600, "auth_attempts": 2}
     sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", removed)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+
+
+def test_a_login_file_that_is_actually_gone_reads_owed_until_confirmed_then_dead_tc2245(
+        tmp_path, monkeypatch, capsys):
+    """Fix round 3: agy may delete its own token when Google refuses a refresh. With the
+    file ABSENT the row is `owed` (not asked) until the feeder CONFIRMS, then DEAD (asked)."""
+    sb = Sandbox(tmp_path, AG)
+    assert not (sb.home / AG_CRED).exists()
+    unavailable = [(k, "UNAVAILABLE") for k in AG_IDS]
+    # No evidence at all: a first setup.
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "owed" and AG_CRED in row["detail"]
+    # The feeder's own lines for the removed-login evidence (the house rule, per read).
+    before = {"auth_since": 1000, "auth_last": 1300, "auth_attempts": 6}
+    after = {"auth_since": 1000, "auth_last": 1600, "auth_attempts": 11}
+    assert not feeder.auth_failure_confirmed(before) and feeder.auth_failure_confirmed(after)
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", before)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "owed"
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", after)]})
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "DEAD" and "login file is gone" in row["detail"], row
+    # ...and the menu now offers the sign-in.
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    assert gl.cmd_menu(sb.ctx()) == 0
+    assert [p for p in asked if "Sign in antigravity now (DEAD)" in p], asked
+    # The confirmation of a collector streak counts the same way.
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=True)]})
     assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
 
 

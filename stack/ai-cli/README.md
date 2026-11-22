@@ -401,9 +401,12 @@ The files are not executable on the hub: always run them through `python3`.
   `ai-usage-antigravity*` gauges `live posted`. `status` reads `owed` without the
   login file, and **`DEAD` only on the feeder's CONFIRMED line**: before that an
   Antigravity authentication failure reads `unavailable` ("sign-in failing,
-  unconfirmed"), because one agy run cannot tell a dead login from an outage and
-  the menu must not ask for a sign-in nobody needs (every other source still
-  reads `DEAD` on its first authentication line).
+  not yet confirmed"), because one agy run cannot tell a dead login from an
+  outage and the menu must not ask for a sign-in nobody needs (every other
+  source still reads `DEAD` on its first authentication line). A login file
+  that is GONE reads `owed` on a first setup, but `DEAD` once the feeder has
+  confirmed an authentication failure (agy may delete its own token when Google
+  refuses a refresh), so the menu offers the sign-in.
 * **The menu asks only about `DEAD` and `DUE SOON`** (default No). `owed` and
   `unavailable` sources are listed with how to sign one in by name. Ctrl+C aborts
   cleanly (exit 130, "aborted - nothing verified").

@@ -12,8 +12,16 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
-**2026-11-22 - the Antigravity source, hub half, BUILT on branch `antigravity-rings-2026-11-22` (not merged, not deployed).**
-HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`, Owner rulings D1-D5; the panel half is OfficeWallNaglight `CameraOpt` (merge `28c5bff`).
+**2026-11-22 - the Antigravity source, hub half: MERGED (`e148dc5`), DEPLOYED to the hub 15:22-15:26 CST, and ACCEPTED by the Owner.**
+HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md` (Owner rulings D1-D5, release record at the top); the panel half is OfficeWallNaglight `CameraOpt` (merge `28c5bff`).
+- **Deployed by the runbook pattern:** the hub matched `55aeb2e` beforehand; backup `/var/backups/homehub-antigravity-20261122-152239`.
+  - `provision-ai-clis.sh` installed `agy` 1.5.14; `setup-ai-usage.sh` rc 0 with "LOGINS OWED: none".
+  - Collector timer on; Gemini keeper and Claude 2 refresher retired; `AI_USAGE_SOURCES=claude,codex,antigravity,opencode`.
+  - Ring derivation re-run.
+- **Live:** the production collector answered `ok`; all five gauges `live`, `failures=0`.
+- **Dead-login drill:** DEAD confirmed at +743 s (missing-file rule); live again within a minute of the restore.
+- **The Owner's call:** the one-decimal values stay ("71.2%"; "the decimal precision on the usage is preferred").
+- **Owed:** the Gemini source's deletion from 2026-11-29 (D5). Not yet observed: how long a login lasts, and agy's output during a network/OAuth outage.
 - **Built:** provisioner row `agy` (Google's 1.5.14 tarball, SHA-512 checked against Google's manifest, SHA-256 + size pinned; `/usr/local/bin/agy`);
   `homehub-antigravity-usage.service`/`.timer` + `antigravity_usage_collect.py` (agy every 5 min, the feeder's sandbox + `~/.gemini`);
   the feeder's `antigravity` source (five gauges by bucket id, three providers, stamped with the collector's read);

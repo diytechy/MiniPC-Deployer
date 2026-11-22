@@ -390,7 +390,21 @@ def test_tc1744_the_decoder_is_video_only_half_an_fps_and_holds_no_credential(tm
     assert "-an" in argv and any(a.startswith("fps=0.5,scale=640:360") for a in argv)
     assert argv[argv.index("--cpus") + 1] == "0.3"
     assert b"rtsp://admin:ABCDEF@192.0.2.10:8564/livingroom'" in payload   # the relay, never the camera
-    assert b"audio" not in payload
+    assert b"?audio" not in payload and b"video&audio" not in payload
+    # Arrival-time stamps: a relay re-dial's restarted camera timestamps must not starve or flood the fps
+    # filter (2026-11-21). The option is the document's own line, after the URL.
+    lines = payload.decode().splitlines()
+    assert "option use_wallclock_as_timestamps 1" in lines
+    assert lines.index("option use_wallclock_as_timestamps 1") > lines.index("file 'rtsp://admin:ABCDEF@192.0.2.10:8564/livingroom'")
+
+
+def test_tc1744_only_the_room_decoder_takes_arrival_time(tmp_path):
+    import camera_relay as cr
+    import door_relay as dr
+    relay = cr.CameraRelaySettings(str(relay_env(tmp_path)), "livingroom")
+    _argv, couch = cp.couch_decoder_command(relay.for_main(), "livingroom", (0.03, 0.40, 0.77, 1.00), 438)
+    assert b"use_wallclock_as_timestamps" not in couch      # keyframes, passthrough: no fps filter to starve
+    assert b"use_wallclock_as_timestamps" not in dr.relay_input_document(relay, 10000000)   # the default is off
 
 
 # ── TC-1745 the unit ─────────────────────────────────────────────────────────

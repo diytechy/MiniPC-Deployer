@@ -64,6 +64,15 @@ couch check's counts: samples that wanted it, hits, model reads, keyframes
 missing, decoder restarts; counts only). Journal: `journalctl -t
 homehub-camera-presence`, one line per change.
 
+**The room decoder times frames by arrival** (`use_wallclock_as_timestamps` in
+its stdin document). When the relay re-dials the camera (an outage; before the
+relay's preload, any reader asking for audio) the camera's RTP timestamps
+restart, and the `fps=0.5` filter, which picks frames by timestamp, starved
+behind a backward jump (no frame for 20 s, the run ended: 2026-11-21 17:11:59)
+or flooded duplicates at a full core behind a forward one (lab, same day). The
+relay's preload (`../camera-relay/README.md`) removes the audio re-dial; this
+covers the rest.
+
 **State, not action.** Nothing here wakes, switches or tells anything to act;
 MINI-SERV decides what presence means (HomeHub open-items A88 Part 2, the wake
 rules, is not ruled). No face identity is computed at all.

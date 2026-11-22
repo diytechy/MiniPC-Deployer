@@ -198,10 +198,23 @@ def relay_config(s: CameraRelaySettings) -> Dict[str, object]:
     WebRTC/SRTP/RTMP off, info logging that only redact-run may print), with
     this camera's ports and, when it passes audio, no media filter on the
     source. `default_query: video` stays either way.
+
+    When it passes audio the stream is also PRELOADED with video and audio, so
+    the camera session carries both tracks from the start and holds them.
+    Without it, go2rtc sets up only the tracks its readers asked for: the
+    presence decoder takes video only, and the first reader to ask for audio
+    makes go2rtc tear the camera session down and re-dial it to add the track
+    (1.9.14 pkg/rtsp/producer.go Conn.GetTrack -> Reconnect). Every reader
+    then sees a gap and restarted RTP numbering; on 2026-11-21 17:11:59 that
+    left presence without a frame for 20 s and it restarted. Preloaded, an
+    audio reader attaches to a track already flowing, and the session no
+    longer stops and re-dials when presence restarts.
     Implements: SR-155, LLR-1491.
     """
     cfg = door_relay.relay_config(s)
     cfg["streams"] = {s.stream: s.upstream_url() + ("" if s.audio else "#media=video")}
+    if s.audio:
+        cfg["preload"] = {s.stream: "video&audio"}
     if s.main_path:
         cfg["streams"][s.main_stream] = s.upstream_url(s.main_path) + "#media=video"
     return cfg

@@ -648,12 +648,18 @@ FFCONCAT_INPUT = ("-f", "concat", "-safe", "0",
 CONSUMER_TOOLS = ("ffmpeg", "ffprobe")
 
 
-def relay_input_document(s: RelaySettings, timeout_us: Optional[int] = None) -> bytes:
+def relay_input_document(s: RelaySettings, timeout_us: Optional[int] = None, wallclock: bool = False) -> bytes:
     """The ffconcat document naming the relay's authenticated URL, for stdin.
 
     The credential is percent-encoded and the stream name is [a-z0-9_-], so the
     URL can hold no quote, backslash or whitespace; that is re-checked rather
     than assumed, because one would end the document's quoted string early.
+
+    `wallclock` stamps packets with their arrival time instead of the camera's
+    RTP time. When go2rtc re-dials the camera (a track added, a camera outage)
+    the camera's new session restarts its timestamps; a reader whose fps filter
+    goes by timestamp then starves on a backward jump (no frame until the
+    watchdog) or floods duplicate frames on a forward one (lab, 2026-11-21).
     """
     url = s.consumer_url()
     if re.search(r"['\\\s]", url):
@@ -661,12 +667,14 @@ def relay_input_document(s: RelaySettings, timeout_us: Optional[int] = None) -> 
     lines = ["ffconcat version 1.0", "file '%s'" % url, "option rtsp_transport tcp"]
     if timeout_us:
         lines.append("option timeout %d" % int(timeout_us))
+    if wallclock:
+        lines.append("option use_wallclock_as_timestamps 1")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def relay_consumer(s: RelaySettings, name: str, tool: str, before_input: Sequence[str],
                    after_input: Sequence[str], docker_extra: Sequence[str] = (),
-                   timeout_us: Optional[int] = None):
+                   timeout_us: Optional[int] = None, wallclock: bool = False):
     """(argv, stdin payload) for one consumer of the relay in the pinned image.
 
     The ONE builder for every call site - the recorder, the probe, the gate's
@@ -680,7 +688,7 @@ def relay_consumer(s: RelaySettings, name: str, tool: str, before_input: Sequenc
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none"]
     argv += list(docker_extra) + ["--entrypoint", tool, image_ref()]
     argv += list(before_input) + list(FFCONCAT_INPUT) + list(after_input)
-    return argv, relay_input_document(s, timeout_us)
+    return argv, relay_input_document(s, timeout_us, wallclock)
 
 
 def start_consumer(argv: Sequence[str], payload: bytes, stdout=subprocess.DEVNULL,

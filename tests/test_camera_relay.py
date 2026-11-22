@@ -116,6 +116,22 @@ def test_tc1731_audio_is_offered_only_when_the_knob_says_so(tmp_path):
     assert odd.audio is False
 
 
+def test_tc1731_audio_is_preloaded_so_an_audio_reader_never_redials_the_camera(tmp_path):
+    on = cr.relay_config(cr.CameraRelaySettings(write_env(tmp_path), "livingroom"))
+    off = cr.relay_config(cr.CameraRelaySettings(write_env(tmp_path, CAMERA_LIVINGROOM_RELAY_AUDIO="false"),
+                                                 "livingroom"))
+    # Both tracks held from the start: the first ?audio reader must not make
+    # go2rtc re-dial the camera under the presence decoder (2026-11-21).
+    assert on["preload"] == {"livingroom": "video&audio"}
+    # Video-only relays preload nothing (and the source carries no audio anyway).
+    assert "preload" not in off
+    # The preload names the stream the readers use, never the main stream.
+    with_main = cr.relay_config(cr.CameraRelaySettings(
+        write_env(tmp_path, CAMERA_LIVINGROOM_RELAY_MAIN_PATH="/h264/ch1/main/av_stream"), "livingroom"))
+    assert set(with_main["preload"]) == {"livingroom"}
+    assert set(with_main["streams"]) == {"livingroom", "livingroom-main"}
+
+
 def test_tc1731_the_door_relay_config_is_not_changed_by_reuse(tmp_path):
     door_env = tmp_path / "door.env"
     door_env.write_text("LAN_IP=192.0.2.10\nDOOR_RELAY_UPSTREAM_HOST=192.0.2.20\nDOOR_RELAY_UPSTREAM_PASSWORD=x\n")

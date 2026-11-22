@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-22, 01:19-01:22 CST - the relay preload retry MERGED (`fdeaad7`, fix `1f91025`) AND DEPLOYED.** go2rtc 1.9.14 tries a configured preload once, 1 s after start (lab: camera down then = never attached, 3/3; once attached it survives drops, 3/3). `camera_relay.py preload-ensure` + `homehub-camera-relay-preload@.service`/`.timer` (every 2 min) re-add it through the loopback API, judged by the stream's consumers (the PUT answers 500 on the read-only config even when it attached).
+- **Proven:** pytest 514 passed, 33 skipped (the five relay-side suites); trace integrity 0. Live: the preload removed by API, then restored by the check with the camera's tracks unchanged (no re-dial), presence without a warning, NRestarts unchanged; the repair line in the journal after the log-level fix.
+- **Deployed:** `camera_relay.py` sha256 `c38ff348`, the two units in `/etc/systemd/system/` (and the stack copy), `homehub-camera-relay-preload@livingroom.timer` enabled. Rollback: `/root/rollback-20261122/`.
+- **NOT proven:** the retry after a real camera-down boot (the one re-dial it then costs is logged by name).
+
 **2026-11-22, 00:58 CST - the office PC link's presence gate OPEN on the live panel.** The acceptance test passed with the PC's screens on and still (660 polls, 0 present; HomeHub `docs/OFFICE_PC_LINK_RELEASE_2026-11-21.md` section 4). The R0-pattern script (hash check, one line `WALL_DEVPC_SEND_PRESENCE=true`, `0600 root:root`): **`wall.env` `38edcfad` -> `065a2e7b98fb352e16ebe7f22845ad114810bca741e53b33b7a9cf75928ba361`, which the next system release must attest**; firstboot rc 0, SR-193 "the presence gate is OPEN", `devpc-link.json` `root:wall-devpc 640` `sendPresence: true`, the link journalled `presence gate on` within a second on the same connection (no reconnect: SR-193's live re-read proven). Firstboot restarted the kiosk as designed. NOT proven: a `panelPresence true` sent live (nobody walked in before this was written).
 
 **2026-11-21, 22:58 CST - the office PC link v2 panel image half RELEASED with the panel (`bf7f019`, transaction `b9a9e250`); the link key LIVE 23:03; the presence gate stays CLOSED.**

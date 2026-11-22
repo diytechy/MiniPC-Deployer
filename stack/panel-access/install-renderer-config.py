@@ -5,7 +5,8 @@ The bytes validated are the bytes installed. Errors never include source
 contents, because a rejected legacy input may still contain a secret.
 Also derives the panel's AI `gaugeRings` block from AI_USAGE_SOURCES (see
 README.md, "Derived AI rings"). The SOURCE file is never modified.
-Implements: SR-016, SR-017, SR-081, LLR-1121, LLR-1122, LLR-1123, LLR-1124, LLR-1125.
+Implements: SR-016, SR-017, SR-081, LLR-1121, LLR-1122, LLR-1123, LLR-1124, LLR-1125,
+LLR-1734.
 """
 from __future__ import annotations
 
@@ -26,9 +27,28 @@ SPEC.loader.exec_module(MODULE)
 
 # Mirrors USAGE_PROVIDER_ORDER in OfficeWallNaglight js/views/gauges.js; the
 # tests read that file and compare, so drift fails there rather than here.
-PROVIDER_ORDER = ("claude", "claude2", "codex", "grok", "gemini", "opencode", "freellmapi")
+# The three Antigravity providers stand where Gemini's ring stood (Owner ruling
+# 2026-11-22, D1 "Layout A"; the panel's WSN-128).
+PROVIDER_ORDER = ("claude", "claude2", "codex", "grok", "antigravity", "antigravity3p",
+                  "antigravityargon", "gemini", "opencode", "freellmapi")
 SHIPPED_DEFAULT = {"slots": [], "unlisted": "append"}
 MARKER = "derivedFrom"
+
+# ONE SOURCE, THREE RINGS. The feeder's `antigravity` source posts one provider per
+# Antigravity pool (ai_usage_feeder.py ANTIGRAVITY_BUCKETS): the Gemini pool, the
+# Claude-and-GPT pool, and Argon. Every other source is its own single provider.
+SOURCE_PROVIDERS = {"antigravity": ("antigravity", "antigravity3p", "antigravityargon")}
+# What tells the three apart on the glass (Owner ruling 2026-11-22, D2: "not
+# letters"): all three carry the Antigravity mark; the Claude+GPT ring adds very
+# small Claude and OpenAI marks below it, Claude to the left; the Argon ring adds
+# "Ar" at its lower right. `antigravity3p` / `antigravityargon` are provider ids,
+# NOT mark names, so every slot names the mark itself. The keys are the panel's
+# own (`subMarks`, `badgePosition`: OfficeWallNaglight WSN-129, normalizeGaugeRings).
+PROVIDER_SLOT = {
+    "antigravity": {"mark": "antigravity"},
+    "antigravity3p": {"mark": "antigravity", "subMarks": ["claude", "codex"]},
+    "antigravityargon": {"mark": "antigravity", "badge": "Ar", "badgePosition": "lower-right"},
+}
 
 
 # The feeder is the authority on which sources run. Its enabled_sources() is
@@ -103,10 +123,24 @@ def feeder_sources(sources_value):
     return listed
 
 
+def source_providers(listed):
+    """The ring providers the listed SOURCES post, in listed order: a source is its
+    own provider unless SOURCE_PROVIDERS expands it (`antigravity` -> three)."""
+    providers = []
+    for name in listed:
+        for provider in SOURCE_PROVIDERS.get(name, (name,)):
+            if provider not in providers:
+                providers.append(provider)
+    return providers
+
+
 def derive_rings(listed):
-    """Build the gaugeRings block for usable source names (maybe an empty block)."""
-    ordered = [n for n in PROVIDER_ORDER if n in listed]
-    ordered += [n for n in listed if n not in PROVIDER_ORDER]
+    """Build the gaugeRings block for usable source names (maybe an empty block).
+
+    Implements: SR-081, LLR-1121, LLR-1734"""
+    providers = source_providers(listed)
+    ordered = [n for n in PROVIDER_ORDER if n in providers]
+    ordered += [n for n in providers if n not in PROVIDER_ORDER]
     paired = "claude" in ordered and "claude2" in ordered
     slots = []
     for name in ordered:
@@ -115,6 +149,8 @@ def derive_rings(listed):
             slot["mark"] = "claude"
             if paired:
                 slot["badge"] = "1" if name == "claude" else "2"
+        for key, value in PROVIDER_SLOT.get(name, {}).items():
+            slot[key] = list(value) if isinstance(value, list) else value
         slots.append(slot)
     return {"slots": slots, "unlisted": "hide", MARKER: "AI_USAGE_SOURCES"}
 

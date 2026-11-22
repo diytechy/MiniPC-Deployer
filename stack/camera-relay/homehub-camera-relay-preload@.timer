@@ -1,0 +1,14 @@
+# homehub-camera-relay-preload@<camera>.timer - every two minutes, the relay's preload
+# check (homehub-camera-relay-preload@.service). Enable per camera whose relay
+# passes audio: systemctl enable --now homehub-camera-relay-preload@livingroom.timer
+[Unit]
+Description=Camera relay (%i): check the video&audio preload every two minutes
+Documentation=file:///opt/homehub/stack/camera-relay/README.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

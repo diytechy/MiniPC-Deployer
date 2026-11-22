@@ -498,8 +498,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         verdict, detail = preload_ensure(s)
         if verdict in ("off", "present"):
             return 0          # silent: the timer runs this every two minutes
+        # Every line it does write is worth reading, a repair included, and its unit keeps only notice and above
+        # (LogLevelMax=notice, which also hides the timer's per-run start/finish lines): so all at warning.
         mc.log("%s: preload of /%s %s%s" % (tag, s.stream, verdict, (" - " + detail) if detail else ""),
-               warning=verdict != "added")
+               warning=True)
         return 0 if verdict == "added" else 1
     try:
         with door_relay.stop_signals_raise():

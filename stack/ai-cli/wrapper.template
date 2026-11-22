@@ -8,7 +8,10 @@
 #gemini# export GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json
 #opencode# export OPENCODE_DISABLE_AUTOUPDATE=true
 #opencode# export OPENCODE_CONFIG_CONTENT='{"autoupdate":false}'
+#agy# # agy's self-updater is off by its documented variable; this binary is root-owned and pinned.
+#agy# export AGY_CLI_DISABLE_AUTO_UPDATE=true
 #claude# exec "@ROOT@/@ENTRY@" "$@"
 #codex# exec "@ROOT@/@ENTRY@" "$@"
 #opencode# exec "@ROOT@/@ENTRY@" "$@"
+#agy# exec "@ROOT@/@ENTRY@" "$@"
 #gemini# exec "@NODE@" "@ROOT@/@ENTRY@" "$@"

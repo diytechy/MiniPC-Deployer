@@ -316,7 +316,7 @@ def _feeder_sources():
 
 def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     rows = _real_rows()
-    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "gemini", "node"]
+    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "gemini", "node", "agy"]
     sources = _feeder_sources()
     text = REAL_MANIFEST.read_text()
     assert "http://" not in text
@@ -339,6 +339,72 @@ def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     assert by["gemini"]["entry"] == "gemini.js"
     assert "baseline" in by["opencode"]["url"]
     assert by["node"]["needed_by"] == "required-by:gemini"
+
+
+def test_the_agy_row_is_googles_pinned_1_5_14_tarball_tc2246():
+    """SR-197 / LLR-1736. The url and the SHA-512 are Google's own updater manifest's
+    (antigravity-cli-auto-updater .../manifests/linux_amd64.json, read 2026-11-22). The
+    SHA-256 and the size were taken from that download after its SHA-512 matched the
+    published one; the version token in the url carries a build suffix."""
+    agy = {r["key"]: r for r in _real_rows()}["agy"]
+    assert agy["version"] == "1.5.14" and agy["needed_by"] == "source:antigravity"
+    assert agy["url"] == ("https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+                          "1.5.14-5302690847260672/linux-x64/cli_linux_x64.tar.gz")
+    assert "/1.5.14-5302690847260672/" in agy["url"]
+    assert agy["sha256"] == "d58386322d2073e96b33f7cc32b4e9ae2db6228f58440369725967b2de48c7b5"
+    assert agy["size_bytes"] == "101195950"
+    assert (agy["kind"], agy["tree"], agy["inventory"], agy["entry"]) == ("tar", "member", "antigravity", "antigravity")
+    # A dynamically linked glibc x86-64 ELF (its program headers name ld-linux-x86-64.so.2).
+    assert agy["target"] == "linux-x86_64-glibc" and agy["requires"] == "-"
+    assert agy["version_cmd"] == "--version"
+
+
+def _agy(lab, version="1.5.14"):
+    data = _tar_bytes({"antigravity": _script(f'echo "{version}"'), "not-extracted": b"x"})
+    lab.artifact("agy", version, kind="tar", tree="member", needed_by="source:antigravity",
+                 data=data, inventory="antigravity", entry="antigravity")
+
+
+def test_agy_links_bin_agy_to_a_wrapper_that_runs_the_antigravity_member_tc2246(lab):
+    """The link is named after the KEY (`agy`), not the binary inside (`antigravity`)."""
+    _agy(lab)
+    lab.claude()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="antigravity")
+    cp = lab.run("--run")
+    assert cp.returncode == 0, out(cp)
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy"], "only the source's CLI is installed"
+    ident = lab.wrapper("agy")[0]
+    assert ident.name == f"1.5.14-{lab.rows['agy']['sha256'][:12]}-w1"
+    assert (ident / "antigravity").is_file() and not (ident / "not-extracted").exists()
+    wrapper = (ident / "wrapper" / "agy").read_text()
+    assert "export AGY_CLI_DISABLE_AUTO_UPDATE=true" in wrapper
+    assert wrapper.count("exec ") == 1 and f'exec "{ident}/antigravity" "$@"' in wrapper
+    assert lab.link("agy") == str(ident / "wrapper" / "agy")
+    done = subprocess.run([str(lab.bin / "agy"), "--version"], capture_output=True, text=True, timeout=30)
+    assert done.stdout.strip() == "1.5.14"
+    assert lab.rows["claude"]["url"] not in lab.curl_urls()
+
+
+def test_each_wrapper_carries_only_its_own_keys_lines_tc2246(lab):
+    """Why the agy lines needed no WRAPPER_REV bump: no other key's wrapper changes."""
+    _agy(lab)
+    lab.standard()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    assert lab.run("--run").returncode == 0
+    for key in ("claude", "codex", "opencode", "gemini"):
+        text = (lab.wrapper(key)[0] / "wrapper" / key).read_text()
+        assert "AGY" not in text and "agy" not in text and "antigravity" not in text, key
+    agy = (lab.wrapper("agy")[0] / "wrapper" / "agy").read_text()
+    for foreign in ("DISABLE_AUTOUPDATER", "GEMINI", "OPENCODE"):
+        assert foreign not in agy
+
+
+def test_the_node_is_never_linked_test_still_holds_with_agy_present(lab):
+    _agy(lab)
+    lab.standard()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    assert lab.run("--run").returncode == 0
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy", "claude", "codex", "gemini", "opencode"]
 
 
 def test_node_is_never_linked_into_the_bin_directory(lab):

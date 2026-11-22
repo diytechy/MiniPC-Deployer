@@ -12,6 +12,22 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-22, 09:45-11:40 CST - the office PC link proven end to end; release `bf7f019` (transaction `b9a9e250`) visually accepted by the Owner and CLEANED UP.**
+- **Proven live:**
+  - The walk-in wake at 09:45:08: `wall-devpc-link` journalled `panelPresence true sent`, and the PC's screens were
+    on 0.38 s later. Again at 10:22:58.
+  - A natural sleep with the gate open: `panelPresence false sent` at 09:47:20, `display off received` at
+    09:52:21, and `[wall-sleep]` backlight off in the same second.
+  - One link connection held all night.
+- **Cleanup:** HomeHub `panel_release.py --cleanup b9a9e250` (Sol low GO on the exact command), report HomeHub
+  `build/paired-cleanup-g8c9c394.json`. It removed 11 older `paired-*` from `/opt/wall-panel/releases` and 11 from
+  the hub's `/opt/homehub/panel-updates`, plus 6 hub `/tmp` uploads. The panel's root went from 23 GB used to
+  16 GB. `paired-b9a9e250` is kept, with `system-previous.tar`.
+- **Unchanged:** live `wall.env` is `065a2e7b98fb352e16ebe7f22845ad114810bca741e53b33b7a9cf75928ba361`, and the
+  next system release must attest it.
+- **Not proven:** nights with Sleep B and the link (suspend and resume, a link reconnect). Record: HomeHub
+  `docs/OFFICE_PC_LINK_RELEASE_2026-11-21.md`.
+
 **2026-11-22, 01:19-01:22 CST - the relay preload retry MERGED (`fdeaad7`, fix `1f91025`) AND DEPLOYED.** go2rtc 1.9.14 tries a configured preload once, 1 s after start (lab: camera down then = never attached, 3/3; once attached it survives drops, 3/3). `camera_relay.py preload-ensure` + `homehub-camera-relay-preload@.service`/`.timer` (every 2 min) re-add it through the loopback API, judged by the stream's consumers (the PUT answers 500 on the read-only config even when it attached).
 - **Proven:** pytest 514 passed, 33 skipped (the five relay-side suites); trace integrity 0. Live: the preload removed by API, then restored by the check with the camera's tracks unchanged (no re-dial), presence without a warning, NRestarts unchanged; the repair line in the journal after the log-level fix.
 - **Deployed:** `camera_relay.py` sha256 `c38ff348`, the two units in `/etc/systemd/system/` (and the stack copy), `homehub-camera-relay-preload@livingroom.timer` enabled. Rollback: `/root/rollback-20261122/`.

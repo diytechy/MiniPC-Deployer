@@ -594,6 +594,10 @@ def run_block(tmp_path, *, pubkey=KEY, stat_out="wall-devpc:wall-sensors 2750", 
                        C["publicationDir"], 0 if publication_reader_ok else 1, 0 if reader_ok else 1))
     atomic_stub = ('atomic_install() { %s; cp "$1" "%s"; return %d; }'
                    % (rec.format(kind="atomic_install"), installed.as_posix(), 0 if gate_install_ok else 1))
+    # The gate's temporary lands in tmp_path, so its removal can be asserted.
+    gate_tmp = tmp_path / "gate-tmp"
+    mktemp_stub = 'mktemp() { %s; : > "%s"; printf "%%s\\n" "%s"; }' % (
+        rec.format(kind="mktemp"), gate_tmp.as_posix(), gate_tmp.as_posix())
     script = "\n".join([
         "set -euo pipefail",
         'PAYLOAD="{}"'.format(WALL.as_posix()),
@@ -614,6 +618,7 @@ def run_block(tmp_path, *, pubkey=KEY, stat_out="wall-devpc:wall-sensors 2750", 
         stat_stub,
         runuser_stub,
         atomic_stub,
+        mktemp_stub,
         'pkill() { %s; return 1; }' % rec.format(kind="pkill"),
         text,
         "echo BLOCK-DONE",
@@ -753,7 +758,8 @@ def test_tc2202_the_gate_file_is_written_on_every_run_whatever_the_key(tmp_path,
     source, target, owner, group, mode = call.split()[1:]
     assert (target, owner, group, mode) == (C["gateFile"], C["gateFileOwner"], C["gateFileGroup"],
                                             C["gateFileMode"])
-    assert not Path(source).exists()                               # the temporary is removed
+    assert source == (tmp_path / "gate-tmp").as_posix()           # mktemp's file, handed over
+    assert not Path(source).exists()                               # and removed afterwards
     assert "stat -c %U:%G %a " + C["gateFile"] in calls
     assert "runuser -u wall-devpc -- test -r " + C["gateFile"] in calls
     # After the group exists: the account part of the block runs first.

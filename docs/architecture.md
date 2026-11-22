@@ -490,67 +490,70 @@ sequenceDiagram
     R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
 ```
 
-### The office PC link: presence in, the screen's state out (SR-189..SR-192, LLR-1682, LLR-1683, LLR-1687, LLR-1688, LLR-1690, LLR-1691, LLR-1692, LLR-1694, LLR-1695, LLR-1643)
+### The office PC link v2: the panel's own presence out, the PC's screens in (SR-189..SR-196, LLR-1687, LLR-1690, LLR-1691, LLR-1692, LLR-1694, LLR-1695, LLR-1700..LLR-1709)
 
-OfficeWallNaglight `docs/design/office-pc-link-and-dark-room-motion.md` part B,
-as built on 2026-11-20 (IF-090, IF-091; the shared fixture
-`tests/fixtures/devpc-link-v1.json`). The dev PC is one more presence input: it
-says only "someone appears to be present", the link stamps that with the
-panel's own clock into a file, and the sensor service folds it into the one
-`presence` reading the shell and root already act on, so no consumer names the
-PC. The other way round the link watches the backlight and tells the PC, whose
-monitors and lamp follow; the PC's answer is the sensor service's cue to
-re-learn the room. Nothing on the panel waits for the PC.
+OfficeWallNaglight `docs/design/office-pc-link-v2.md` and `Panel_Kiosk_State.md`
+("Office PC link"), as pinned by the v2 build plan of 2026-11-21 (IF-090,
+IF-091, IF-092; the shared fixture `tests/fixtures/devpc-link-v2.json`). v1
+(the panel's screen state out, the PC switching its monitors and lamp) was
+never installed and is replaced. Now the panel tells the dev PC whether its
+OWN sensors see someone, never anything the PC reported, and only while the
+gate `WALL_DEVPC_SEND_PRESENCE` is on (default off, until the optical
+acceptance test passes). The PC holds its screens on while that holds and
+nudges them awake on an arrival; otherwise Windows sleeps them on its own
+timer. The PC reports Windows' display state back, and with
+`WALL_DEVPC_FOLLOW_DISPLAY` (default on) the panel follows it. Nothing on the
+panel waits for the PC, and nothing on the PC forces a screen off.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant PC as dev PC agent (ssh.exe, EntertainmentPC)
-    participant D as sshd (panel)
-    participant L as wall-devpc-link (as wall-devpc)
-    participant F as /run/wall-devpc/state.json
+    participant CAM as camera, Bluetooth, a call
     participant S as wall-sensors (OfficeWallNaglight)
+    participant P as /run/wall-local-presence/presence.json
+    participant G as /etc/wall-panel/devpc-link.json (the gate)
+    participant L as wall-devpc-link (as wall-devpc)
+    participant PC as dev PC agent (EntertainmentPC)
+    participant W as Windows display state
+    participant F as /run/wall-devpc/state.json
     participant K as panel shell
     participant R as root helper validate_wake
-    participant B as backlight (sysfs)
 
-    PC->>D: ssh -T wall-devpc@panel, its one key, the panel's host key pinned
-    D->>L: the forced command (restrict), one instance per connection (LLR-1682)
-    L->>L: no SSH_ORIGINAL_COMMAND and uid wall-devpc, else exit 2
-    L->>L: flock link.lock, a running instance gets SIGTERM, SIGKILL after 3 s (LLR-1690)
-    L->>F: connect: valid prior readings carried, linkUp true (tmp, fchmod 0640, replace) (LLR-1687, LLR-1692)
-    loop every 250 ms
-        L->>B: lit, dark or unknown (backlight_dark's rule) (LLR-1688)
+    Note over S,P: the installer makes the wall-devpc group and the 2750 directory before the sensor unit starts, and the unit re-creates it outside its sandbox and binds it optionally (SR-195, LLR-1707, LLR-1708)
+    Note over G,L: firstboot validates both settings once (LLR-1703) and renders the gate through atomic_install, root:wall-devpc 0640, checked by stat and as wall-devpc (SR-193, LLR-1705)
+    PC->>L: ssh -T wall-devpc@panel, its one key, the forced command, one instance (SR-189, LLR-1690)
+    L->>F: connect: a new 32-hex connectionId, linkUp true, valid schema-2 readings carried (LLR-1687, LLR-1692)
+    CAM->>S: motion, faces, Bluetooth, a call (never the PC's report)
+    S->>P: localPresence every 1000 ms, written atomically (IF-092)
+    loop at connect, before any other line, then every 1000 ms
+        L->>G: a regular file of root's, at most 4096 bytes, sendPresence true? (LLR-1701)
+        opt the gate is on
+            L->>P: wall-sensors' file, mtime within 15 s, its lease current? (LLR-1701)
+        end
+        L-->>PC: panelPresence {present: gate AND publication}, the first value, each change, true again every 15 s (LLR-1702)
     end
-    L-->>PC: display {state, seq 1} once known, then ping every 30 s
-    PC->>L: hello, then presence at once and every 15 s while present
-    L->>F: presentAt = the panel's clock at receipt, one write per read (LLR-1691)
-    loop every status poll
-        S->>F: no symlink, owner wall-devpc, schema 1, size at most 4096
-        S->>S: presentAt younger than ttlMs (45 s): one more positive into presence
+    alt panelPresence true (an arrival wakes sleeping screens with one nudge)
+        PC->>W: hold DisplayRequired while true, at most 45 s after the last one
+    else false, the lease expired, or the link down
+        PC->>W: hold released, Windows sleeps the screens on its own timeout
     end
-    K->>S: status: presence positive, fresh
-    K->>R: wake {source presence, observedAt, ttlMs} while the screen is dark
-    R->>S: cross-checks the sensor status's own presence (LLR-1643)
-    R->>B: the screen lights
-    Note over L,B: the reverse path
-    B-->>L: a lit/dark change at the next poll
-    L-->>PC: display {state off or on, seq n}
-    alt the PC sees someone (recent input, a long media session)
-        PC->>L: veto, then presence at once
-    else nobody there
-        PC->>PC: monitors and lamp off (or on)
-        PC->>L: lights {state, seq n}
-        L->>F: lightsState, lightsChangedAt = the panel's clock (LLR-1687)
-        S->>F: lightsChangedAt differs from the last valid value: re-learn the room
+    W-->>PC: console display state on, off or dimmed
+    PC->>L: hello, display {state} (the snapshot, then each change), presence while someone is at the PC, pong
+    L->>F: one batch, at most one write: dimmed stored as on, lightsChangedAt only on a change, displayConnectionId = connectionId (LLR-1687, LLR-1691)
+    L->>F: a line-only change: lastLineAt written once 1000 monotonic ms have passed since the last write (LLR-1700)
+    S->>F: devpcDisplay fresh only with linkUp, this connection's display and lastLineAt under 90 s
+    K->>S: status: devpcDisplay and localPresence
+    alt WALL_DEVPC_FOLLOW_DISPLAY in kiosk.env (SR-194, LLR-1704) and devpcDisplay fresh
+        K->>K: follow-pc: dark at the PC's off or 30 s after local absence, whichever is later
+        K->>R: wake {source localPresence or devpcDisplay, observedAt, ttlMs} while the screen is dark
+        R->>S: cross-checks the status's own localPresence, or devpcDisplay fresh and on (SR-196, LLR-1709)
+    else own rule
+        K->>K: today's 30 s, the wake by presence
     end
     alt EOF, SIGTERM or SIGHUP, a write error, 90 s without a line, output the PC does not take
-        L->>F: linkUp false, the readings kept: presentAt lapses by its ttl (LLR-1691)
+        L->>F: linkUp false, the readings kept (LLR-1691, LLR-1695)
     end
-    Note over L,PC: stdout is non-blocking behind a 16 KiB queue: over it, or 90 s with nothing taken, ends the connection, and a stalled PC never blocks the loop (LLR-1695)
-    Note over S: missing, stale, foreign or invalid file: no evidence at all, never unknown
-    Note over D,L: firstboot every boot: tmpfiles 2750 wall-devpc:wall-sensors, checked by stat and as the reader (LLR-1683)
-    Note over R: wall-sleep.sh asks wall-sensor-power-policy, a configured link is KEEP_AWAKE=true (SR-192, LLR-1694)
+    Note over R: wall-sleep.sh asks wall-sensor-power-policy, and a configured link is KEEP_AWAKE=true (SR-192, LLR-1694)
 ```
 
 ### Audio activity to a verified amplifier contact (SR-026, LLR-010, IF-017)

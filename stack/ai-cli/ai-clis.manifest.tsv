@@ -3,8 +3,9 @@
 # needed_by: source:<AI_USAGE_SOURCES name>, service:ai-cli, service:ai-cli:openai (only when an enabled ai-cli route is an OPENAI-family row),
 #   or required-by:<key> (a dependency row, installed only for the row that requires it).
 # kind: file (single binary) | tar | zip | nodetar (tar.xz with one leading directory stripped). tree: whole (extract all, assert inventory) | member (extract the entry only).
-# inventory: space-separated relative paths that must exist after extraction. version must appear in url as its version token (a vendor build
-#   suffix after it is allowed: agy's url names 1.5.14-5302690847260672) and match version_regex; it is what `version_cmd` must print.
+# inventory: space-separated relative paths that must exist after extraction. version must be a whole token of the url's path (after
+#   / - or _, optionally with a v, and before / - _ or the end: agy's names 1.5.14-5302690847260672) and match version_regex;
+#   it is what `version_cmd` must print.
 # The managed link is /usr/local/bin/<key>, whatever the entry is called: key agy links the tarball's `antigravity`.
 # Hashes are trust-on-first-pin (vendor signatures are not verified). Changing any row changes the install identity and so triggers a fresh install.
 claude	2.1.270	source:claude,source:claude2,service:ai-cli	https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.270/linux-x64/claude	3a624a5a7cd79bbad4d32bd7db36f1197ecf458bc5bf1e2aed81834a01ad3ef0	223981040	file	whole	claude	claude	--version	[0-9]+\.[0-9]+\.[0-9]+	linux-x86_64-glibc	-

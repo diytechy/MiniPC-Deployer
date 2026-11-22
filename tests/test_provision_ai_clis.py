@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -306,6 +307,31 @@ def _real_rows():
     return rows
 
 
+def _version_token_in_url(version, url):
+    """True when `version` is a WHOLE token of the url's PATH: after `/`, `-` or `_`
+    (optionally with a `v`), and before `/`, `-`, `_` or the end. So agy's
+    `/1.5.14-5302690847260672/` and codex's `/rust-v0.154.0/` count, while `11.5.14`,
+    `1.5.140`, `1.5.14.2` or a version that is only in the host do not."""
+    path = urllib.parse.urlsplit(url).path
+    return re.search(r"(?:^|[/_-])v?%s(?=[/_-]|$)" % re.escape(version), path) is not None
+
+
+def test_the_version_token_must_stand_on_a_boundary_of_the_url_path_tc2246():
+    good = [("1.5.14", "https://h.test/cli/1.5.14-5302690847260672/linux-x64/cli.tar.gz"),
+            ("1.5.14", "https://h.test/cli/1.5.14/cli.tar.gz"),
+            ("0.154.0", "https://h.test/download/rust-v0.154.0/codex.tar.gz"),
+            ("22.20.0", "https://h.test/dist/v22.20.0/node-v22.20.0-linux-x64.tar.xz")]
+    bad = [("1.5.14", "https://h.test/cli/11.5.14/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/1.5.140/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/1.5.14.2/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/x1.5.14/cli.tar.gz"),
+           ("1.5.14", "https://1.5.14.h.test/cli/latest/cli.tar.gz")]
+    for version, url in good:
+        assert _version_token_in_url(version, url), url
+    for version, url in bad:
+        assert not _version_token_in_url(version, url), url
+
+
 def _feeder_sources():
     spec = importlib.util.spec_from_file_location("ai_usage_feeder_prov", REPO / "stack" / "ai-usage" / "ai_usage_feeder.py")
     mod = importlib.util.module_from_spec(spec)
@@ -323,7 +349,7 @@ def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     for r in rows:
         assert r["url"].startswith("https://")
         assert re.fullmatch(r"[0-9a-f]{64}", r["sha256"]) and r["size_bytes"].isdigit()
-        assert r["version"] in r["url"], r["key"]
+        assert _version_token_in_url(r["version"], r["url"]), r["key"]
         assert re.fullmatch(r["version_regex"], r["version"]), r["key"]
         assert r["kind"] in ("file", "tar", "zip", "nodetar") and r["tree"] in ("whole", "member")
         for tok in r["needed_by"].split(","):

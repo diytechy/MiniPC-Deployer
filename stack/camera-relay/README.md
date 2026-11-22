@@ -35,7 +35,7 @@ every consumer (the URL only in an ffconcat document on stdin), `probe`,
 | Listeners | RTSP on `LAN_IP:8564`, API on `127.0.0.1:1994`, both behind the camera's login (`local_auth`); WebRTC, SRTP and RTMP off; no Caddy route, no DNS name |
 | Stream | `livingroom` (camera names are knob names: `[a-z][a-z0-9]{0,15}`) |
 | Audio | `CAMERA_LIVINGROOM_RELAY_AUDIO=true`: the source has no media filter, and `default_query: video`. A consumer gets the AAC track only by asking (`/livingroom?video&audio`). No hub consumer asks except the voice listener (`../voice-listener/`, under the Owner's ruling of 2026-11-12, SR-156), and every other also passes `-an` |
-| Preload | With audio on, the stream is preloaded `video&audio`: the camera session carries both tracks from the start and keeps them. Without it go2rtc sets up only the tracks readers ask for, and the first reader asking for audio makes it **tear down and re-dial the camera** to add the track (go2rtc 1.9.14 `Conn.GetTrack` -> `Reconnect`), which every other reader sees as a gap with restarted RTP numbering. On 2026-11-21 17:11:59 one such re-dial left presence without a frame for 20 s, and it restarted. A video-only reader never caused it. The preload also keeps the session up while presence restarts |
+| Preload | With audio on, the stream is preloaded `video&audio`: the camera session carries both tracks from the start and keeps them. Without it go2rtc sets up only the tracks readers ask for, and the first reader asking for audio makes it **tear down and re-dial the camera** to add the track (go2rtc 1.9.14 `Conn.GetTrack` -> `Reconnect`), which every other reader sees as a gap with restarted RTP numbering. On 2026-11-21 17:11:59 one such re-dial left presence without a frame for 20 s, and it restarted. A video-only reader never caused it. The preload also keeps the session up while presence restarts. **go2rtc tries a configured preload once, 1 s after it starts, and never again**: with the camera unreachable at that moment the preload is gone until the relay restarts (lab, 2026-11-22: 3 of 3; once attached it survives camera drops, 3 of 3). `homehub-camera-relay-preload@<camera>.timer` therefore runs `camera_relay.py preload-ensure` every two minutes: it asks the loopback API whether the stream holds a preload and, if not, adds one (`PUT /api/preload?src=<stream>&video&audio`, Basic auth). The PUT answers 500 even when it attached, because go2rtc also rewrites its read-only config, so the stream's consumers decide. Silent when the preload is there |
 | Recording | **none**. The camera is not in `CAMERAS` (motion clips), and no recorder exists for it until the Owner rules on training capture (HomeHub open-items A81) |
 
 ## Deploy steps (the coordinator's)
@@ -47,7 +47,9 @@ and the code goes in **through a pipe, never argv**.
 
 ```sh
 # 1. payload: stack/camera-relay, stack/door (unchanged), the compose file -> /opt/homehub/stack
-sudo install -m 0644 /opt/homehub/stack/camera-relay/homehub-camera-relay@.service /etc/systemd/system/
+sudo install -m 0644 /opt/homehub/stack/camera-relay/homehub-camera-relay@.service \
+     /opt/homehub/stack/camera-relay/homehub-camera-relay-preload@.service \
+     /opt/homehub/stack/camera-relay/homehub-camera-relay-preload@.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 # 2. the CAMERA_LIVINGROOM_RELAY_* keys from .env.example into /opt/homehub/stack/.env, UPSTREAM_HOST set;
 #    then the code, piped from the dev PC's deploy store (never argv, never printed):
@@ -57,6 +59,7 @@ sudo systemctl daemon-reload
 # 3. render and start
 sudo python3 /opt/homehub/stack/camera-relay/camera_relay.py --camera livingroom render
 sudo systemctl enable --now homehub-camera-relay@livingroom
+sudo systemctl enable --now homehub-camera-relay-preload@livingroom.timer   # only for a relay passing audio
 # 4. prove it
 sudo python3 /opt/homehub/stack/camera-relay/camera_relay.py --camera livingroom probe        # h264 768x432
 sudo python3 /opt/homehub/stack/camera-relay/camera_relay.py --camera livingroom audio-check  # pass: true

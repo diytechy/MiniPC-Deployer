@@ -38,6 +38,11 @@ Verbs (all take --camera C):
                       gets NO audio track, one that asks gets one (when the
                       relay passes audio). Exit 0 only when both hold.
     cost              CPU of the relay container (and any --container) and PSI.
+    preload-ensure    re-add the stream's video&audio preload when go2rtc holds
+                      none (it tries its configured preload once, 1 s after
+                      start, and never again if the camera was unreachable);
+                      run by homehub-camera-relay-preload@.timer. Silent when
+                      the preload is there or audio is off.
 
 Python 3.8-compatible (the dev PC's test runner imports this module).
 Implements: SR-155, SR-156, LLR-1490..LLR-1495.
@@ -46,6 +51,7 @@ Implements: SR-155, SR-156, LLR-1490..LLR-1495.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import os
@@ -53,8 +59,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
-from typing import Dict, List, Optional, Sequence
+import urllib.request
+from typing import Dict, List, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "monitoring"))
@@ -214,10 +223,107 @@ def relay_config(s: CameraRelaySettings) -> Dict[str, object]:
     cfg = door_relay.relay_config(s)
     cfg["streams"] = {s.stream: s.upstream_url() + ("" if s.audio else "#media=video")}
     if s.audio:
-        cfg["preload"] = {s.stream: "video&audio"}
+        cfg["preload"] = {s.stream: PRELOAD_QUERY}
     if s.main_path:
         cfg["streams"][s.main_stream] = s.upstream_url(s.main_path) + "#media=video"
     return cfg
+
+
+PRELOAD_QUERY = "video&audio"
+PRELOAD_SETTLE_SEC = 10          # after a PUT, how long the preload may take to show (lab: attached within 4 s)
+PRELOAD_PUT_TIMEOUT_SEC = 20     # the PUT dials the camera; an unreachable one may take its dial timeout
+
+
+VIDEO_CODECS = {"h264", "h265", "hevc", "mjpeg", "jpeg", "vp8", "vp9", "av1"}
+
+
+def has_preload(entry: Dict[str, object]) -> bool:
+    """Does the relay API's entry for a stream hold a preload consumer?"""
+    return any(isinstance(c, dict) and "preload" in (c.get("format_name"), c.get("type"))
+               for c in (entry.get("consumers") or []))
+
+
+def producer_has_audio(entry: Dict[str, object]) -> bool:
+    """Has the camera session an audio track set up (a receiver whose codec is not video)?"""
+    for p in entry.get("producers") or []:
+        for r in (p.get("receivers") or []) if isinstance(p, dict) else []:
+            name = str(((r.get("codec") or {}) if isinstance(r, dict) else {}).get("codec_name") or "").lower()
+            if name and name not in VIDEO_CODECS:
+                return True
+    return False
+
+
+def api_put_preload(s: CameraRelaySettings) -> str:
+    """PUT /api/preload?src=<stream>&video&audio on the relay's loopback API (Basic auth).
+
+    Returns only a status: the HTTP code, or the error's type. The code is NOT
+    the verdict: go2rtc also rewrites its config file on a PUT, and the relay's
+    config is mounted read-only, so a PUT that attached the preload still
+    answers 500; and the body can carry the dial error with the camera's
+    address, so it is never read. The caller checks the stream instead.
+    """
+    query = urllib.parse.urlencode({"src": s.stream}) + "&" + PRELOAD_QUERY
+    req = urllib.request.Request("http://127.0.0.1:%d/api/preload?%s" % (s.api_port, query), method="PUT")
+    token = base64.b64encode(("%s:%s" % (s.username, s.password)).encode()).decode()
+    req.add_header("Authorization", "Basic " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=PRELOAD_PUT_TIMEOUT_SEC) as resp:
+            return str(resp.status)
+    except urllib.error.HTTPError as exc:
+        return str(exc.code)
+    except OSError as exc:
+        return type(exc).__name__
+
+
+def preload_ensure(s: CameraRelaySettings, api_stream=door_relay.api_stream, put=api_put_preload,
+                   sleep=time.sleep, settle: float = PRELOAD_SETTLE_SEC) -> Tuple[str, str]:
+    """Re-add the stream's preload when go2rtc holds none. (verdict, detail).
+
+    go2rtc tries a configured preload once, 1 s after it starts, and never
+    again: with the camera unreachable at that moment (a boot during one of its
+    outages) the preload is gone until the next restart, and the first audio
+    reader then re-dials the camera under presence again (lab, 2026-11-22: 3 of
+    3 never attached; once attached it survives camera drops, 3 of 3). The API
+    adds one at runtime; a second add replaces, never duplicates.
+
+    The one re-dial this can cost. When the preload went missing, the readers
+    that came back with the camera (presence) opened a video-only session, and
+    adding the audio track to it makes go2rtc re-dial the camera once under them
+    (RTSP cannot add a track to a playing session: the reason for the preload).
+    No repair avoids that one re-dial; without this check it would come anyway,
+    at the first audio reader (a wake word, a recording take). Here it comes once,
+    within a timer period of the camera's return, and presence rides it (its
+    decoder times frames by arrival: lab, 0/20 stalls). It is detected (a session
+    with readers and no audio track before the add) and named in the detail.
+    Verdicts: "off" (the relay passes no audio: nothing to hold), "present",
+    "added", "missing" (the add did not attach: the camera is unreachable now;
+    the next run tries again), "no-api" (the relay's API did not answer).
+    Implements: SR-155, LLR-1491.
+    """
+    if not s.audio:
+        return "off", ""
+    try:
+        entry = api_stream(s)
+        if has_preload(entry):
+            return "present", ""
+    except (OSError, ValueError) as exc:
+        return "no-api", type(exc).__name__
+    readers = len(entry.get("consumers") or [])
+    redial = readers > 0 and not producer_has_audio(entry)
+    note = ("; this re-dialled the camera once under %d reader(s) (no audio track was set up)" % readers
+            if redial else "")
+    status = put(s)
+    waited = 0.0
+    while True:
+        try:
+            if has_preload(api_stream(s)):
+                return "added", "PUT answered %s%s" % (status, note)
+        except (OSError, ValueError) as exc:
+            return "no-api", "after the PUT (%s): %s" % (status, type(exc).__name__)
+        if waited >= settle:
+            return "missing", "PUT answered %s; no preload after %d s" % (status, int(settle))
+        sleep(1.0)
+        waited += 1.0
 
 
 def audio_probe(s: CameraRelaySettings, seconds: int, ask: bool, name: str) -> Dict[str, object]:
@@ -339,6 +445,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     co = sub.add_parser("cost")
     co.add_argument("--seconds", type=int, default=1800)
     co.add_argument("--container", action="append", default=[])
+    sub.add_parser("preload-ensure")
     args = p.parse_args(argv)
     tag = "camera-relay"
     try:
@@ -387,6 +494,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "upstream-count":
         door_relay.emit({"upstream_connections": door_relay.upstream_count(s), "upstream": "<camera>:%d" % s.port})
         return 0
+    if args.verb == "preload-ensure":
+        verdict, detail = preload_ensure(s)
+        if verdict in ("off", "present"):
+            return 0          # silent: the timer runs this every two minutes
+        mc.log("%s: preload of /%s %s%s" % (tag, s.stream, verdict, (" - " + detail) if detail else ""),
+               warning=verdict != "added")
+        return 0 if verdict == "added" else 1
     try:
         with door_relay.stop_signals_raise():
             door_relay.CONSUMERS.reset()

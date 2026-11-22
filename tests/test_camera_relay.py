@@ -132,6 +132,110 @@ def test_tc1731_audio_is_preloaded_so_an_audio_reader_never_redials_the_camera(t
     assert set(with_main["streams"]) == {"livingroom", "livingroom-main"}
 
 
+class FakeRelayApi:
+    """api_stream/put stand-ins: the stream's consumers before and after the PUT."""
+
+    def __init__(self, before, after=None, put_status="500", fail=None):
+        self.before, self.after, self.put_status, self.fail = before, after, put_status, fail
+        self.puts = 0
+        self.reads = 0
+
+    def api_stream(self, _s):
+        self.reads += 1
+        if self.fail:
+            raise self.fail
+        return {"consumers": self.after if (self.puts and self.after is not None) else self.before}
+
+    def put(self, _s):
+        self.puts += 1
+        return self.put_status
+
+
+PRELOAD = {"format_name": "preload", "medias": ["video", "audio"]}
+READER = {"format_name": "rtsp", "medias": ["video"]}
+
+
+@pytest.mark.parametrize("before,after,put_status,verdict,puts", [
+    ([READER, PRELOAD], None, "200", "present", 0),     # held: nothing to do, no PUT
+    ([READER], [READER, PRELOAD], "200", "added", 1),
+    # the relay's config is read-only, so a PUT that attached still answers 500: the stream decides
+    ([READER], [READER, PRELOAD], "500", "added", 1),
+    ([READER], [READER], "500", "missing", 1),          # the camera unreachable: the next run tries again
+    ([READER], [READER], "URLError", "missing", 1),
+])
+def test_tc1731_preload_ensure_adds_the_preload_only_when_go2rtc_holds_none(tmp_path, before, after, put_status,
+                                                                            verdict, puts):
+    s = cr.CameraRelaySettings(write_env(tmp_path), "livingroom")
+    api = FakeRelayApi(before, after, put_status)
+    got, _detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=3)
+    assert (got, api.puts) == (verdict, puts)
+
+
+def test_tc1731_preload_ensure_names_the_one_redial_an_add_under_video_only_readers_costs(tmp_path):
+    s = cr.CameraRelaySettings(write_env(tmp_path), "livingroom")
+    video_only = [{"receivers": [{"codec": {"codec_name": "h264"}}]}]
+    both = [{"receivers": [{"codec": {"codec_name": "h264"}}, {"codec": {"codec_name": "aac"}}]}]
+
+    class Api(FakeRelayApi):
+        def __init__(self, producers, consumers):
+            super().__init__(consumers, consumers + [PRELOAD], "500")
+            self.producers = producers
+
+        def api_stream(self, s_):
+            return dict(super().api_stream(s_), producers=self.producers)
+
+    api = Api(video_only, [READER])
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dialled the camera once under 1 reader" in detail
+    api = Api(both, [READER])                       # the audio track already set up: no re-dial
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dial" not in detail
+    api = Api([], [])                               # no reader: the add dials fresh with both tracks
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dial" not in detail
+
+
+def test_tc1731_preload_ensure_does_nothing_for_a_video_only_relay_or_an_unanswering_api(tmp_path):
+    off = cr.CameraRelaySettings(write_env(tmp_path, CAMERA_LIVINGROOM_RELAY_AUDIO="false"), "livingroom")
+    api = FakeRelayApi([READER])
+    assert cr.preload_ensure(off, api_stream=api.api_stream, put=api.put)[0] == "off"
+    assert (api.reads, api.puts) == (0, 0)
+    on = cr.CameraRelaySettings(write_env(tmp_path), "livingroom")
+    dead = FakeRelayApi([READER], fail=ConnectionRefusedError())
+    assert cr.preload_ensure(on, api_stream=dead.api_stream, put=dead.put)[0] == "no-api"
+    assert dead.puts == 0                               # never add blind
+
+
+def test_tc1731_the_preload_put_names_the_stream_and_auths_but_never_reads_the_body(tmp_path, monkeypatch):
+    s = cr.CameraRelaySettings(write_env(tmp_path), "livingroom")
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"], seen["method"] = req.full_url, req.get_method()
+        seen["auth"] = req.get_header("Authorization")
+        raise cr.urllib.error.HTTPError(req.full_url, 500, "read-only file system", {}, None)
+
+    monkeypatch.setattr(cr.urllib.request, "urlopen", fake_urlopen)
+    assert cr.api_put_preload(s) == "500"
+    assert seen["method"] == "PUT" and seen["url"] == "http://127.0.0.1:1994/api/preload?src=livingroom&video&audio"
+    import base64
+    assert seen["auth"] == "Basic " + base64.b64encode(("admin:%s" % PASSWORD).encode()).decode()
+
+
+def test_tc1731_the_preload_ensure_verb_is_silent_when_held_and_names_no_secret(tmp_path, monkeypatch, capsys):
+    path = write_env(tmp_path)
+    monkeypatch.setattr(cr, "preload_ensure", lambda s: ("present", ""))
+    assert cr.main(["--env-file", path, "--camera", "livingroom", "preload-ensure"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == ""
+    monkeypatch.setattr(cr, "preload_ensure", lambda s: ("missing", "PUT answered 500; no preload after 10 s"))
+    assert cr.main(["--env-file", path, "--camera", "livingroom", "preload-ensure"]) == 1
+    out = capsys.readouterr()
+    assert "preload of /livingroom missing" in (out.out + out.err) and PASSWORD not in (out.out + out.err)
+    monkeypatch.setattr(cr, "preload_ensure", lambda s: ("added", "PUT answered 500"))
+    assert cr.main(["--env-file", path, "--camera", "livingroom", "preload-ensure"]) == 0
+
+
 def test_tc1731_the_door_relay_config_is_not_changed_by_reuse(tmp_path):
     door_env = tmp_path / "door.env"
     door_env.write_text("LAN_IP=192.0.2.10\nDOOR_RELAY_UPSTREAM_HOST=192.0.2.20\nDOOR_RELAY_UPSTREAM_PASSWORD=x\n")
@@ -232,6 +336,21 @@ def test_tc1735_the_unit_is_knob_gated_redacted_and_never_requires_docker():
     assert "RuntimeDirectory=homehub-camera-relay-%i" in live
     assert not [l for l in live if l.startswith(("Requires=", "PartOf=")) and "docker" in l]
     assert cr.run_dir("livingroom") == "/run/homehub-camera-relay-livingroom"
+
+
+def preload_unit(suffix):
+    return (STACK / "camera-relay" / ("homehub-camera-relay-preload@." + suffix)).read_text(encoding="utf-8")
+
+
+def test_tc1735_the_preload_check_runs_only_with_the_relay_on_loopback_and_on_a_timer():
+    live = [l for l in preload_unit("service").splitlines() if l and not l.startswith("#")]
+    text = "\n".join(live)
+    assert "ConditionPathExists=/run/homehub-camera-relay-%i/go2rtc.yaml" in live    # a clean skip, relay down
+    assert "camera_relay.py --env-file /opt/homehub/stack/.env --camera %i preload-ensure" in text
+    assert "Type=oneshot" in live and "IPAddressDeny=any" in live and "IPAddressAllow=localhost" in live
+    assert not [l for l in live if l.startswith(("Requires=", "BindsTo=", "PartOf="))]   # never stops the relay
+    timer = [l for l in preload_unit("timer").splitlines() if l and not l.startswith("#")]
+    assert "OnUnitActiveSec=2min" in timer and "WantedBy=timers.target" in timer
 
 
 def test_tc1735_the_compose_service_has_the_door_relays_hardening():

@@ -35,6 +35,17 @@ exits 1 with {"status":"ERROR","error":"authentication failed or timed out"}.
 HARD_TIMEOUT_SECONDS sits above that wait, so a dead login is classified from
 agy's own answer rather than killed as a hang.
 
+AN "auth" ANSWER IS CHECKED AGAINST GOOGLE BEFORE IT IS WRITTEN (fix round 2).
+What agy prints when Google's sign-in service or the network fails during a
+token refresh is unmeasured and may read exactly like a dead login. So when the
+answer classifies as "auth", one unauthenticated GET goes to Google's OAuth
+token endpoint (PROBE_URL; no credential, no body, nothing of its answer kept):
+unreachable (DNS, connect, TLS, a timeout) or a 5xx makes the run an "error",
+because then agy could not have refreshed whatever the state of the login; any
+other HTTP answer (a bare GET there gets 400 or 405) keeps "auth". What stays
+ambiguous -- Google answering but agy failing for a transient reason of its own
+-- is bounded by the feeder's streak rule (OBSERVED_AUTH_CONFIRM_*).
+
 Exit: 0 ok; 4 auth (the login is dead: the Gemini keeper's DEAD LOGIN code);
 1 error; 2 the result could not be written. A non-zero exit marks this run
 failed in systemd's eyes, which is right; the feeder still reads the file.
@@ -48,16 +59,29 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 
 AGY = "/usr/local/bin/agy"
 DEFAULT_STATE_DIR = "/var/lib/homehub-ai-antigravity"
 RESULT_NAME = "usage.json"
 SCHEMA = 1
 # Above agy's own 60 s wait for an OAuth code (which ignores --print-timeout),
-# so a dead login ends in agy's answer, not in our kill. Below the unit's
-# TimeoutStartSec=150, so systemd never has to kill us first.
+# so a dead login ends in agy's answer, not in our kill. The whole run -- this,
+# the reap after a kill, and the probe's own bound -- stays below the unit's
+# TimeoutStartSec=150 (90 + 5 + 15 = 110), so systemd never has to kill us
+# first; tests/test_antigravity_usage.py holds the sum to the unit's line.
 HARD_TIMEOUT_SECONDS = 90
+REAP_SECONDS = 5
+# The reachability probe (see the header): Google's OAuth token endpoint, which
+# agy's refresh needs. Each socket operation is bounded by PROBE_TIMEOUT_SECONDS;
+# the whole probe, name resolution included (which a socket timeout does not
+# bound), by PROBE_BOUND_SECONDS.
+PROBE_URL = "https://oauth2.googleapis.com/token"
+PROBE_TIMEOUT_SECONDS = 10
+PROBE_BOUND_SECONDS = 15
 # A /usage answer is about 2.5 KB. Anything near this is not a usage answer.
 MAX_ANSWER_BYTES = 1024 * 1024
 # The only PATH agy gets: the provisioner's link and the system's own tools.
@@ -80,6 +104,8 @@ DETAILS = {
     "exit": "agy exited non-zero without an authentication error",
     "status": "agy answered a status other than SUCCESS",
     "shape": "agy's answer carries no command.data.groups list",
+    "auth-endpoint-unreachable": "auth answer while Google's sign-in endpoint was unreachable",
+    "auth-endpoint-failing": "auth answer while Google's sign-in endpoint answered 5xx",
 }
 OUTCOME_EXIT = {"ok": 0, "auth": 4, "error": 1}
 
@@ -123,7 +149,7 @@ def run_agy(argv, timeout=HARD_TIMEOUT_SECONDS, env=None):
     except subprocess.TimeoutExpired:
         kill_tree(child)
         try:
-            out, err = child.communicate(timeout=5)
+            out, err = child.communicate(timeout=REAP_SECONDS)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             out, err = b"", b""
         return None, out or b"", err or b"", "timeout"
@@ -231,6 +257,73 @@ def classify(returncode, stdout, stderr, why):
     return "ok", "ok", data
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is an ANSWER (the endpoint is up); it is not followed anywhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def probe_google_oauth(url=PROBE_URL, timeout=PROBE_TIMEOUT_SECONDS, bound=PROBE_BOUND_SECONDS):
+    """Can Google's sign-in endpoint be reached right now? "answered" | "unreachable" | "failing".
+
+    Contract:
+      Inputs:  url: the endpoint (a test points it at a local server); timeout:
+               per socket operation; bound: the whole probe, DNS included.
+      Outputs: "failing" for an HTTP 5xx; "answered" for any other HTTP status
+               (2xx, 3xx not followed, 4xx -- a bare GET normally gets 400/405);
+               "unreachable" for everything else: no name, no connection, a TLS
+               failure, a timeout, or the bound running out.
+      Raises:  never.
+
+    One unauthenticated GET with no body and no proxy. Nothing of the answer is
+    kept or printed; only the word goes further.
+
+    Implements: SR-197, LLR-1730
+    """
+    verdict = {}
+
+    def attempt():
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        try:
+            with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout) as response:
+                code = response.status
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            try:
+                exc.close()
+            except Exception:
+                pass
+        except Exception:
+            verdict["word"] = "unreachable"
+            return
+        verdict["word"] = "failing" if 500 <= int(code) <= 599 else "answered"
+
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(bound)
+    return verdict.get("word", "unreachable")
+
+
+def check_auth_against_google(outcome, detail_key, probe):
+    """(outcome, detail key) after the probe, which runs ONLY for an "auth" run. Pure
+    apart from `probe`.
+
+    An auth answer while the endpoint agy's refresh needs is unreachable or failing
+    says nothing about the login: that run is an "error". Otherwise it stays "auth".
+
+    Implements: SR-197, LLR-1730
+    """
+    if outcome != "auth":
+        return outcome, detail_key
+    word = probe()
+    if word == "unreachable":
+        return "error", "auth-endpoint-unreachable"
+    if word == "failing":
+        return "error", "auth-endpoint-failing"
+    return outcome, detail_key
+
+
 def result_record(outcome, detail_key, usage, observed_at):
     """The file's one object. `observed_at` is when agy answered."""
     return {"schema": SCHEMA, "observed_at": int(observed_at), "outcome": outcome,
@@ -271,17 +364,20 @@ def resolve_state_dir(environ=None):
     return (env.get("STATE_DIRECTORY") or "").strip() or DEFAULT_STATE_DIR
 
 
-def collect(agy=AGY, state_dir=None, runner=None, clock=time.time, environ=None):
-    """One collection: run, classify, write. Returns (outcome, detail key, path).
+def collect(agy=AGY, state_dir=None, runner=None, clock=time.time, environ=None, probe=None):
+    """One collection: run, classify, check an auth answer against Google, write.
+    Returns (outcome, detail key, path).
 
-    `runner` defaults to `run_agy` (looked up at call time). Raises OSError when
-    the result cannot be written (the caller reports it)."""
+    `runner` defaults to `run_agy` and `probe` to `probe_google_oauth` (both looked
+    up at call time). The stamp is when agy answered, before the probe. Raises
+    OSError when the result cannot be written (the caller reports it)."""
     runner = runner or run_agy
     returncode, out, err, why = runner(agy_argv(agy), HARD_TIMEOUT_SECONDS, child_env(environ))
     observed_at = clock()
     outcome, detail_key, usage = classify(returncode, out, err, why)
     # The raw output is dropped here; only the classification goes further.
     del out, err
+    outcome, detail_key = check_auth_against_google(outcome, detail_key, probe or probe_google_oauth)
     path = write_result(state_dir or resolve_state_dir(environ),
                         result_record(outcome, detail_key, usage, observed_at))
     return outcome, detail_key, path

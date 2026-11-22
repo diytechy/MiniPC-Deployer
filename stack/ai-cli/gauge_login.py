@@ -100,6 +100,14 @@ HEALTH_LINE = re.compile(r"^(?:weight|heart):\s+([a-z-]+)\s+(live|UNAVAILABLE)\s
 #           no usable key".
 #   health: weight_feeder "<weight|heart>: sign-in failure N of M ..."
 AUTH_USAGE = re.compile(r"ai-usage:\s+([a-z0-9]+): authentication failure\b")
+# ... and the same line once the feeder has CONFIRMED the failure (auth_line's "CONFIRMED").
+AUTH_CONFIRMED = re.compile(r"ai-usage:\s+([a-z0-9]+): authentication failure\b.*\bCONFIRMED\b")
+# Sources whose single authentication failure is NOT evidence of a dead login: Antigravity's
+# collector cannot always tell agy's no-login answer from its answer during an outage, so its
+# rings grey only once the feeder CONFIRMS (3 consecutive distinct collector runs over 900 s).
+# Until then `status` says `unavailable` with a note, so the menu does not ask for a sign-in
+# nobody needs. Every other source keeps DEAD on its first authentication line.
+DEAD_ONLY_WHEN_CONFIRMED = ("antigravity",)
 # "carries no usable key" is an auth failure ONLY for Claude: the feeder promotes NoUsableKey to
 # AuthFailure in _read_claude_account alone. For OpenCode the same words came from a renamed
 # schema over a perfectly good key.
@@ -352,7 +360,7 @@ def parse_invocations(text, line_re, end_re=None):
         except (TypeError, ValueError):
             ts = 0
         if inv not in by_id:
-            by_id[inv] = {"id": inv, "gauges": {}, "auth": set(), "complete": None,
+            by_id[inv] = {"id": inv, "gauges": {}, "auth": set(), "auth_confirmed": set(), "complete": None,
                           "first": ts, "last": ts}
             order.append(inv)
         rec = by_id[inv]
@@ -369,6 +377,9 @@ def parse_invocations(text, line_re, end_re=None):
         failed_source = auth_source(message)
         if failed_source:
             rec["auth"].add(failed_source)
+            confirmed = AUTH_CONFIRMED.search(message)
+            if confirmed:
+                rec["auth_confirmed"].add(confirmed.group(1))
     return [by_id[i] for i in order]
 
 
@@ -435,7 +446,7 @@ def _decide(ctx, name, runs, active_ids):
         live, failed, mine = judge(name, inv)
         if mine:
             return {"live": live, "failed": failed, "gauges": mine, "at": stamp,
-                    "auth": name in inv["auth"]}, ""
+                    "auth": name in inv["auth"], "auth_confirmed": name in inv["auth_confirmed"]}, ""
         if health:
             return None, "none"
     return None, "none"
@@ -579,6 +590,11 @@ def source_row(ctx, name):
         else:
             row["state"] = "live"
             row["detail"] = "live: " + ", ".join(sorted(ev["live"]))
+    elif ev["auth"] and name in DEAD_ONLY_WHEN_CONFIRMED and not ev.get("auth_confirmed"):
+        row.update(state="unavailable",
+                   detail="sign-in failing, unconfirmed: agy says it is not signed in, but the feeder "
+                          "has not confirmed it (3 consecutive collector runs over 15 min) and the rings "
+                          "keep their last reading. Re-run status later; sign in once it reads DEAD")
     elif ev["auth"]:
         row.update(state="DEAD", detail="the feeder reports an authentication failure for it")
     else:

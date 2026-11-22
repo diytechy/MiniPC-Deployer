@@ -21,12 +21,15 @@ Verifies: TC-2240..TC-2243, TC-2245 (SR-197; LLR-1730..LLR-1733, LLR-1735)
 
 import calendar
 import configparser
+import http.server
 import importlib.util
 import json
 import os
 import re
+import socket
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -51,6 +54,22 @@ def _load(name, path):
 
 feeder = _load("ai_usage_feeder_antigravity", AI_DIR / "ai_usage_feeder.py")
 collector = _load("antigravity_usage_collect_under_test", AI_DIR / "antigravity_usage_collect.py")
+REAL_PROBE = collector.probe_google_oauth
+
+
+@pytest.fixture(autouse=True)
+def probe_calls(monkeypatch):
+    """No test reaches Google. The collector's probe answers "answered" (what Google's
+    endpoint says to a bare GET) unless a test passes its own, and every call is counted.
+    The real probe is tested against local servers below (REAL_PROBE)."""
+    calls = []
+
+    def answered():
+        calls.append("probe")
+        return "answered"
+
+    monkeypatch.setattr(collector, "probe_google_oauth", answered)
+    return calls
 
 OK_TEXT = (FIX / "usage-ok-2026-11-22.json").read_text(encoding="utf-8")
 OK_DOC = json.loads(OK_TEXT)
@@ -175,6 +194,105 @@ def test_an_ambiguous_auth_worded_error_is_auth_and_the_feeders_streak_is_what_b
     ring (see the streak tests below)."""
     assert collector.classify(1, AMBIGUOUS_OUT, b"", None)[:2] == ("auth", "auth-answer")
     assert feeder.OBSERVED_AUTH_CONFIRM_OBSERVATIONS == 3 and feeder.OBSERVED_AUTH_CONFIRM_SECONDS == 900
+
+
+# ---- fix round 2: an auth answer is checked against Google's sign-in endpoint ----
+
+@pytest.mark.parametrize("word,expect", [
+    ("unreachable", ("error", "auth-endpoint-unreachable")),
+    ("failing", ("error", "auth-endpoint-failing")),
+    ("answered", ("auth", "auth-answer")),
+])
+def test_an_auth_answer_is_checked_against_google_before_it_is_written_tc2240(tmp_path, word, expect):
+    calls = []
+
+    def probe():
+        calls.append(word)
+        return word
+
+    state = tmp_path / "collector"
+    state.mkdir()
+    outcome, detail, path = collector.collect(
+        agy="/no/agy", state_dir=str(state), clock=lambda: OBSERVED, environ={"HOME": str(tmp_path)},
+        runner=lambda a, t, e: (1, NOAUTH_OUT, NOAUTH_ERR, None), probe=probe)
+    assert (outcome, detail) == expect and calls == [word]
+    text = Path(path).read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert (record["outcome"], record["detail"]) == (expect[0], collector.DETAILS[expect[1]])
+    assert record["observed_at"] == OBSERVED, "the stamp is when agy answered, not the probe"
+    assert CANARY not in text and "oauth2.googleapis.com" not in text
+
+
+@pytest.mark.parametrize("raw", [(0, OK_TEXT.encode(), b"", None), (1, NETWORK_ERROR_OUT, NETWORK_ERROR_ERR, None),
+                                 (None, b"", b"", "timeout"), (None, b"", b"", "launch")],
+                         ids=["ok", "network-error", "timeout", "launch"])
+def test_the_probe_is_never_attempted_for_a_run_that_is_not_auth_tc2240(tmp_path, raw):
+    calls = []
+    state = tmp_path / "collector"
+    state.mkdir()
+    collector.collect(agy="/no/agy", state_dir=str(state), clock=lambda: OBSERVED, environ={},
+                      runner=lambda a, t, e: raw, probe=lambda: calls.append(1) or "unreachable")
+    assert calls == []
+
+
+def test_the_default_probe_is_the_real_one_looked_up_at_call_time(tmp_path, probe_calls):
+    state = tmp_path / "collector"
+    state.mkdir()
+    collector.collect(agy="/no/agy", state_dir=str(state), clock=lambda: OBSERVED, environ={},
+                      runner=lambda a, t, e: (1, NOAUTH_OUT, NOAUTH_ERR, None))
+    assert probe_calls == ["probe"]
+    assert REAL_PROBE.__defaults__[0] == "https://oauth2.googleapis.com/token"
+
+
+class _Endpoint(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        status = self.server.status
+        if status == "hang":
+            time.sleep(4)
+            return
+        self.send_response(status)
+        if 300 <= status < 400:
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")     # never followed
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def local_endpoint():
+    servers = []
+
+    def start(status):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Endpoint)
+        server.status = status
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return "http://127.0.0.1:%d/token" % server.server_address[1]
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("status,word", [(400, "answered"), (405, "answered"), (200, "answered"),
+                                         (302, "answered"), (500, "failing"), (503, "failing")])
+def test_the_real_probe_reads_any_http_answer_and_calls_5xx_failing_tc2240(local_endpoint, status, word):
+    assert REAL_PROBE(url=local_endpoint(status), timeout=5, bound=10) == word
+
+
+def test_the_real_probe_calls_no_answer_unreachable_within_its_bound_tc2240(local_endpoint):
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    assert REAL_PROBE(url="http://127.0.0.1:%d/token" % port, timeout=2, bound=5) == "unreachable"
+    started = time.monotonic()
+    assert REAL_PROBE(url=local_endpoint("hang"), timeout=0.5, bound=2) == "unreachable"
+    assert time.monotonic() - started < 3.5
+    assert REAL_PROBE(url="https://no-such-host.invalid/token", timeout=2, bound=4) == "unreachable"
 
 
 def test_a_noisy_prefix_line_does_not_hide_the_answer_tc2240():
@@ -322,17 +440,21 @@ def test_a_hung_agy_is_killed_at_the_hard_bound_tc2240(tmp_path, fake_agy):
     assert collector.classify(rc, out, err, why)[:2] == ("error", "timeout")
 
 
-def test_the_hard_bound_sits_above_agys_own_wait_and_below_the_units_tc2240():
+def test_the_whole_run_sits_above_agys_own_wait_and_inside_the_units_timeout_tc2240():
     unit = (AI_DIR / "homehub-antigravity-usage.service").read_text(encoding="utf-8")
     timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
-    assert 60 < collector.HARD_TIMEOUT_SECONDS < timeout
+    assert 60 < collector.HARD_TIMEOUT_SECONDS
+    assert collector.PROBE_TIMEOUT_SECONDS < collector.PROBE_BOUND_SECONDS
+    # agy, the reap after a kill, and the probe: systemd never has to kill the run.
+    assert collector.HARD_TIMEOUT_SECONDS + collector.REAP_SECONDS + collector.PROBE_BOUND_SECONDS < timeout
 
 
 def test_the_collector_is_lf_stdlib_only_and_says_what_it_implements_tc2240():
     raw = (AI_DIR / "antigravity_usage_collect.py").read_bytes()
     assert b"\r" not in raw and raw.startswith(b"#!/usr/bin/env python3\n")
     imports = set(re.findall(r"^(?:import|from) (\w+)", raw.decode("utf-8"), re.M))
-    assert imports <= {"json", "os", "re", "signal", "subprocess", "sys", "time"}, imports
+    assert imports <= {"json", "os", "re", "signal", "subprocess", "sys", "threading", "time",
+                       "urllib"}, imports
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -738,13 +860,46 @@ def test_the_removed_login_keeps_the_house_rule_counted_per_feeder_read_tc2242(t
     assert "auth_observed" not in schedule_entry(hub)
 
 
-def test_a_stamp_just_ahead_of_the_clock_is_clamped_and_far_ahead_refused_tc2242(tmp_path, monkeypatch):
+def test_a_stamp_just_ahead_of_the_clock_is_clamped_as_a_time_kept_as_an_identity_tc2242(tmp_path, monkeypatch):
     hub = Hub(tmp_path, monkeypatch)
     hub.collected(observed_at=NOW + 120)
     _env, rec, _p, failures = hub.cycle(now=NOW)
     assert failures == []
+    # As a TIME (the wire, the state file) it is clamped to the feeder's clock...
     assert all(b["observed_at"] == feeder.rfc3339_utc(NOW) for b in rec.bodies)
-    assert schedule_entry(hub)["observed_last"] == NOW
+    state = json.loads((hub.state / "usage-state.json").read_text(encoding="utf-8"))
+    assert state["ai-usage-antigravity-weekly"]["observed_at"] == NOW
+    # ...as the observation's IDENTITY it is kept exactly as the collector wrote it.
+    assert schedule_entry(hub)["observed_last"] == NOW + 120
+
+
+def test_a_future_stamped_auth_run_reread_every_minute_counts_once_tc2242(tmp_path, monkeypatch):
+    """Fix round 2 (Sol): an identity clamped to the clock grew with every read, so one
+    run stamped ahead of the clock was counted on every minute's read and two real runs
+    confirmed. Auth at T, then one auth run stamped T+900 first read at T+600."""
+    hub, start = primed(tmp_path, monkeypatch)
+    hub.collected(observed_at=start, **RUNS["auth"])
+    hub.cycle(now=start + 30)
+    ahead = start + 900
+    hub.collected(observed_at=ahead, **RUNS["auth"])
+    for k in range(10):                     # T+600 .. T+1140: across the whole skew window and past it
+        _env, _rec, _p, failures = hub.cycle(now=start + 600 + 60 * k)
+        assert not confirmed(failures), (k, failures)
+        entry = schedule_entry(hub)
+        assert entry["auth_attempts"] == 2, (k, entry)
+        assert entry["observed_last"] == ahead
+        assert entry["auth_last"] == start + 600, "the span uses the stamp clamped at its first read"
+    # The span never ends after the history's own last attempt, so the entry stays valid.
+    assert feeder.validate_schedule({"antigravity": schedule_entry(hub)}, feeder.SOURCE_READERS,
+                                    start + 1140)["antigravity"]["auth_attempts"] == 2
+
+
+def test_an_ok_run_stamped_ahead_is_not_reread_as_new_either_tc2242(tmp_path, monkeypatch):
+    hub, start = primed(tmp_path, monkeypatch)
+    hub.collected(observed_at=start + 240)
+    for k in range(5):
+        hub.cycle(now=start + 60 * k)
+        assert schedule_entry(hub)["observed_last"] == start + 240
 
 
 def test_the_freshness_bound_reads_a_file_at_its_edge_and_refuses_one_second_past_tc2242(tmp_path, monkeypatch):

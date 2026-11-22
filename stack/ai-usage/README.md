@@ -334,7 +334,16 @@ on a dead login, ignoring `--print-timeout`), sorts the answer into
   "Authentication required" line on stderr;
 * `error` — anything else (a timeout, no JSON, another status),
 
-and writes, atomically (temp file, rename, mode 0600),
+then, **for an `auth` run only**, asks whether Google's sign-in service could
+have been reached: one unauthenticated GET to `https://oauth2.googleapis.com/token`
+(no credential, no body, 10 s per socket operation, 15 s for the whole probe
+including name resolution, nothing of the answer kept). Unreachable (DNS,
+connect, TLS, a timeout) or a 5xx makes the run an `error` ("auth answer while
+Google's sign-in endpoint was unreachable" / "… answered 5xx"): agy could not have
+refreshed then, whatever the login's state. Any other HTTP answer (a bare GET
+there gets 400 or 405) keeps `auth`. The whole run (90 s + 5 s to reap a killed
+agy + 15 s) stays inside the unit's `TimeoutStartSec=150`. It then writes,
+atomically (temp file, rename, mode 0600),
 `/var/lib/homehub-ai-antigravity/usage.json`:
 
     {"schema":1, "observed_at":<epoch>, "outcome":"ok"|"auth"|"error",
@@ -411,8 +420,10 @@ collector read it, and restamping it would fabricate freshness.
   RUNS (one run re-read five times is still attempt 1), and after the fourth
   consecutive `auth` run (about 15 minutes) `… CONFIRMED, its gauges are posted
   unavailable`;
-* `gauge_login.py status`: `antigravity  DEAD`. `login antigravity` signs it in
-  again (stack/ai-cli/README.md).
+* `gauge_login.py status`: `antigravity  unavailable` with "sign-in failing,
+  unconfirmed" while the streak is short of the rule (so the menu does not ask),
+  then `antigravity  DEAD` on the CONFIRMED line. `login antigravity` signs it
+  in again (stack/ai-cli/README.md).
 
 ### Not proven
 
@@ -425,10 +436,13 @@ collector read it, and restamping it would fabricate freshness.
   run on the hub yet.
 * **What agy prints when the network or Google's OAuth fails during a token
   refresh** is unmeasured, and may be the same "authentication failed or timed
-  out" the no-login case prints. The collector cannot tell them apart, so it
-  says `auth`; what bounds a false dead login is the feeder's streak rule (3
-  consecutive distinct `auth` runs over 900 s, any other run resetting it), not
-  the classification.
+  out" the no-login case prints. The collector's probe of Google's sign-in
+  endpoint turns an `auth` answer into an `error` when that endpoint is
+  unreachable or failing. What REMAINS ambiguous -- Google's endpoint healthy
+  but agy failing for a transient reason of its own -- is bounded by the
+  feeder's streak rule (3 consecutive distinct `auth` runs over 900 s, any
+  other run resetting it), and `gauge_login status` reports it `unavailable`
+  until the rule confirms it.
 * **That the Claude+GPT pool is separate** rests on Google's own grouping and
   bucket names; unlike Argon it was not probed with a live call.
 * **Why remaining figures rise mid-week** is not established.

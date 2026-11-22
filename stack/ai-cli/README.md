@@ -399,7 +399,11 @@ The files are not executable on the hub: always run them through `python3`.
   and waits for it (it prints `outcome=auth` if agy is still not signed in), and
   then takes the feeder's verdict like every source: one of the five
   `ai-usage-antigravity*` gauges `live posted`. `status` reads `owed` without the
-  login file and `DEAD` on the feeder's authentication lines.
+  login file, and **`DEAD` only on the feeder's CONFIRMED line**: before that an
+  Antigravity authentication failure reads `unavailable` ("sign-in failing,
+  unconfirmed"), because one agy run cannot tell a dead login from an outage and
+  the menu must not ask for a sign-in nobody needs (every other source still
+  reads `DEAD` on its first authentication line).
 * **The menu asks only about `DEAD` and `DUE SOON`** (default No). `owed` and
   `unavailable` sources are listed with how to sign one in by name. Ctrl+C aborts
   cleanly (exit 130, "aborted - nothing verified").

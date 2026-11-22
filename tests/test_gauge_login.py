@@ -966,7 +966,7 @@ def test_antigravity_is_live_through_any_of_its_three_providers_and_dead_on_its_
                                  ("ai-usage-antigravity-weekly", "UNAVAILABLE")]})
     row = row_of(sb.ctx(), "antigravity")
     assert row["state"] == "live" and "antigravityargon" in row["detail"]
-    sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS], "extra": [auth_failed("antigravity")]})
+    sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS], "extra": [ag_auth(confirmed=True)]})
     assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
     sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS]})
     assert row_of(sb.ctx(), "antigravity")["state"] == "unavailable"
@@ -974,6 +974,48 @@ def test_antigravity_is_live_through_any_of_its_three_providers_and_dead_on_its_
     assert not gl.key_belongs("antigravity", "ai-usage-gemini-daily")
     assert not [n for n in gl.ORDER if n != "antigravity" and gl.KIND[n] == "usage"
                 and any(gl.key_belongs(n, k) for k in AG_IDS)]
+
+
+def ag_auth(confirmed):
+    """The feeder's OWN line for an Antigravity auth history (collector observations):
+    3 runs over 600 s is not confirmed, 4 over 900 s is (OBSERVED_AUTH_CONFIRM_*)."""
+    entry = {"auth_since": 1000, "auth_last": 1900 if confirmed else 1600,
+             "auth_attempts": 4 if confirmed else 3, "auth_observed": True}
+    assert feeder.auth_failure_confirmed(entry) is confirmed
+    return "ai-usage: " + feeder.auth_line("antigravity", entry)
+
+
+def test_antigravity_is_dead_only_on_the_confirmed_line_tc2245(tmp_path, monkeypatch, capsys):
+    """Fix round 2: one unconfirmed auth run must not read DEAD (and so must not make the
+    menu ask for a sign-in); the CONFIRMED line does."""
+    sb = Sandbox(tmp_path, AG)
+    sb.write(AG_CRED, "token-" + CANARY_ACCESS)
+    unavailable = [(k, "UNAVAILABLE") for k in AG_IDS]
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=False)]})
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "unavailable" and "sign-in failing, unconfirmed" in row["detail"], row
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    assert gl.cmd_menu(sb.ctx()) == 0
+    assert not [p for p in asked if "antigravity now (" in p], asked
+    assert "antigravity" in capsys.readouterr().out.split("Not asked about")[1]
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=True)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+    # A removed login file confirms by the house rule; its CONFIRMED line is DEAD too.
+    removed = {"auth_since": 1000, "auth_last": 1600, "auth_attempts": 2}
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", removed)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+
+
+def test_other_sources_stay_dead_on_their_first_authentication_line_tc2245(tmp_path):
+    sb = Sandbox(tmp_path, USAGE)
+    sb.claude_cred()
+    unconfirmed = {"auth_since": 100, "auth_last": 160, "auth_attempts": 2}
+    assert not feeder.auth_failure_confirmed(unconfirmed)
+    sb.usage_journal({"gauges": [("ai-usage-claude-weekly", "UNAVAILABLE")],
+                      "extra": ["ai-usage: " + feeder.auth_line("claude", unconfirmed)]})
+    assert row_of(sb.ctx(), "claude")["state"] == "DEAD"
+    assert gl.DEAD_ONLY_WHEN_CONFIRMED == ("antigravity",)
 
 
 def test_the_antigravity_signin_runs_agy_as_the_account_with_the_collectors_controls_tc2245(tmp_path):

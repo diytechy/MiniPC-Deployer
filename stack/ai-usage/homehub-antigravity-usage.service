@@ -11,7 +11,9 @@
 # WHAT RUNS. antigravity_usage_collect.py: `agy -p /usage --output-format json`,
 # stdin /dev/null, a 90 s hard bound (agy waits its own 60 s for an OAuth code on
 # a dead login, ignoring --print-timeout), the answer classified ok / auth / error
-# and written atomically, 0600. Nothing agy prints on stderr is kept: on a dead
+# -- an "auth" answer checked with one unauthenticated GET to Google's OAuth token
+# endpoint, and made an "error" when that is unreachable or answers 5xx -- and
+# written atomically, 0600. Nothing agy prints on stderr is kept: on a dead
 # login that is a fresh sign-in URL. Measured on the hub 2026-11-22 (agy 1.5.14,
 # phase 0, every hardening line below): exit 0 in 3.1 s, 0 tokens.
 #
@@ -72,8 +74,9 @@ Environment=AGY_CLI_HIDE_ACCOUNT_INFO=true
 ExecCondition=+/bin/sh -c '[ -e "$$1" ] || [ -L "$$1" ]' gate /usr/local/bin/agy
 ExecStart=/usr/bin/python3 /opt/homehub/stack/ai-usage/antigravity_usage_collect.py
 
-# Above the collector's own 90 s bound, so systemd never kills it first; far
-# below the timer's five minutes, and systemd never starts a oneshot that is
+# Above the collector's whole run (90 s for agy + 5 s to reap it + 15 s for the
+# probe = 110 s; the test holds the sum below this line), so systemd never kills
+# it first; far below the timer's five minutes, and systemd never starts a oneshot that is
 # still activating, so runs cannot stack.
 TimeoutStartSec=150
 # A failed read is not retried into a loop against Google; the timer brings the

@@ -545,8 +545,14 @@ class Reading(object):
             self.percent, self.window_end, self.window_seconds, self.observed_at)
 
     def stamp(self, now):
-        """When this number was true: its own `observed_at`, else this cycle's `now`."""
-        return now if self.observed_at is None else self.observed_at
+        """When this number was true, AS A TIME: its own `observed_at`, else this
+        cycle's `now` -- never later than `now`. A collector stamp a few seconds
+        ahead (only a clock step produces one) is clamped HERE, where it becomes
+        a time on the wire and in the state file; `observed_at` itself stays the
+        collector's original stamp, because it is also the observation's IDENTITY
+        (`next_schedule`), and an identity that moved with `now` would make one
+        observation look new on every read."""
+        return now if self.observed_at is None else min(self.observed_at, now)
 
 
 class GaugeSpec(object):
@@ -1323,11 +1329,12 @@ def parse_antigravity_file(doc, now):
     however many minutes the feeder re-reads it (OBSERVED_AUTH_CONFIRM_*). A
     stale, malformed or unknown file is not an observation and carries none.
 
-    A stamp up to MAX_CLOCK_SKEW_SECONDS ahead of `now` is CLAMPED to `now`: the
-    collector and the feeder share one clock, so only a clock step produces it,
-    and neither the wire (where a future stamp is stale) nor the schedule (whose
-    auth history may not end after its last attempt) may carry a future time.
-    Further ahead than that is refused.
+    A stamp up to MAX_CLOCK_SKEW_SECONDS ahead of `now` is accepted and passed on
+    UNCHANGED: it is the observation's identity, which must not move from one
+    read to the next. Wherever it is used as a TIME it is clamped to `now`
+    (`Reading.stamp` for the wire and the state file, `next_schedule` for the
+    auth span), because the collector and the feeder share one clock and only a
+    clock step produces it. Further ahead than that is refused.
 
     Implements: SR-197, SR-068, LLR-1732
     """
@@ -1346,7 +1353,6 @@ def parse_antigravity_file(doc, now):
             "antigravity: the collector's last reading is %ds old (more than %ds): "
             "homehub-antigravity-usage.timer is not running or not finishing"
             % (age, ANTIGRAVITY_MAX_AGE_SECONDS))
-    stamp = min(stamp, now)
     outcome = doc.get("outcome")
     raw_detail = doc.get("detail")
     detail = redact_remote_text(raw_detail if isinstance(raw_detail, str) else "", 120)
@@ -1960,7 +1966,11 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None,
       * a new "auth" observation advances the streak, its span measured in the
         observations' own stamps (`auth_observed` marks the history as such);
       * a new observation of ANY other outcome ("ok" or "failure") ends it.
-    A stamp is never counted later than `now` (the reader clamps it already).
+    THE IDENTITY IS THE ORIGINAL STAMP, THE TIME IS CLAMPED: `observed_last` and
+    the repeat test use `observed_at` exactly as the collector wrote it; only the
+    span (`auth_since` / `auth_last`) uses it clamped to `now`, so a stamp a
+    little ahead of the clock is one observation however often it is read, and
+    the history never ends after its own last attempt (fix round 2).
     An auth history built from one kind of evidence restarts when an attempt of
     the other kind arrives, so each is judged by its own rule.
 
@@ -1981,7 +1991,7 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None,
             ceiling = max(BACKOFF_CEILING_SECONDS, interval)
             out["next_due"] = now + min(interval * (2 ** level), ceiling)
     seen = previous.get("observed_last")
-    observed = None if observed_at is None else min(int(observed_at), now)
+    observed = None if observed_at is None else int(observed_at)     # identity: as written
     repeat = observed is not None and seen is not None and observed <= seen
     if observed is not None and not repeat:
         out["observed_last"] = observed
@@ -1999,7 +2009,7 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None,
         kind = observed is not None
         if "auth_since" in out and bool(out.get("auth_observed")) != kind:
             _drop_auth_history(out)
-        stamp = observed if kind else now
+        stamp = min(observed, now) if kind else now                     # time: clamped
         out.setdefault("auth_since", stamp)
         out["auth_last"] = stamp
         out["auth_attempts"] = min(out.get("auth_attempts", 0) + 1, _AUTH_ATTEMPT_CEILING)

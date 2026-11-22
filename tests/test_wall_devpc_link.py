@@ -554,6 +554,27 @@ def test_tc2209_the_new_constants_are_the_contracts():
     assert C["publicationDirGroup"] == C["account"] == C["gateFileGroup"]
 
 
+def test_tc2209_firstboot_installer_and_unit_say_what_the_contract_says():
+    text = firstboot_text()
+    knobs = marked_block(text, "devpc-link-knobs")
+    assert ': "${%s:=%s}"\n' % (C["followSetting"], C["followDefault"]) in knobs
+    assert ': "${%s:=%s}"\n' % (C["gateSetting"], C["gateDefault"]) in knobs
+    block = devpc_block()
+    assert 'atomic_install "$_devpc_gate_tmp" %s %s %s %s' % (
+        C["gateFile"], C["gateFileOwner"], C["gateFileGroup"], C["gateFileMode"]) in block
+    assert "= \"{gateFileOwner}:{gateFileGroup} {mode}\" ]".format(mode=C["gateFileMode"].lstrip("0"), **C) in block
+    assert "runuser -u %s -- test -r %s" % (C["account"], C["gateFile"]) in block
+    assert "= \"{publicationDirOwner}:{publicationDirGroup} {publicationDirMode}\" ]".format(**C) in block
+    assert "runuser -u %s -- test -x %s" % (C["account"], C["publicationDir"]) in block
+    for value, expected in FIXTURE["knobs"]["gateFileBytes"].items():
+        assert json.loads(expected) == {"schemaVersion": C["gateSchemaVersion"], "sendPresence": value == "true"}
+    assert '"%s"' % C["publicationTmpfilesLine"] in installer_text()      # one printf argument: one line
+    conf = "/etc/tmpfiles.d/wall-local-presence.conf"
+    assert "systemd-tmpfiles --create %s" % conf in installer_text()
+    assert "ExecStartPre=-+/usr/bin/systemd-tmpfiles --create %s\n" % conf in sensor_unit_text()
+    assert re.search(r"^ReadWritePaths=.* -%s$" % re.escape(C["publicationDir"]), sensor_unit_text(), re.M)
+
+
 # ── TC-1973..TC-1978, TC-2202, TC-2203: the firstboot block, executed ───────
 
 KEY = "ssh-ed25519 " + "A" * 68 + " devpc-link"
@@ -900,6 +921,29 @@ def installer_block():
     return marked_block(installer_text(), "wall-local-presence")
 
 
+def test_tc2204_the_group_and_the_rule_come_before_the_unit_is_installed_and_started():
+    text = installer_text()
+    conf = "/etc/tmpfiles.d/wall-local-presence.conf"
+    order = [
+        "id wall-sensors >/dev/null 2>&1 || useradd --system --gid wall-sensors",
+        "getent group wall-devpc >/dev/null || groupadd --system wall-devpc",
+        C["publicationTmpfilesLine"],
+        "chmod 0644 " + conf,
+        "systemd-tmpfiles --create " + conf,
+        'install -m 0644 "$(dirname "$0")/wall-sensors.service" /etc/systemd/system/wall-sensors.service',
+        "systemctl enable --now wall-sensors.service",
+    ]
+    positions = [text.index(needle) for needle in order]
+    assert positions == sorted(positions), list(zip(order, positions))
+    block = installer_block()
+    assert "SR-195" in block and "GENERATED" in block
+    # The rule is the one line of C2 and nothing else that is not a comment.
+    written = re.findall(r'"(d [^"]*)"', block)
+    assert written == [C["publicationTmpfilesLine"]]
+    # Never a group membership: wall-sensors and wall-devpc stay apart.
+    assert "usermod" not in block and "gpasswd" not in block
+
+
 def run_installer_block(tmp_path, fail=None):
     """The installer's REAL block under `set -euo pipefail` with the system
     commands stubbed; `fail` names the one that fails."""
@@ -918,6 +962,41 @@ def run_installer_block(tmp_path, fail=None):
                           text=True, encoding="utf-8", errors="replace")
     lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
     return done, lines, conf_dir / "wall-local-presence.conf"
+
+
+@needs_bash
+def test_tc2204_the_installer_block_writes_exactly_the_rule_and_applies_it(tmp_path):
+    done, calls, conf = run_installer_block(tmp_path)
+    assert done.returncode == 0 and "AFTER-BLOCK" in done.stdout, done.stderr
+    assert done.stderr == ""
+    lines = conf.read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if not line.startswith("#")] == [C["publicationTmpfilesLine"]]
+    assert lines[0].startswith("# GENERATED") and "SR-195" in lines[0]
+    assert calls == ["getent group wall-devpc", "groupadd --system wall-devpc",
+                     "chmod 0644 " + conf.as_posix(), "systemd-tmpfiles --create " + conf.as_posix()]
+
+
+@needs_bash
+@pytest.mark.parametrize("failing", ["groupadd", "chmod", "systemd-tmpfiles"])
+def test_tc2204_a_failure_is_one_warning_and_the_installer_goes_on(tmp_path, failing):
+    done, _calls, _conf = run_installer_block(tmp_path, fail=failing)
+    assert done.returncode == 0 and "AFTER-BLOCK" in done.stdout, done.stderr
+    warnings = done.stderr.strip().splitlines()
+    assert len(warnings) == 1 and "WARNING" in warnings[0] and "SR-195" in warnings[0], done.stderr
+
+
+def test_tc2205_the_sensor_unit_creates_and_binds_the_directory_optionally():
+    unit = sensor_unit_text()
+    pre = [line for line in unit.splitlines() if line.startswith("ExecStartPre=")]
+    assert pre == ["ExecStartPre=-+/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/wall-local-presence.conf"]
+    [paths] = [line for line in unit.splitlines() if line.startswith("ReadWritePaths=")]
+    assert paths.split("=", 1)[1].split() == ["/var/lib/wall-sensors", "/run/wall-sensors",
+                                              "-/run/wall-local-presence"]
+    # The why is written beside them: the Sleep B v5 trap, and why `-` here.
+    comment = unit[:unit.index("ExecStartPre=")]
+    assert "Sleep B" in comment and "wall-local-presence" in comment
+    # Unchanged around them.
+    assert "User=wall-sensors" in unit and "UMask=0077" in unit and "ProtectSystem=strict" in unit
 
 
 # ── TC-1983, TC-2212: the knobs, line endings, the git mode ──────────────────

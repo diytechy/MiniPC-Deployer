@@ -234,6 +234,10 @@ def test_tc1731_the_preload_ensure_verb_is_silent_when_held_and_names_no_secret(
     assert "preload of /livingroom missing" in (out.out + out.err) and PASSWORD not in (out.out + out.err)
     monkeypatch.setattr(cr, "preload_ensure", lambda s: ("added", "PUT answered 500"))
     assert cr.main(["--env-file", path, "--camera", "livingroom", "preload-ensure"]) == 0
+    # The unit keeps notice and above only (LogLevelMax=notice): a repair must be logged at warning to survive.
+    out = capsys.readouterr()
+    assert (out.out + out.err).startswith(cr.mc.PRIORITY_WARNING) and "preload of /livingroom added" in out.out
+    assert "LogLevelMax=notice" in preload_unit("service")
 
 
 def test_tc1731_the_door_relay_config_is_not_changed_by_reuse(tmp_path):

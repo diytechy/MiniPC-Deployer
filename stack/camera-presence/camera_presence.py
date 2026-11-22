@@ -874,13 +874,21 @@ def room_slice(camera: str) -> List[str]:
 def decoder_command(relay: camera_relay.CameraRelaySettings, camera: str, fps: float = 0.5):
     """The room decoder: video only, FPS frames a second, 640x360 RGB24 on stdout.
 
+    Its packets carry their ARRIVAL time (door_relay.relay_input_document
+    wallclock): the fps filter picks frames by timestamp, and when the relay
+    re-dials the camera (an outage; before the preload, any reader asking for
+    audio) the camera's timestamps restart. Behind a backward jump the filter
+    emitted nothing until the stall watchdog ended the run (17:11:59 on
+    2026-11-21); behind a forward one it flooded duplicate frames at a full
+    core (lab, 2026-11-21). Arrival time has neither failure.
     Implements: LLR-1505, LLR-1524.
     """
     return door_relay.relay_consumer(
         relay, container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-fflags", "nobuffer"],
         ["-an", "-sn", "-dn", "-vf", "fps=%g,scale=%d:%d:flags=area" % (fps, FRAME_W, FRAME_H),
          "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
-        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"] + room_slice(camera), timeout_us=10000000)
+        docker_extra=["--cpus", "0.3", "--cpu-shares", "256"] + room_slice(camera), timeout_us=10000000,
+        wallclock=True)
 
 
 def couch_container_name(camera: str) -> str:

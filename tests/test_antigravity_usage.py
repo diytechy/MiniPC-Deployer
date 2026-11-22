@@ -142,6 +142,41 @@ def test_everything_else_is_an_error_with_a_fixed_detail_tc2240(case, expect):
     assert detail in collector.DETAILS
 
 
+NETWORK_ERROR_OUT = (b'{"conversation_id":"","status":"ERROR","response":"","error":"failed to fetch usage: '
+                     b'Post \\"https://cloudcode-pa.googleapis.com/v1internal:fetchUserQuota\\": dial tcp: lookup '
+                     b'cloudcode-pa.googleapis.com: no such host","duration_seconds":0,"num_turns":0,'
+                     b'"finished_reason":"error"}\n')
+NETWORK_ERROR_ERR = b"Error: failed to fetch usage: dial tcp: lookup cloudcode-pa.googleapis.com: no such host\n"
+TOKEN_FETCH_OUT = (b'{"status":"ERROR","error":"oauth2: cannot fetch token: Post \\"https://oauth2.googleapis.com/'
+                   b'token\\": context deadline exceeded","finished_reason":"error"}\n')
+AMBIGUOUS_OUT = b'{"status":"ERROR","error":"authentication server unavailable, try again"}\n'
+
+
+@pytest.mark.parametrize("raw,expect", [
+    # agy's REAL no-login answer, exactly as captured (exit 1, the JSON line, the prompt on stderr)
+    ((1, NOAUTH_OUT, NOAUTH_ERR, None), ("auth", "auth-answer")),
+    # the same stderr with no JSON at all
+    ((1, b"", NOAUTH_ERR, None), ("auth", "auth-prompt")),
+    # a non-auth agy ERROR (a network failure, synthetic: not measured) is an error, not a dead login
+    ((1, NETWORK_ERROR_OUT, NETWORK_ERROR_ERR, None), ("error", "exit")),
+    # a refresh that could not reach Google's token endpoint, worded without "authentication"
+    ((1, TOKEN_FETCH_OUT, b"", None), ("error", "exit")),
+    # a timeout with no sign-in prompt on stderr is an error, whatever partial output it left
+    ((None, b'{"status":', b"Loading...\n", "timeout"), ("error", "timeout")),
+    ((None, b"", b"", "timeout"), ("error", "timeout")),
+], ids=["no-login-fixture", "prompt-only", "network-error", "token-endpoint", "timeout-partial", "timeout-silent"])
+def test_raw_agy_outputs_classify_as_measured_tc2240(raw, expect):
+    assert collector.classify(*raw)[:2] == expect
+
+
+def test_an_ambiguous_auth_worded_error_is_auth_and_the_feeders_streak_is_what_bounds_it_tc2240():
+    """The UNMEASURED case (fix round 1): agy's words during an OAuth outage might mention
+    authentication. The collector cannot tell, so it says "auth"; one such run never greys a
+    ring (see the streak tests below)."""
+    assert collector.classify(1, AMBIGUOUS_OUT, b"", None)[:2] == ("auth", "auth-answer")
+    assert feeder.OBSERVED_AUTH_CONFIRM_OBSERVATIONS == 3 and feeder.OBSERVED_AUTH_CONFIRM_SECONDS == 900
+
+
 def test_a_noisy_prefix_line_does_not_hide_the_answer_tc2240():
     out = b"Checking for updates... skipped\n" + OK_TEXT.encode("utf-8")
     assert collector.classify(0, out, b"", None)[0] == "ok"
@@ -549,28 +584,180 @@ def test_a_malformed_file_is_a_plain_failure_tc2242(tmp_path, monkeypatch, raw):
     assert all(fresh is False for _k, fresh, _ok in posted)
 
 
-def test_auth_from_the_collector_greys_the_rings_once_confirmed_tc2242(tmp_path, monkeypatch):
+# ---- fix round 1: a dead login is counted per collector OBSERVATION, not per read ----
+
+PERIOD = feeder.ANTIGRAVITY_COLLECT_PERIOD_SECONDS
+RUNS = {"auth": dict(outcome="auth", detail="auth-answer"), "ok": dict(),
+        "error": dict(outcome="error", detail="timeout")}
+
+
+def schedule_entry(hub):
+    state = json.loads((hub.state / "usage-state.json").read_text(encoding="utf-8"))
+    return state["__schedule__"]["antigravity"]
+
+
+def confirmed(failures):
+    return any("authentication failure" in f and "CONFIRMED" in f for f in failures)
+
+
+def run_collector(hub, outcomes, start, reads=5):
+    """The collector writes one observation per period (outcomes[i] at start + i x period);
+    the feeder reads every minute in between, as on the hub. -> [(run index, now, rec, failures)]"""
+    log = []
+    for i, outcome in enumerate(outcomes):
+        stamp = start + i * PERIOD
+        hub.collected(observed_at=stamp, **RUNS[outcome])
+        for k in range(reads):
+            now = stamp + 30 + 60 * k
+            _env, rec, _p, failures = hub.cycle(now=now)
+            log.append((i, now, rec, failures))
+    return log
+
+
+def primed(tmp_path, monkeypatch):
     hub = Hub(tmp_path, monkeypatch)
     hub.collected()
-    hub.cycle(now=NOW)                                         # a real reading first
-    t = NOW
-    lines, said = [], []
-    for step in range(12):                                     # one feeder read a minute
-        t += 60
-        hub.collected(outcome="auth", detail="auth-answer", observed_at=t - 30)
-        _env, rec, _p, failures = hub.cycle(now=t)
-        lines += [f for f in failures if "authentication failure" in f]
-        said += failures
-        if step == 0:
-            # Not yet confirmed: the last real reading stays at the stamp it was true.
+    hub.cycle(now=NOW)                                     # a real reading first
+    return hub, NOW + 60
+
+
+def test_one_auth_observation_reread_for_20_minutes_never_confirms_tc2242(tmp_path, monkeypatch):
+    """(a) The defect: the feeder re-read ONE agy run every minute and counted each read."""
+    hub, start = primed(tmp_path, monkeypatch)
+    hub.collected(observed_at=start, **RUNS["auth"])
+    seen = []
+    for k in range(20):
+        _env, rec, _p, failures = hub.cycle(now=start + 30 + 60 * k)
+        assert not confirmed(failures), (k, failures)
+        seen.append(schedule_entry(hub).get("auth_attempts"))
+        if k < 15:      # inside the freshness bound the stored reading stays, at its own stamp
             assert rec.by_id()["ai-usage-antigravity-weekly"]["observed_at"] == feeder.rfc3339_utc(OBSERVED)
-    assert lines and "CONFIRMED" not in lines[0] and "CONFIRMED" in lines[-1]
+    assert set(seen) == {1}, seen
+    assert schedule_entry(hub)["observed_last"] == start
+
+
+def test_three_observations_inside_900s_do_not_confirm_a_fourth_at_900s_does_tc2242(tmp_path, monkeypatch):
+    """(b) 3 consecutive distinct auth observations AND >= 900 s between the first and the latest."""
+    hub, start = primed(tmp_path, monkeypatch)
+    log = run_collector(hub, ["auth", "auth", "auth", "auth"], start)
+    for run, now, rec, failures in log:
+        assert confirmed(failures) == (run == 3), (run, now, failures)
+    entry = schedule_entry(hub)
+    assert (entry["auth_attempts"], entry["auth_since"], entry["auth_last"]) == (4, start, start + 3 * PERIOD)
+    assert entry["auth_observed"] is True
+    assert all("observed_at" not in b for b in log[-1][2].bodies)
+    # Both constants are load-bearing: three observations that DO span 900 s confirm.
+    hub2, start2 = primed(tmp_path / "b", monkeypatch)
+    for i, stamp in enumerate((start2, start2 + 450, start2 + 900)):
+        hub2.collected(observed_at=stamp, **RUNS["auth"])
+        _env, _rec, _p, failures = hub2.cycle(now=stamp + 30)
+        assert confirmed(failures) == (i == 2), (i, failures)
+
+
+def test_any_other_observation_restarts_the_streak_tc2242(tmp_path, monkeypatch):
+    """(c) auth, error, auth, auth, auth: the error ends the first streak; the second
+    confirms only at its own 3 observations over 900 s (the 6th run)."""
+    hub, start = primed(tmp_path, monkeypatch)
+    log = run_collector(hub, ["auth", "error", "auth", "auth", "auth", "auth"], start)
+    for run, now, rec, failures in log:
+        assert confirmed(failures) == (run == 5), (run, now, failures)
+    entry = schedule_entry(hub)
+    assert entry["auth_since"] == start + 2 * PERIOD and entry["auth_attempts"] == 4
+    # an "ok" in the middle does the same
+    hub2, start2 = primed(tmp_path / "b", monkeypatch)
+    log = run_collector(hub2, ["auth", "auth", "auth", "ok", "auth", "auth", "auth"], start2)
+    assert not any(confirmed(f) for _r, _n, _rec, f in log)
+
+
+def test_the_last_counted_observation_survives_a_feeder_restart_tc2242(tmp_path, monkeypatch):
+    """(d) The unit is a one-shot: the counted stamp lives in the state file, so a NEW
+    process (a fresh copy of the module, nothing in memory) does not count it again."""
+    hub, start = primed(tmp_path, monkeypatch)
+    hub.collected(observed_at=start, **RUNS["auth"])
+    hub.cycle(now=start + 30)
+    assert schedule_entry(hub)["observed_last"] == start and schedule_entry(hub)["auth_attempts"] == 1
+    fresh = _load("ai_usage_feeder_restarted", AI_DIR / "ai_usage_feeder.py")
+    monkeypatch.setattr(fresh, "ANTIGRAVITY_USAGE_FILE", str(hub.file))
+    monkeypatch.setattr(fresh, "ANTIGRAVITY_AGY", str(hub.agy))
+    for k in range(1, 4):
+        fresh.run_cycle(hub.env(), now=start + 30 + 60 * k, poster=ts.Recorder())
+    entry = schedule_entry(hub)
+    assert entry["auth_attempts"] == 1 and entry["observed_last"] == start
+    # ...and a schedule entry whose observed_last is corrupt is dropped whole, never repaired
+    assert fresh.validate_schedule({"antigravity": dict(entry, observed_last="soon")},
+                                   fresh.SOURCE_READERS, start + 300) == {}
+
+
+def test_an_ok_observation_clears_everything_and_restores_the_readings_tc2242(tmp_path, monkeypatch):
+    """(e) After a confirmed dead login, one good run: no auth history, live gauges again."""
+    hub, start = primed(tmp_path, monkeypatch)
+    log = run_collector(hub, ["auth", "auth", "auth", "auth"], start)
+    assert confirmed(log[-1][3])
+    ok_at = start + 4 * PERIOD
+    hub.collected(observed_at=ok_at)
+    _env, rec, posted, failures = hub.cycle(now=ok_at + 30)
+    assert failures == []
+    entry = schedule_entry(hub)
+    assert not [k for k in entry if k.startswith("auth_")], entry
+    assert entry["observed_last"] == ok_at
+    assert all(b["observed_at"] == feeder.rfc3339_utc(ok_at) for b in rec.bodies)
+    assert all(fresh for _k, fresh, _ok in posted)
+    state = json.loads((hub.state / "usage-state.json").read_text(encoding="utf-8"))
+    assert state["ai-usage-antigravity-weekly"]["observed_at"] == ok_at
+    assert not [k for k, v in state.items() if isinstance(v, dict) and v.get("auth_failed")]
+
+
+def test_auth_from_the_collector_greys_the_rings_once_confirmed_tc2242(tmp_path, monkeypatch):
+    hub, start = primed(tmp_path, monkeypatch)
+    log = run_collector(hub, ["auth", "auth", "auth", "auth"], start)
+    lines = [f for _r, _n, _rec, fs in log for f in fs if "authentication failure" in f]
+    said = [f for _r, _n, _rec, fs in log for f in fs]
+    first = log[0][2]
+    # Not yet confirmed: the last real reading stays at the stamp it was true.
+    assert first.by_id()["ai-usage-antigravity-weekly"]["observed_at"] == feeder.rfc3339_utc(OBSERVED)
     assert lines[0].startswith("antigravity: authentication failure, attempt 1")
+    assert "(3 distinct observations over 900s)" in lines[0]
+    assert "CONFIRMED" not in lines[0] and "CONFIRMED" in lines[-1]
     # Confirmed: every gauge of the source carries the never-measured body.
+    rec = log[-1][2]
     assert len(rec.bodies) == 5 and all("observed_at" not in b for b in rec.bodies), rec.bodies
     # What the journal says is the collector's fixed wording, and nothing agy printed.
     assert any("agy reports the sign-in is not valid (%s)" % collector.DETAILS["auth-answer"] in f
                for f in said), said
+
+
+def test_the_removed_login_keeps_the_house_rule_counted_per_feeder_read_tc2242(tmp_path, monkeypatch):
+    """The definitive sign (the drill): two of the feeder's own lstat observations over 600 s."""
+    hub, start = primed(tmp_path, monkeypatch)
+    hub.token.unlink()
+    states = []
+    for k in range(12):
+        _env, _rec, _p, failures = hub.cycle(now=start + 60 * k)
+        states.append(confirmed(failures))
+    assert states.index(True) == 10, states            # 600 s after the first read that saw it
+    assert "auth_observed" not in schedule_entry(hub)
+
+
+def test_a_stamp_just_ahead_of_the_clock_is_clamped_and_far_ahead_refused_tc2242(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected(observed_at=NOW + 120)
+    _env, rec, _p, failures = hub.cycle(now=NOW)
+    assert failures == []
+    assert all(b["observed_at"] == feeder.rfc3339_utc(NOW) for b in rec.bodies)
+    assert schedule_entry(hub)["observed_last"] == NOW
+
+
+def test_the_freshness_bound_reads_a_file_at_its_edge_and_refuses_one_second_past_tc2242(tmp_path, monkeypatch):
+    edge = OBSERVED + feeder.ANTIGRAVITY_MAX_AGE_SECONDS
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected()
+    _env, rec, posted, failures = hub.cycle(now=edge)
+    assert failures == [] and len(rec.bodies) == 5 and all(fresh for _k, fresh, _ok in posted)
+    hub2 = Hub(tmp_path / "b", monkeypatch)
+    hub2.collected()
+    _env, rec, posted, failures = hub2.cycle(now=edge + 1)
+    assert any("old (more than %ds)" % feeder.ANTIGRAVITY_MAX_AGE_SECONDS in f for f in failures), failures
+    assert not any(fresh for _k, fresh, _ok in posted)
 
 
 def test_the_login_moved_aside_is_an_authentication_failure_tc2242(tmp_path, monkeypatch):

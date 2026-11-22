@@ -229,7 +229,14 @@ class SourceFailure(Exception):
     are ONE exception on purpose: `build_post` must treat them identically, and
     a second exception type is a second chance to accidentally post a fresh
     reading for a source that failed.
+
+    `observed_at` is set only by a reader whose failure is SOMEONE ELSE'S
+    OBSERVATION (the Antigravity collector's file): the epoch second that
+    observation was made. `run_cycle` then counts the failure once per distinct
+    observation, not once per read of it (see OBSERVED_AUTH_CONFIRM_*).
     """
+
+    observed_at = None
 
 
 class PendingState(SourceFailure):
@@ -332,10 +339,11 @@ class AuthFailure(SourceFailure):
     Implements: SR-068, LLR-1053
     """
 
-    def __init__(self, message, status=None, code=None):
+    def __init__(self, message, status=None, code=None, observed_at=None):
         SourceFailure.__init__(self, message)
         self.status = status
         self.code = code
+        self.observed_at = observed_at
 
 
 class Throttled(SourceFailure):
@@ -1309,6 +1317,18 @@ def parse_antigravity_file(doc, now):
     goes through `redact_remote_text` like any other text this feeder did not
     write itself.
 
+    EVERY OUTCOME CARRIES ITS OBSERVATION. The readings' `observed_at`, and the
+    `observed_at` of the AuthFailure ("auth") or SourceFailure ("error") raised
+    here, is the collector's stamp, so `run_cycle` counts ONE observation once
+    however many minutes the feeder re-reads it (OBSERVED_AUTH_CONFIRM_*). A
+    stale, malformed or unknown file is not an observation and carries none.
+
+    A stamp up to MAX_CLOCK_SKEW_SECONDS ahead of `now` is CLAMPED to `now`: the
+    collector and the feeder share one clock, so only a clock step produces it,
+    and neither the wire (where a future stamp is stale) nor the schedule (whose
+    auth history may not end after its last attempt) may carry a future time.
+    Further ahead than that is refused.
+
     Implements: SR-197, SR-068, LLR-1732
     """
     if not isinstance(doc, dict) or doc.get("schema") != ANTIGRAVITY_SCHEMA:
@@ -1326,14 +1346,17 @@ def parse_antigravity_file(doc, now):
             "antigravity: the collector's last reading is %ds old (more than %ds): "
             "homehub-antigravity-usage.timer is not running or not finishing"
             % (age, ANTIGRAVITY_MAX_AGE_SECONDS))
+    stamp = min(stamp, now)
     outcome = doc.get("outcome")
     raw_detail = doc.get("detail")
     detail = redact_remote_text(raw_detail if isinstance(raw_detail, str) else "", 120)
     if outcome == "auth":
         raise AuthFailure("antigravity: agy reports the sign-in is not valid (%s)" % detail,
-                          code="agy_auth")
+                          code="agy_auth", observed_at=stamp)
     if outcome == "error":
-        raise SourceFailure("antigravity: the collector's last run failed (%s)" % detail)
+        failure = SourceFailure("antigravity: the collector's last run failed (%s)" % detail)
+        failure.observed_at = stamp
+        raise failure
     if outcome != "ok":
         raise SourceFailure("antigravity: the collector's file has an unknown outcome")
     return parse_antigravity_usage(doc.get("usage"), now, stamp)
@@ -1590,6 +1613,10 @@ def validate_stored_reading(entry, now):
 #   auth_attempts  how many failed-authentication attempts that run holds
 #   last_outcome   one of OUTCOMES
 #   ratelimit      the vendor's rate-limit response headers, last seen (optional)
+#   observed_last  the newest OBSERVATION stamp counted, for a source that reads
+#                  someone else's observations (optional; OBSERVED_AUTH_CONFIRM_*)
+#   auth_observed  True when the auth history was built from such observations,
+#                  and so is judged by the stricter rule (optional)
 #
 # THE MARKER REPLACES THE READING AND DOES NOT DELETE THE KEY, and that is the
 # whole point of its shape. `state_keys` answers "have we ever seen this gauge",
@@ -1652,6 +1679,33 @@ _RETRY_ANCHOR_SLACK_SECONDS = 3600
 AUTH_CONFIRM_ATTEMPTS = 2
 AUTH_CONFIRM_SECONDS = 600
 _AUTH_ATTEMPT_CEILING = 100000
+
+# A SOURCE THAT READS SOMEONE ELSE'S OBSERVATION (Antigravity: the collector's
+# file) is confirmed dead by a STRICTER rule, stated here and nowhere else:
+#
+#   at least OBSERVED_AUTH_CONFIRM_OBSERVATIONS CONSECUTIVE DISTINCT observations
+#   classified "auth", spanning at least OBSERVED_AUTH_CONFIRM_SECONDS from the
+#   first to the latest, measured in the OBSERVATIONS' OWN stamps.
+#
+#   * DISTINCT: the feeder reads the file every minute and the collector writes
+#     it every five, so one observation is read about five times. Counting reads
+#     would confirm a dead login from ONE agy run (fix round 1, 2026-11-22). A
+#     read of an observation already counted (`observed_last`, kept in the
+#     schedule so it survives the one-shot unit) changes no auth history.
+#   * CONSECUTIVE: ANY distinct observation that is not "auth" -- "ok" or
+#     "error" -- ends the streak. agy's only MEASURED authentication answer is
+#     the no-login case; what it prints when Google's OAuth or the network fails
+#     during a token refresh is UNMEASURED and may look the same, so a streak
+#     interrupted by any other answer is not a dead login.
+#   * 3 over 900 s: at the collector's five minutes that is four runs, about
+#     fifteen minutes of agy saying the same thing.
+#
+# An absent login FILE is not ambiguous (the drill moves it aside; nothing else
+# does), so it keeps the house rule above, counted per feeder read: each read is
+# the feeder's own, distinct, observation of the absence. A history built by one
+# kind of evidence restarts when the other kind arrives.
+OBSERVED_AUTH_CONFIRM_OBSERVATIONS = 3
+OBSERVED_AUTH_CONFIRM_SECONDS = 900
 
 # What a rate-limit response header may be called, and look like, to be recorded.
 _RATE_LIMIT_HEADER = re.compile(
@@ -1799,6 +1853,18 @@ def _validate_schedule_entry(item, now):
                 or not 1 <= attempts <= _AUTH_ATTEMPT_CEILING:
             return None
         out["auth_since"], out["auth_last"], out["auth_attempts"] = since, latest, attempts
+        observed_kind = item.get("auth_observed", False)
+        if not isinstance(observed_kind, bool):
+            return None
+        if observed_kind:
+            out["auth_observed"] = True
+    elif "auth_observed" in item:
+        return None
+    if "observed_last" in item:
+        seen = _epoch_int(item["observed_last"])
+        if seen is None or not EPOCH_FLOOR <= seen <= now + MAX_CLOCK_SKEW_SECONDS:
+            return None
+        out["observed_last"] = seen
     if "ratelimit" in item:
         headers = item["ratelimit"]
         if not isinstance(headers, dict):
@@ -1856,7 +1922,8 @@ def schedule_wait(entry, now):
     return max(0, entry["next_due"] - slack - now)
 
 
-def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None):
+def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None,
+                  observed_at=None):
     """The schedule entry after ONE ATTEMPT that ended in `outcome`. Pure.
 
     Contract:
@@ -1865,7 +1932,10 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None):
                interval: the source's healthy cadence in seconds;
                retry_at: for "throttled", the epoch second the vendor's
                          Retry-After names (anchored at the answer's receipt);
-               ratelimit: sanitized rate-limit headers seen on this attempt.
+               ratelimit: sanitized rate-limit headers seen on this attempt;
+               observed_at: the stamp of SOMEONE ELSE'S OBSERVATION this attempt
+                         read (the Antigravity collector's), or None for an
+                         attempt that is its own observation (every other case).
       Outputs: a new entry; `entry` is never mutated.
 
     The rules, each one a line of W11 task 2 or 4:
@@ -1883,7 +1953,18 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None):
     A SKIPPED cycle never reaches here, which is why a skip neither resets nor
     advances anything.
 
-    Implements: SR-095, SR-096, LLR-1191, LLR-1192, LLR-1193
+    WITH `observed_at` (OBSERVED_AUTH_CONFIRM_*, fix round 1 2026-11-22) the auth
+    history counts OBSERVATIONS, not reads:
+      * an observation no newer than `observed_last` (already counted) changes
+        no auth history, whatever its outcome;
+      * a new "auth" observation advances the streak, its span measured in the
+        observations' own stamps (`auth_observed` marks the history as such);
+      * a new observation of ANY other outcome ("ok" or "failure") ends it.
+    A stamp is never counted later than `now` (the reader clamps it already).
+    An auth history built from one kind of evidence restarts when an attempt of
+    the other kind arrives, so each is judged by its own rule.
+
+    Implements: SR-095, SR-096, SR-197, LLR-1191, LLR-1192, LLR-1193, LLR-1732
     """
     if outcome not in OUTCOMES:
         raise ValueError("unknown outcome %r" % (outcome,))
@@ -1899,17 +1980,52 @@ def next_schedule(entry, outcome, now, interval, retry_at=None, ratelimit=None):
         else:
             ceiling = max(BACKOFF_CEILING_SECONDS, interval)
             out["next_due"] = now + min(interval * (2 ** level), ceiling)
-    if outcome != "ok" and "auth_since" in previous:
-        for key in ("auth_since", "auth_last", "auth_attempts"):
-            out[key] = previous[key]
-    if outcome == "auth":
-        out.setdefault("auth_since", now)
-        out["auth_last"] = now
+    seen = previous.get("observed_last")
+    observed = None if observed_at is None else min(int(observed_at), now)
+    repeat = observed is not None and seen is not None and observed <= seen
+    if observed is not None and not repeat:
+        out["observed_last"] = observed
+    elif seen is not None:
+        out["observed_last"] = seen
+    if (repeat or outcome != "ok") and "auth_since" in previous:
+        for key in ("auth_since", "auth_last", "auth_attempts", "auth_observed"):
+            if key in previous:
+                out[key] = previous[key]
+    if repeat:
+        pass                    # one observation is counted once, however often it is read
+    elif observed is not None and outcome != "auth":
+        _drop_auth_history(out)  # a distinct non-auth observation ends the streak
+    elif outcome == "auth":
+        kind = observed is not None
+        if "auth_since" in out and bool(out.get("auth_observed")) != kind:
+            _drop_auth_history(out)
+        stamp = observed if kind else now
+        out.setdefault("auth_since", stamp)
+        out["auth_last"] = stamp
         out["auth_attempts"] = min(out.get("auth_attempts", 0) + 1, _AUTH_ATTEMPT_CEILING)
+        if kind:
+            out["auth_observed"] = True
     headers = ratelimit or previous.get("ratelimit")
     if headers:
         out["ratelimit"] = dict(headers)
     return out
+
+
+def _drop_auth_history(entry):
+    for key in ("auth_since", "auth_last", "auth_attempts", "auth_observed"):
+        entry.pop(key, None)
+
+
+def auth_confirm_rule(entry):
+    """(attempts, seconds) the entry's auth history is judged by: the stricter
+    OBSERVED_AUTH_CONFIRM_* for a history of someone else's observations, else
+    the house AUTH_CONFIRM_*.
+
+    Implements: SR-068, SR-197, LLR-1054, LLR-1732
+    """
+    if entry and entry.get("auth_observed"):
+        return OBSERVED_AUTH_CONFIRM_OBSERVATIONS, OBSERVED_AUTH_CONFIRM_SECONDS
+    return AUTH_CONFIRM_ATTEMPTS, AUTH_CONFIRM_SECONDS
 
 
 def auth_failure_confirmed(entry):
@@ -1920,14 +2036,17 @@ def auth_failure_confirmed(entry):
     latest one (`auth_last`) -- never to `last_attempt`, which a later network
     failure also moves: two 401s a minute apart and a timeout ten minutes on
     are not ten minutes of dead login. A skipped cycle adds neither an attempt
-    nor any span.
+    nor any span. A history of someone else's observations needs
+    OBSERVED_AUTH_CONFIRM_OBSERVATIONS of them over OBSERVED_AUTH_CONFIRM_SECONDS
+    (`auth_confirm_rule`).
 
     Implements: SR-068, LLR-1054
     """
     if not entry or "auth_since" not in entry:
         return False
-    return (entry["auth_attempts"] >= AUTH_CONFIRM_ATTEMPTS
-            and entry["auth_last"] - entry["auth_since"] >= AUTH_CONFIRM_SECONDS)
+    attempts, seconds = auth_confirm_rule(entry)
+    return (entry["auth_attempts"] >= attempts
+            and entry["auth_last"] - entry["auth_since"] >= seconds)
 
 
 # ── The journal's words for the schedule. Kept stable: the 24-hour verification
@@ -1962,14 +2081,21 @@ def auth_line(name, entry):
     skill and the old two-cycle rule's journal both used, so a grep written for
     either still finds these.
 
-    Implements: SR-068, LLR-1054
+    A history of someone else's observations names its own rule ("distinct
+    observations"), and a re-read of an observation already counted says so
+    rather than claiming a new attempt.
+
+    Implements: SR-068, SR-197, LLR-1054, LLR-1732
     """
+    if "auth_since" not in entry:
+        return "%s: authentication failure, an observation already counted" % name
     span = entry["auth_last"] - entry["auth_since"]
+    attempts, seconds = auth_confirm_rule(entry)
+    what = "distinct observations" if entry.get("auth_observed") else "attempts"
     if auth_failure_confirmed(entry):
         tail = " - CONFIRMED, its gauges are posted unavailable"
     else:
-        tail = " - last reading kept until confirmed (%d attempts over %ds)" % (
-            AUTH_CONFIRM_ATTEMPTS, AUTH_CONFIRM_SECONDS)
+        tail = " - last reading kept until confirmed (%d %s over %ds)" % (attempts, what, seconds)
     return "%s: authentication failure, attempt %d over %ds%s" % (
         name, entry["auth_attempts"], span, tail)
 
@@ -3187,7 +3313,13 @@ def read_antigravity(env):
                                   place the removal can be seen);
       * a login, no file, no agy -> PendingState "not installed yet";
       * a login, no file         -> SourceFailure (the collector has not run);
-      * the file                 -> `parse_antigravity_file`.
+      * the file                 -> `parse_antigravity_file`, every outcome carrying
+                                    the collector's stamp, so one agy run is ONE
+                                    piece of evidence however often it is read
+                                    (OBSERVED_AUTH_CONFIRM_*: a dead login needs 3
+                                    consecutive distinct "auth" runs over 900 s).
+    A removed login is the one definitive sign and keeps the house rule
+    (AUTH_CONFIRM_*), each feeder read being its own observation of the absence.
     Problems with single buckets (a missing required id, a refused window) go
     into one INFO note, not a failure: the gauges concerned are already
     unavailable, and the source as a whole answered.
@@ -3318,7 +3450,11 @@ def run_cycle(env, now=None, readers=None, poster=None):
     `auth_failure_confirmed` holds, each stored reading of that source is
     replaced by an auth marker, key kept, so a later failure of any other kind
     cannot restore the old colour and an optional gauge still posts. A success
-    resets the history; any other failure leaves it as it is.
+    resets the history; any other failure leaves it as it is. A source that
+    reads SOMEONE ELSE'S observation (Antigravity) passes that observation's
+    stamp along, and is counted once per distinct observation under the stricter
+    OBSERVED_AUTH_CONFIRM_* rule, in which any other distinct observation ends
+    the streak (`next_schedule`).
 
     Implements: SR-021, SR-068, SR-095, LLR-005, LLR-1053, LLR-1054, LLR-1055,
                 LLR-1190, LLR-1191, LLR-1192, LLR-1193
@@ -3359,10 +3495,17 @@ def run_cycle(env, now=None, readers=None, poster=None):
             continue
         attempted.add(name)
         outcome, retry_after, retry_at = "ok", None, None
+        # The stamp of someone else's observation this attempt rests on (the
+        # Antigravity collector's), so it is counted once, not once per read.
+        observed = None
         sink = []
         token = _RATE_LIMIT_SINK.set(sink)
         try:
-            readings.update(readers[name](env))
+            got = readers[name](env)
+            readings.update(got)
+            stamps = [r.observed_at for r in got.values()
+                      if isinstance(r, Reading) and r.observed_at is not None]
+            observed = max(stamps) if stamps else None
         # AuthFailure and Throttled BEFORE SourceFailure, and the order is the
         # feature: both are subclasses of it, so listed after it they would be
         # swallowed by the plain handler and a dead login (plan 3.6, G2) or a
@@ -3374,7 +3517,7 @@ def run_cycle(env, now=None, readers=None, poster=None):
             pending.add(name)
             env.setdefault("_notes", []).append("%s: %s" % (name, exc) if not str(exc).startswith(name) else str(exc))
         except AuthFailure as exc:
-            outcome = "auth"
+            outcome, observed = "auth", exc.observed_at
             failures.append("%s: %s" % (name, exc))
         except Throttled as exc:
             outcome, retry_after = "throttled", exc.retry_after
@@ -3383,7 +3526,7 @@ def run_cycle(env, now=None, readers=None, poster=None):
                 retry_at = now + retry_after      # a reader that gave only seconds
             failures.append("%s: %s" % (name, exc))
         except SourceFailure as exc:
-            outcome = "failure"
+            outcome, observed = "failure", exc.observed_at
             failures.append("%s: %s" % (name, exc))
         except Exception as exc:               # a reader bug is a source failure
             outcome = "failure"
@@ -3394,7 +3537,8 @@ def run_cycle(env, now=None, readers=None, poster=None):
         for seen in sink:
             headers.update(seen)
         schedule[name] = next_schedule(entry, outcome, now, intervals[name],
-                                       retry_at=retry_at, ratelimit=headers)
+                                       retry_at=retry_at, ratelimit=headers,
+                                       observed_at=observed)
         if outcome == "throttled":
             failures.append(backoff_line(name, schedule[name], now, retry_after))
         if outcome == "auth":

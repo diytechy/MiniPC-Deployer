@@ -361,10 +361,10 @@ one missed run is not news, three are.
 | State | Outcome |
 |---|---|
 | no login file, no collector file | `PendingState` "login owed" (one INFO line, exit 0) |
-| no login file, a collector file | `AuthFailure`: the login was removed (the dead-login drill does this; the collector's gate then skips agy, so this is the only place it shows) |
+| no login file, a collector file | `AuthFailure`: the login was removed (the dead-login drill does this; the collector's gate then skips agy, so this is the only place it shows). Definitive, so the house rule (2 attempts over 600 s, SR-068), each feeder read being its own observation of the absence |
 | a login, no collector file, no `agy` | `PendingState` "not installed yet (provisioning: …)" |
 | a login, no collector file | a plain failure: the collector has not run |
-| `outcome: auth` (and not stale) | `AuthFailure`: confirmed over two attempts spanning ten minutes like every source (SR-068), then the rings go grey and stay grey |
+| `outcome: auth` (and not stale) | `AuthFailure`, **counted once per collector run, never per read**: the rings go grey only after **3 consecutive distinct `auth` runs spanning at least 900 s** (`OBSERVED_AUTH_CONFIRM_*`; four runs, about 15 minutes, at the five-minute cadence), and stay grey until a real reading. Any distinct `ok` or `error` run in between starts the count again; re-reading a run already counted changes nothing (the last counted stamp, `observed_last`, is kept in the schedule, so a restart does not recount it) |
 | `outcome: error`, a malformed file, schema ≠ 1, a stamp in the future, older than 960 s | a plain failure: the last real readings at their own stamps, ageing out on NagLight's horizon |
 | `outcome: ok` | the five gauges above, **stamped with the collector's `observed_at`**, never the feeder's clock |
 
@@ -388,6 +388,12 @@ collector read it, and restamping it would fabricate freshness.
   e-mail-shaped string. `RestrictNamespaces=yes` and
   `SystemCallFilter=@system-service` did not get in its way. agy was never given
   workspace trust and needs none.
+* **agy refreshes its own login inside that sandbox**: at 13:48:44 on
+  2026-11-22, 62 minutes after the 12:46:27 sign-in, the same hardened
+  transient unit (every property of
+  `homehub-ai-usage.service` plus the `~/.gemini` write path) ran
+  `agy -p /usage`: `SUCCESS`, 0 tokens, nothing on stderr, and the token file
+  was REWRITTEN (mtime 13:48:45). So the write grant is used, and is enough.
 * **Argon is a separate pool, measured**: two one-word Argon calls moved only
   `gemini-argon-wtu-weekly` (−1.0133 % each); `gemini-weekly` and `gemini-5h`
   did not change in any digit.
@@ -400,19 +406,29 @@ collector read it, and restamping it would fabricate freshness.
 * the collector's journal: `antigravity-usage: outcome=auth detail=agy answered ERROR: authentication failed or timed out`
   (exit 4), every five minutes;
 * the feeder's journal: `antigravity: antigravity: agy reports the sign-in is not valid (…)`,
-  then `antigravity: authentication failure, attempt N over Ns …`, and after ten
-  minutes `… CONFIRMED, its gauges are posted unavailable`;
+  then `antigravity: authentication failure, attempt N over Ns - last reading kept
+  until confirmed (3 distinct observations over 900s)`, where N counts collector
+  RUNS (one run re-read five times is still attempt 1), and after the fourth
+  consecutive `auth` run (about 15 minutes) `… CONFIRMED, its gauges are posted
+  unavailable`;
 * `gauge_login.py status`: `antigravity  DEAD`. `login antigravity` signs it in
   again (stack/ai-cli/README.md).
 
 ### Not proven
 
-* **The login's lifetime and its refresh.** The binary carries a path that
-  refreshes and saves its own token, but whether and when agy rewrites the token
-  file inside this hardened unit, and how long a login lasts, are **not yet
-  observed** (a run eight minutes after sign-in left the file untouched, as
-  expected while the access token was fresh). The first check is whether the
-  file's mtime moves after an hour; the lifetime is a matter of weeks of use.
+* **How long a login lasts.** A refresh inside the sandbox IS observed (above,
+  13:48:44); how many weeks a login survives, and what ends it, is a matter of
+  use.
+* **The installed production unit.** Everything above ran in a TRANSIENT unit
+  with the same properties; `homehub-antigravity-usage.service` as installed by
+  `setup-ai-usage.sh` (its drop-in, its timer, the provisioner's wrapper) has not
+  run on the hub yet.
+* **What agy prints when the network or Google's OAuth fails during a token
+  refresh** is unmeasured, and may be the same "authentication failed or timed
+  out" the no-login case prints. The collector cannot tell them apart, so it
+  says `auth`; what bounds a false dead login is the feeder's streak rule (3
+  consecutive distinct `auth` runs over 900 s, any other run resetting it), not
+  the classification.
 * **That the Claude+GPT pool is separate** rests on Google's own grouping and
   bucket names; unlike Argon it was not probed with a live call.
 * **Why remaining figures rise mid-week** is not established.
@@ -864,8 +880,9 @@ touching a vendor or the tracker.
 
 * **Gemini** — built from the CLI's source, not an observed response; see "Not
   proven" under Gemini above.
-* **Antigravity** — the login's lifetime and refresh inside the hardened unit
-  are not yet observed; see "Not proven" under Antigravity above.
+* **Antigravity** — the login's lifetime, the installed production unit and
+  agy's output during an OAuth outage are not yet observed; see "Not proven"
+  under Antigravity above.
 * **Claude 2's `.claude.json` placement** is measured on Windows (Claude Code
   2.1.296), not yet on the hub's Linux build.
 * **OpenCode `rolling`** — no window length is published, see above.

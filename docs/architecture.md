@@ -873,14 +873,15 @@ sequenceDiagram
     end
     F->>F: lstat the login file (never opened)
     alt no login file
-        F->>F: no usage.json -> PendingState "login owed"<br/>usage.json present -> AuthFailure (the login was removed)
+        F->>F: no usage.json -> PendingState "login owed"<br/>usage.json present -> AuthFailure (the login was removed;<br/>definitive: the house rule, >= 2 reads over >= 600 s)
     else login present
         F->>U: read (<= 256 KB), schema 1, observed_at not future, age <= 960 s
         alt outcome ok
             F->>N: five gauges by bucket ID, value = remaining x 100,<br/>observed_at = the COLLECTOR's stamp
             Note over F,N: a missing or refused bucket: that gauge alone goes<br/>down the unavailable path, never 0 % or 100 %
         else outcome auth
-            F->>F: AuthFailure: confirmed over >= 2 attempts spanning >= 600 s (SR-068)
+            F->>F: AuthFailure counted ONCE per collector run (observed_last in the schedule)
+            Note over F: CONFIRMED only at >= 3 CONSECUTIVE distinct auth runs spanning >= 900 s;<br/>any distinct ok or error run restarts the count (OBSERVED_AUTH_CONFIRM_*)
             F->>N: last real reading at its stamp, then the stale-on-arrival body
         else error / stale / malformed
             F->>N: last real readings at their ORIGINAL stamps (plain failure)

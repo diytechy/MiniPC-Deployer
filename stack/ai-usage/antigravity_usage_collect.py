@@ -193,6 +193,16 @@ def classify(returncode, stdout, stderr, why):
     signs is an "error", because greying a ring for a network blip would teach
     the household that grey means nothing.
 
+    "auth" HERE IS A CLASSIFICATION, NOT A VERDICT. The only authentication
+    answer MEASURED is the no-login case (2026-11-22: "authentication failed or
+    timed out" plus the sign-in prompt on stderr). What agy prints when the
+    network or Google's OAuth fails DURING A TOKEN REFRESH is UNMEASURED and may
+    be identical. So one "auth" run proves nothing on its own: the feeder greys
+    the rings only after OBSERVED_AUTH_CONFIRM_OBSERVATIONS consecutive distinct
+    "auth" runs spanning OBSERVED_AUTH_CONFIRM_SECONDS (ai_usage_feeder.py), and
+    any "ok" or "error" run in between starts the count again. That streak rule
+    is what bounds a false dead login.
+
     Implements: SR-197, LLR-1730
     """
     err_text = stderr.decode("utf-8", "replace") if stderr else ""

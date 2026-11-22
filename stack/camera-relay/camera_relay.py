@@ -234,10 +234,23 @@ PRELOAD_SETTLE_SEC = 10          # after a PUT, how long the preload may take to
 PRELOAD_PUT_TIMEOUT_SEC = 20     # the PUT dials the camera; an unreachable one may take its dial timeout
 
 
+VIDEO_CODECS = {"h264", "h265", "hevc", "mjpeg", "jpeg", "vp8", "vp9", "av1"}
+
+
 def has_preload(entry: Dict[str, object]) -> bool:
     """Does the relay API's entry for a stream hold a preload consumer?"""
     return any(isinstance(c, dict) and "preload" in (c.get("format_name"), c.get("type"))
                for c in (entry.get("consumers") or []))
+
+
+def producer_has_audio(entry: Dict[str, object]) -> bool:
+    """Has the camera session an audio track set up (a receiver whose codec is not video)?"""
+    for p in entry.get("producers") or []:
+        for r in (p.get("receivers") or []) if isinstance(p, dict) else []:
+            name = str(((r.get("codec") or {}) if isinstance(r, dict) else {}).get("codec_name") or "").lower()
+            if name and name not in VIDEO_CODECS:
+                return True
+    return False
 
 
 def api_put_preload(s: CameraRelaySettings) -> str:
@@ -272,6 +285,16 @@ def preload_ensure(s: CameraRelaySettings, api_stream=door_relay.api_stream, put
     reader then re-dials the camera under presence again (lab, 2026-11-22: 3 of
     3 never attached; once attached it survives camera drops, 3 of 3). The API
     adds one at runtime; a second add replaces, never duplicates.
+
+    The one re-dial this can cost. When the preload went missing, the readers
+    that came back with the camera (presence) opened a video-only session, and
+    adding the audio track to it makes go2rtc re-dial the camera once under them
+    (RTSP cannot add a track to a playing session: the reason for the preload).
+    No repair avoids that one re-dial; without this check it would come anyway,
+    at the first audio reader (a wake word, a recording take). Here it comes once,
+    within a timer period of the camera's return, and presence rides it (its
+    decoder times frames by arrival: lab, 0/20 stalls). It is detected (a session
+    with readers and no audio track before the add) and named in the detail.
     Verdicts: "off" (the relay passes no audio: nothing to hold), "present",
     "added", "missing" (the add did not attach: the camera is unreachable now;
     the next run tries again), "no-api" (the relay's API did not answer).
@@ -280,16 +303,21 @@ def preload_ensure(s: CameraRelaySettings, api_stream=door_relay.api_stream, put
     if not s.audio:
         return "off", ""
     try:
-        if has_preload(api_stream(s)):
+        entry = api_stream(s)
+        if has_preload(entry):
             return "present", ""
     except (OSError, ValueError) as exc:
         return "no-api", type(exc).__name__
+    readers = len(entry.get("consumers") or [])
+    redial = readers > 0 and not producer_has_audio(entry)
+    note = ("; this re-dialled the camera once under %d reader(s) (no audio track was set up)" % readers
+            if redial else "")
     status = put(s)
     waited = 0.0
     while True:
         try:
             if has_preload(api_stream(s)):
-                return "added", "PUT answered %s" % status
+                return "added", "PUT answered %s%s" % (status, note)
         except (OSError, ValueError) as exc:
             return "no-api", "after the PUT (%s): %s" % (status, type(exc).__name__)
         if waited >= settle:

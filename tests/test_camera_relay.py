@@ -171,6 +171,30 @@ def test_tc1731_preload_ensure_adds_the_preload_only_when_go2rtc_holds_none(tmp_
     assert (got, api.puts) == (verdict, puts)
 
 
+def test_tc1731_preload_ensure_names_the_one_redial_an_add_under_video_only_readers_costs(tmp_path):
+    s = cr.CameraRelaySettings(write_env(tmp_path), "livingroom")
+    video_only = [{"receivers": [{"codec": {"codec_name": "h264"}}]}]
+    both = [{"receivers": [{"codec": {"codec_name": "h264"}}, {"codec": {"codec_name": "aac"}}]}]
+
+    class Api(FakeRelayApi):
+        def __init__(self, producers, consumers):
+            super().__init__(consumers, consumers + [PRELOAD], "500")
+            self.producers = producers
+
+        def api_stream(self, s_):
+            return dict(super().api_stream(s_), producers=self.producers)
+
+    api = Api(video_only, [READER])
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dialled the camera once under 1 reader" in detail
+    api = Api(both, [READER])                       # the audio track already set up: no re-dial
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dial" not in detail
+    api = Api([], [])                               # no reader: the add dials fresh with both tracks
+    verdict, detail = cr.preload_ensure(s, api_stream=api.api_stream, put=api.put, sleep=lambda _t: None, settle=2)
+    assert verdict == "added" and "re-dial" not in detail
+
+
 def test_tc1731_preload_ensure_does_nothing_for_a_video_only_relay_or_an_unanswering_api(tmp_path):
     off = cr.CameraRelaySettings(write_env(tmp_path, CAMERA_LIVINGROOM_RELAY_AUDIO="false"), "livingroom")
     api = FakeRelayApi([READER])

@@ -841,6 +841,53 @@ sequenceDiagram
     F->>S: save_state (the one writable path)
 ```
 
+### Antigravity: agy runs in its own unit, the feeder reads its file (SR-197, LLR-1730..LLR-1733, IF-093)
+
+The source is unlike every other: the feeder never asks the vendor. `agy` must
+write `~/.gemini` (its state, and its token when it refreshes), which the
+feeder's sandbox forbids and SR-021 keeps the feeder away from, so a collector
+unit runs it every five minutes and the feeder reads what it left every minute.
+What is worth reading here is where the gauge's stamp comes from (the
+collector's read, never the feeder's clock), what never crosses from agy to the
+file (its stderr, which on a dead login is a live sign-in link), and the two
+ways a login shows as dead.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as homehub-antigravity-usage (5 min; collector, LLR-1730/1731)
+    participant G as agy -p /usage (as the AI account, IF-093)
+    participant U as /var/lib/homehub-ai-antigravity/usage.json
+    participant F as ai_usage_feeder read_antigravity (1 min, LLR-1732)
+    participant N as NagLight /api/feed (IF-013)
+
+    Note over C: ExecCondition gates: no /usr/local/bin/agy or no login file<br/>-> a quiet SKIP, the unit is not failed
+    C->>G: argv fixed, stdin /dev/null, AGY_CLI_* controls, 90 s bound
+    alt signed in
+        G-->>C: exit 0, {status SUCCESS, command.data.groups[]}
+        C->>U: {schema 1, observed_at, outcome ok, usage: command.data} (0600, rename)
+    else dead login
+        G-->>C: exit 1 after 60 s, {status ERROR}, stderr: a fresh OAuth URL
+        Note over C: stderr searched for one line and DROPPED
+        C->>U: {outcome auth, detail: a fixed string, usage null}
+    end
+    F->>F: lstat the login file (never opened)
+    alt no login file
+        F->>F: no usage.json -> PendingState "login owed"<br/>usage.json present -> AuthFailure (the login was removed)
+    else login present
+        F->>U: read (<= 256 KB), schema 1, observed_at not future, age <= 960 s
+        alt outcome ok
+            F->>N: five gauges by bucket ID, value = remaining x 100,<br/>observed_at = the COLLECTOR's stamp
+            Note over F,N: a missing or refused bucket: that gauge alone goes<br/>down the unavailable path, never 0 % or 100 %
+        else outcome auth
+            F->>F: AuthFailure: confirmed over >= 2 attempts spanning >= 600 s (SR-068)
+            F->>N: last real reading at its stamp, then the stale-on-arrival body
+        else error / stale / malformed
+            F->>N: last real readings at their ORIGINAL stamps (plain failure)
+        end
+    end
+```
+
 ### One weight cycle: where the goal comes from, and the two different refusals (SR-022, LLR-006, IF-014)
 
 The registry rows make this look like the AI-usage cycle with one source

@@ -244,13 +244,195 @@ The plan's four open questions, answered from that source:
   the journal would say which);
 * account risk from using an unofficial endpoint.
 
+## Antigravity — `antigravity` (2026-11-22, opt-in)
+
+Google stopped serving Google AI Pro and Ultra through Gemini CLI on
+2026-06-18 and moved them to the **Antigravity CLI, `agy`** (so the `gemini`
+source above reads a quota this household's plan no longer uses; it is switched
+off and kept for a week, Owner ruling D5). The plan with all the evidence is
+HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`; the Owner's rulings in it
+(D1-D5) are what this section builds.
+
+### What is read
+
+    agy -p /usage --output-format json --print-timeout 60s
+      -> {"status":"SUCCESS", ..., "command":{"name":"usage","data":{
+            "description":"Within each group, models share a weekly limit and a 5-hour limit. ...",
+            "groups":[
+              {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.782,"reset_time":"2026-11-28T23:17:27Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0.947,"reset_time":"2026-11-22T21:50:05Z"}]},
+              {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly",...},{"id":"3p-5h",...}]},
+              {"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","window":"weekly",...}]}]}}}
+
+**Observed**, not read from documentation: on the dev PC and on the hub,
+2026-11-22, agy 1.5.14 (`tests/fixtures/antigravity/usage-ok-2026-11-22.json`
+is that answer). The read costs **0 tokens**. One source, three pools, five
+gauges, keyed on the bucket **ids** (never the group or bucket names, which are
+prose, and two of which are the same words):
+
+| Gauge id | Bucket id | Label | Drawn |
+|---|---|---|---|
+| `ai-usage-antigravity-weekly` | `gemini-weekly` | Antigravity Gemini weekly | yes: the Antigravity Gemini ring |
+| `ai-usage-antigravity-session` | `gemini-5h` | Antigravity Gemini 5h | no, on the wire (as Claude's session) |
+| `ai-usage-antigravity3p-weekly` | `3p-weekly` | Antigravity Claude+GPT weekly | yes: the Claude+GPT ring |
+| `ai-usage-antigravity3p-session` | `3p-5h` | Antigravity Claude+GPT 5h | no |
+| `ai-usage-antigravityargon-weekly` | `gemini-argon-wtu-weekly` | Antigravity Argon weekly | yes: the Argon ring (**optional**) |
+
+Value posted = remaining = `remaining_fraction × 100` (the feeder holds consumed
+= `(1 − remaining_fraction) × 100`, like every source, and inverts once at the
+wire). The window ends at `reset_time` and is 7 days (`weekly`) or 5 hours
+(`5h`); a bucket whose `window` is not the one its id implies is refused, as is
+a fraction that is not a number in 0..1. Icon `🪐` on all five: no panel brand
+mark is keyed on it, so each ring's mark comes from its provider id and the
+derived `gaugeRings` slot.
+
+**Three providers, not one.** Each pool has its own week (an unused pool's week
+has not started, so its reset is "one window from now" on every read), so the
+pools never share a reset and the panel could never draw them as bands of one
+ring (`sharesTrack`). The provider ids are `antigravity`, `antigravity3p` and
+`antigravityargon`; the panel's rings are derived from them
+(`stack/panel-access/install-renderer-config.py`, SR-081): all three carry the
+Antigravity mark, the Claude+GPT ring adds very small Claude and OpenAI marks
+below it, and the Argon ring adds "Ar" at its lower right (D2).
+
+**Argon is optional** (`GaugeSpec.optional`): Google's own text in the same
+answer says Argon has a separate quota on Pro plans and is folded into the
+Gemini pool on Ultra, so on Ultra there is no Argon bucket at all. Never seen,
+it is not posted; once seen, it keeps being posted, so a pool that disappears
+goes stale in plain sight. The Gemini and Claude+GPT gauges are required: a
+missing one is news.
+
+**A missing or refused bucket is a missing reading, never 0 % and never 100 %.**
+That gauge goes down the ordinary unavailable path (its last real reading at
+the stamp it was true, or the never-measured body), and one INFO line names the
+bucket. The ids are not a documented API: Google changed these pools twice in
+2026.
+
+### Who runs agy: the collector, never the feeder
+
+`agy` writes its own state, and its token when it refreshes the login, under
+`~/.gemini`. The feeder runs with `ProtectHome=read-only` and a one-path write
+allow-list, and never touches a Google token (SR-021). So agy runs in a unit of
+its own, **`homehub-antigravity-usage.service`** (`antigravity_usage_collect.py`),
+every five minutes (`homehub-antigravity-usage.timer`), as the same effective
+account, with **every hardening line of `homehub-ai-usage.service`** plus exactly
+two writable places: `~/.gemini` (`ReadWritePaths=-`, from the drop-in
+`setup-ai-usage.sh` writes) and its own `StateDirectory=homehub-ai-antigravity`,
+which is also its working directory. `AGY_CLI_DISABLE_AUTO_UPDATE=true` and
+`AGY_CLI_HIDE_ACCOUNT_INFO=true` are set by the unit and forced again for the
+child. It is gated like the keepers: `ExecCondition=` on `/usr/local/bin/agy`
+("not installed yet") and, in the drop-in, on the login file ("login owed"),
+both quiet skips.
+
+It runs `agy -p /usage --output-format json --print-timeout 60s` with stdin
+`/dev/null` and a **90 s** hard bound (agy waits its own 60 s for an OAuth code
+on a dead login, ignoring `--print-timeout`), sorts the answer into
+
+* `ok` — exit 0, `status` `SUCCESS`, `command.data.groups` a list;
+* `auth` — `status` `ERROR` with an error about authentication, or agy's
+  "Authentication required" line on stderr;
+* `error` — anything else (a timeout, no JSON, another status),
+
+and writes, atomically (temp file, rename, mode 0600),
+`/var/lib/homehub-ai-antigravity/usage.json`:
+
+    {"schema":1, "observed_at":<epoch>, "outcome":"ok"|"auth"|"error",
+     "detail":<one of a fixed set of strings>, "usage":<command.data>|null}
+
+**Nothing agy prints on stderr is kept.** On a dead login that is a fresh Google
+sign-in URL carrying a `state`: stderr is searched for one fixed line and
+dropped, and every outcome is reported in the collector's own words. The
+collector never opens the token file. Exit codes: 0 ok, 4 auth (the Gemini
+keeper's DEAD LOGIN code), 1 error, 2 the file could not be written.
+
+**Why five minutes, and a separate timer.** The feeder's timer fires every
+minute; agy must not. A read starts a 273 MB binary for about 3 s, and a dead
+login holds it for agy's own minute; the figure moves over a week, and
+NagLight's weekly horizon is 24 h. The Antigravity source is read by the feeder
+every minute like any other (`AI_USAGE_ANTIGRAVITY_INTERVAL`, default 60) —
+that read is a local file — so a ring is at most one collector period plus the
+feeder's minute old. The feeder calls the file **stale** after
+`ANTIGRAVITY_MAX_AGE_SECONDS` = three collector periods and a minute (960 s):
+one missed run is not news, three are.
+
+### How the feeder reads it (`read_antigravity`)
+
+| State | Outcome |
+|---|---|
+| no login file, no collector file | `PendingState` "login owed" (one INFO line, exit 0) |
+| no login file, a collector file | `AuthFailure`: the login was removed (the dead-login drill does this; the collector's gate then skips agy, so this is the only place it shows) |
+| a login, no collector file, no `agy` | `PendingState` "not installed yet (provisioning: …)" |
+| a login, no collector file | a plain failure: the collector has not run |
+| `outcome: auth` (and not stale) | `AuthFailure`: confirmed over two attempts spanning ten minutes like every source (SR-068), then the rings go grey and stay grey |
+| `outcome: error`, a malformed file, schema ≠ 1, a stamp in the future, older than 960 s | a plain failure: the last real readings at their own stamps, ageing out on NagLight's horizon |
+| `outcome: ok` | the five gauges above, **stamped with the collector's `observed_at`**, never the feeder's clock |
+
+The feeder never runs agy and never opens the login file: it only asks whether
+something is at its path (lstat). The stamp is the one behaviour this source
+added to the feeder (`Reading.observed_at`): every other reader asks its vendor
+during the cycle, so its number is true *now*; this one's was true when the
+collector read it, and restamping it would fabricate freshness.
+
+### The measured facts (2026-11-22)
+
+* **Install, pinned.** Google's updater manifest names a versioned tarball and
+  a SHA-512; the provisioner's `agy` row pins it (1.5.14, `ai-clis.manifest.tsv`)
+  and links `/usr/local/bin/agy` to a wrapper that runs the tarball's
+  `antigravity`.
+* **The login is a FILE**, `~/.gemini/antigravity-cli/antigravity-oauth-token`,
+  mode 0600, on a box with no keyring (phase 0, the hub). No keyring was used or
+  asked for.
+* **`/usage` as a service works**: a transient unit with this unit's whole
+  sandbox gave exit 0 in 3.1 s, `SUCCESS`, 0 tokens, all five buckets, no
+  e-mail-shaped string. `RestrictNamespaces=yes` and
+  `SystemCallFilter=@system-service` did not get in its way. agy was never given
+  workspace trust and needs none.
+* **Argon is a separate pool, measured**: two one-word Argon calls moved only
+  `gemini-argon-wtu-weekly` (−1.0133 % each); `gemini-weekly` and `gemini-5h`
+  did not change in any digit.
+* **A remaining figure can rise without a reset** (Gemini weekly 78.2 % → 78.9 %
+  with no use), and an unused pool's reset slides forward on every read. Neither
+  is an error and neither is smoothed: a ring can step backwards.
+
+### The dead-login signature
+
+* the collector's journal: `antigravity-usage: outcome=auth detail=agy answered ERROR: authentication failed or timed out`
+  (exit 4), every five minutes;
+* the feeder's journal: `antigravity: antigravity: agy reports the sign-in is not valid (…)`,
+  then `antigravity: authentication failure, attempt N over Ns …`, and after ten
+  minutes `… CONFIRMED, its gauges are posted unavailable`;
+* `gauge_login.py status`: `antigravity  DEAD`. `login antigravity` signs it in
+  again (stack/ai-cli/README.md).
+
+### Not proven
+
+* **The login's lifetime and its refresh.** The binary carries a path that
+  refreshes and saves its own token, but whether and when agy rewrites the token
+  file inside this hardened unit, and how long a login lasts, are **not yet
+  observed** (a run eight minutes after sign-in left the file untouched, as
+  expected while the access token was fresh). The first check is whether the
+  file's mtime moves after an hour; the lifetime is a matter of weeks of use.
+* **That the Claude+GPT pool is separate** rests on Google's own grouping and
+  bucket names; unlike Argon it was not probed with a live call.
+* **Why remaining figures rise mid-week** is not established.
+* **The bucket ids** are not a documented API; a change shows as a grey ring
+  (and an INFO line), never as a wrong number.
+* **On an Ultra plan** Argon folds into the Gemini pool and its ring would not
+  be drawn (optional, never seen).
+* **Google publishes no statement on running agy unattended.** Here it is used
+  only for `/usage`, which spends no tokens.
+* **`agy --version` printing `1.5.14`** (the provisioner's install check) is from
+  the hub's phase 0, not re-run against the provisioner's own wrapper.
+
 ## What it posts (IF-012, amended by v1.1 on 2026-09-12)
 
-Up to ten gauges, upserted by id: `ai-usage-codex`, `ai-usage-claude-session`,
+Up to fifteen gauges, upserted by id: `ai-usage-codex`, `ai-usage-claude-session`,
 `ai-usage-claude-weekly`, `ai-usage-claude-weekly-fable`,
 `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`, and — only for the
 opt-in sources — `ai-usage-claude2-session`, `ai-usage-claude2-weekly`,
-`ai-usage-claude2-weekly-fable` and `ai-usage-gemini-daily`. Each body is
+`ai-usage-claude2-weekly-fable`, `ai-usage-gemini-daily` and Antigravity's
+five (above). Each body is
 `kind:"gauge"` with `unit:"%"`, `min:0`, `max:100`, `target:0`,
 `direction:"down"` and a `window`.
 
@@ -440,6 +622,11 @@ than 3 minutes old at the 95th percentile.** Modelled from the shipped timer
 (60 s + up to 10 s + up to 5 s), the due slack and a locked panel's 60-second
 poll: the per-minute sources p50 ~66 s, p95 **~110 s**; Codex at 120 s p50 ~100 s,
 p95 **~170 s**. The live check below measures it.
+
+**Antigravity is outside this target, by design** (2026-11-22): its gauges carry
+the collector's stamp, and agy runs every five minutes, so their age is up to
+one collector period (5 min + up to 30 s) plus the feeder's minute. The figures
+are weekly pools; see "Antigravity" above for why agy does not run every minute.
 
 ### A dead login, confirmed over attempts and time
 
@@ -677,6 +864,8 @@ touching a vendor or the tracker.
 
 * **Gemini** — built from the CLI's source, not an observed response; see "Not
   proven" under Gemini above.
+* **Antigravity** — the login's lifetime and refresh inside the hardened unit
+  are not yet observed; see "Not proven" under Antigravity above.
 * **Claude 2's `.claude.json` placement** is measured on Windows (Claude Code
   2.1.296), not yet on the hub's Linux build.
 * **OpenCode `rolling`** — no window length is published, see above.

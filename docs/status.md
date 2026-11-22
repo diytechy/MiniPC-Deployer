@@ -12,6 +12,15 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-22 - the Antigravity source, hub half, BUILT on branch `antigravity-rings-2026-11-22` (not merged, not deployed).**
+HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`, Owner rulings D1-D5; the panel half is OfficeWallNaglight `CameraOpt` (merge `28c5bff`).
+- **Built:** provisioner row `agy` (Google's 1.5.14 tarball, SHA-512 checked against Google's manifest, SHA-256 + size pinned; `/usr/local/bin/agy`);
+  `homehub-antigravity-usage.service`/`.timer` + `antigravity_usage_collect.py` (agy every 5 min, the feeder's sandbox + `~/.gemini`);
+  the feeder's `antigravity` source (five gauges by bucket id, three providers, stamped with the collector's read);
+  the ring derivation's three slots; `gauge_login.py login antigravity`; `ai-cli-status.sh`. Spine: SR-197, LLR-1730..1736, TC-2240..2246, IF-093; SR-081, LLR-1121, TC-1193, IF-013 amended.
+- **Gemini stays** (D5): reader, units and manifest rows untouched; switching it off is HomeHub's `AI_USAGE_SOURCES` edit.
+- **Not proven:** agy's token refresh inside the unit and the login's lifetime; `agy --version` through the managed wrapper on the hub; the Claude+GPT pool's separateness (not probed).
+
 **2026-11-22, 09:45-11:40 CST - the office PC link proven end to end; release `bf7f019` (transaction `b9a9e250`) visually accepted by the Owner and CLEANED UP.**
 - **Proven live:**
   - The walk-in wake at 09:45:08: `wall-devpc-link` journalled `panelPresence true sent`, and the PC's screens were

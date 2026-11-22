@@ -319,6 +319,52 @@
           "file": "stack/autoinstall/wall/wall-sleep.sh"
         }
       ]
+    },
+    {
+      "role": "devpc-link-state-file",
+      "path": "/run/wall-devpc/state.json",
+      "own": [
+        {
+          "file": "sensors/devpc_link.py"
+        }
+      ],
+      "mpd": [
+        {
+          "file": "stack/autoinstall/wall/wall-devpc-link.py"
+        },
+        {
+          "file": "stack/autoinstall/wall/wall-firstboot.sh"
+        }
+      ]
+    },
+    {
+      "role": "local-presence-publication",
+      "path": "/run/wall-local-presence/presence.json",
+      "own": [
+        {
+          "file": "sensors/devpc_link.py"
+        },
+        {
+          "file": "tools/local-presence-watch.py"
+        }
+      ],
+      "mpd": [
+        {
+          "file": "stack/autoinstall/wall/wall-devpc-link.py"
+        },
+        {
+          "file": "stack/autoinstall/wall/wall-sensors.service",
+          "contains": [
+            "/run/wall-local-presence"
+          ]
+        },
+        {
+          "file": "stack/autoinstall/wall/install-wall-capabilities.sh",
+          "contains": [
+            "/run/wall-local-presence"
+          ]
+        }
+      ]
     }
   ]
 }

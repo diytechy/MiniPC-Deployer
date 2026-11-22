@@ -33,7 +33,7 @@ only the Contract cell's opening words; the CSV holds the contract.
 | **IF-015** | Provides | OfficeWallNaglight | Implemented | v1 | SR-023, SR-028, SR-048, SR-140, SR-141, SR-144 | v1 panel-local audio socket at {$WALL_AUDIO_SOCKET}; Unix only, peer-UID checked, mode 0660, bounded … |
 | **IF-016** | Consumes | OfficeWallNaglight | Implemented | v1 | SR-024 | Private shell artifact capability door-stream-v1 must include doorstream/service.py and doorstream/motion.py. … |
 | **IF-017** | Provides | OfficeWallNaglight | Implemented | v1 | SR-026 | v1 amplifier-activation service boundary: OfficeWallNaglight and Bluetooth deliver audio only to the existing … |
-| **IF-018** | Provides | OfficeWallNaglight | Implemented | v1 | SR-032, SR-181 | v1 root-owned local setup AF_UNIX socket accepts newline-delimited {method,params} only from the panel uid. … |
+| **IF-018** | Provides | OfficeWallNaglight | Implemented | v1 | SR-032, SR-181, SR-196 | v1 root-owned local setup AF_UNIX socket accepts newline-delimited {method,params} only from the panel uid. … |
 | **IF-019** | Provides | OfficeWallNaglight | Implemented | v1 | SR-036 | v1 HEVC decode capability contract: the wall image installs va-driver-all and vainfo and, at firstboot … |
 | **IF-020** | Provides | OfficeWallNaglight | Draft | v1 | SR-041 | v1 optional panel-local ProjectM PCM stream at /run/wall-bus-visualizer/pcm.sock; AF_UNIX SOCK_STREAM only … |
 | **IF-021** | Consumes | Dev PC (Windows host) | Draft | v1 | SR-043, SR-044 | v1 OpenAI-compatible local inference endpoint served by the dev PC on its LAN address at the configured … |
@@ -71,8 +71,9 @@ only the Contract cell's opening words; the CSV holds the contract.
 | **IF-085** | Consumes | EntertainmentPC (MINI-SERV's scene service: the action interface) | Draft | v1 | SR-164, SR-167 | v1 action interface of the living-room PC, the part the hub voice listener uses (SR-164, SR-167). OWNER AND … |
 | **IF-086** | Provides | EntertainmentPC (MINI-SERV: the on-screen listening indicator); later the wall panel if the Owner asks | Draft | v1 | SR-169 | v1 hub voice-listener state (SR-169). TCP on &lt;hub LAN_IP>:&lt;CAMERA_LIVINGROOM_LISTENER_FEED_PORT>, off at 0 … |
 | **IF-087** | Provides | Household phones and browsers on the LAN and the tailnet; later the wall panel (OfficeWallNaglight, its door view) | Draft | v1 | SR-170, SR-171, SR-172, SR-173, SR-174 | v1 camera page (SR-170..SR-174). https://cameras.&lt;domain>/ (CAMERA_VIEW_SUBDOMAIN), A record to the hub's LAN … |
-| **IF-090** | Provides | EntertainmentPC (the dev PC agent, DevPcLink) | Implemented | v1 | SR-189, SR-190 | v1 office PC link protocol over SSH (SR-189, SR-190). The PC runs Windows' ssh.exe as wall-devpc@&lt;panel>:22 … |
-| **IF-091** | Provides | OfficeWallNaglight (the sensor service) | Implemented | v1 | SR-191 | v1 /run/wall-devpc/state.json, schema 1 (SR-191). Directory wall-devpc:wall-sensors 2750 from … |
+| **IF-090** | Provides | EntertainmentPC (the dev PC agent, DevPcLink) | Implemented | v2 | SR-189, SR-190, SR-193 | v2 office PC link protocol over SSH (SR-189, SR-190; amended in place 2026-11-21, v1 never deployed). The PC … |
+| **IF-091** | Provides | OfficeWallNaglight (the sensor service) | Implemented | v2 | SR-191 | v2 /run/wall-devpc/state.json, schema 2 (SR-191; amended in place 2026-11-21). Directory … |
+| **IF-092** | Consumes | OfficeWallNaglight (the sensor service) | Implemented | v1 | SR-190, SR-193, SR-195 | v1 /run/wall-local-presence/presence.json, schema 1: the panel's own presence, published for the office PC … |
 <!-- END GENERATED IF INDEX -->
 
 ## Notes on selected interfaces (hand-written)

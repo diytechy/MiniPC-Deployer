@@ -21,7 +21,19 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-ReadWritePaths=/var/lib/wall-sensors /run/wall-sensors
+# THE OFFICE PC LINK'S PUBLICATION DIRECTORY (SR-195, LLR-1708). The service
+# writes /run/wall-local-presence/presence.json for the link to read. Under
+# ProtectSystem=strict that path must be in ReadWritePaths= when the unit
+# starts, and a directory missing then fails the unit or, marked `-`, is
+# silently dropped for the whole run (the Sleep B v5 trap, wall-local-setup.service).
+# So the `+` line re-creates it from its tmpfiles rule OUTSIDE the sandbox before
+# the service's namespace is built (install-wall-capabilities.sh wrote the rule
+# and applied it already; this covers a restart with /run cleared). Both carry
+# `-` on purpose: a link feature must never stop the camera and face service.
+# A missing rule or directory leaves the service running; it then logs that it
+# cannot publish, and the link reads the panel as absent.
+ExecStartPre=-+/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/wall-local-presence.conf
+ReadWritePaths=/var/lib/wall-sensors /run/wall-sensors -/run/wall-local-presence
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

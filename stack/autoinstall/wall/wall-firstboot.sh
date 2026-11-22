@@ -50,9 +50,13 @@
 #      15 min). Always on.
 #  8i. WSN-097 — the meeting recorder, its account and spool, and the hub's
 #      forced-command key (WALL_MEETING_RECORDING, default false).
-#  8j. SR-189..SR-191 — the office PC link: the wall-devpc account and its one
-#      forced-command key (WALL_DEVPC_LINK_PUBKEY, default empty = off), the
-#      link program, and the run directory its state file lives in.
+#  8j. SR-189..SR-191, SR-193, SR-195 — the office PC link (v2): the wall-devpc
+#      account and its one forced-command key (WALL_DEVPC_LINK_PUBKEY, default
+#      empty = off), the link program, the run directory its state file lives
+#      in, the presence gate file it reads (WALL_DEVPC_SEND_PRESENCE, default
+#      false) and a check of the sensor service's publication directory. The
+#      PC no longer acts on the panel's screen: the panel tells it its own
+#      presence, and the PC reports its display state back.
 #   9. Stamp the marker.
 #
 # What this script deliberately does NOT do: guess. Where a fix needs a value only
@@ -380,6 +384,29 @@ if [ "$NIGHT_SLEEP" = suspend ] && [ "$SLEEP_RTC_WAKE" != "true" ]; then
     warn "SLEEP_RTC_WAKE=$SLEEP_RTC_WAKE with NIGHT_SLEEP=suspend: night sleep refuses to suspend without the RTC wake (rtc-wake-disabled)."
 fi
 # END night-sleep-knobs
+# BEGIN devpc-link-knobs
+# ── the office PC link's two settings (SR-193, SR-194; LLR-1703) ────────────
+# OfficeWallNaglight docs/design/office-pc-link-v2.md and Panel_Kiosk_State.md
+# ("Office PC link"), as pinned by the v2 build plan of 2026-11-21 (C1).
+# Validated ONCE, here, before anything reads them: kiosk.env below carries
+# the follow setting to the panel shell, and step 8j renders the gate into the
+# file the link program reads (it reads no environment). A value this script
+# cannot use is a failed step, and from then on the value used is `false` for
+# either: following off is today's display rule, and a closed gate means the
+# link only ever tells the PC `present: false`.
+: "${WALL_DEVPC_FOLLOW_DISPLAY:=true}"
+: "${WALL_DEVPC_SEND_PRESENCE:=false}"
+case "$WALL_DEVPC_FOLLOW_DISPLAY" in
+    true|false) ;;
+    *)  fail_step "SR-194: WALL_DEVPC_FOLLOW_DISPLAY must be exactly true or false (got '$WALL_DEVPC_FOLLOW_DISPLAY'); the panel keeps its own display-off rule (false) until it is fixed"
+        WALL_DEVPC_FOLLOW_DISPLAY=false ;;
+esac
+case "$WALL_DEVPC_SEND_PRESENCE" in
+    true|false) ;;
+    *)  fail_step "SR-193: WALL_DEVPC_SEND_PRESENCE must be exactly true or false (got '$WALL_DEVPC_SEND_PRESENCE'); the presence gate stays closed (false) until it is fixed"
+        WALL_DEVPC_SEND_PRESENCE=false ;;
+esac
+# END devpc-link-knobs
 
 # ── 2. quirk 1 — logind ignores the lid ──────────────────────────────────────
 install -d -m 0755 /etc/systemd/logind.conf.d
@@ -901,6 +928,9 @@ KIOSK_ENV=/etc/wall-panel/kiosk.env
     echo "SLEEP_START=$SLEEP_START"
     echo "SLEEP_END=$SLEEP_END"
     echo "WALL_NIGHT_ABSENCE_MIN=$WALL_NIGHT_ABSENCE_MIN"
+    # The office PC link (SR-194, LLR-1704): whether the shell follows the PC's
+    # screens, as validated in devpc-link-knobs. The gate never comes here.
+    echo "WALL_DEVPC_FOLLOW_DISPLAY=$WALL_DEVPC_FOLLOW_DISPLAY"
 } > "$KIOSK_ENV"
 chmod 0644 "$KIOSK_ENV"
 log "kiosk: $KIOSK_ENV rendered (0644) — WALL_HOST='${WALL_HOST:-}' WALL_APP_CMD='${WALL_APP_CMD:-}'"
@@ -3315,11 +3345,18 @@ esac
 unset _meeting_changed _meeting_env _meeting_env_new _meeting_keys
 # END meeting-recorder
 
-# ── 8j. SR-189..SR-191 — the office PC link (the dev PC's presence, its lights) ─
-# OfficeWallNaglight docs/design/office-pc-link-and-dark-room-motion.md part B,
-# built 2026-11-20 (IF-090, IF-091). The dev PC opens ONE SSH connection to the
-# panel and says over it "someone appears to be present"; the panel tells it
-# when the screen goes dark or lights, and the PC's monitors and lamp follow.
+# ── 8j. SR-189..SR-191, SR-193, SR-195 — the office PC link (v2) ────────────
+# OfficeWallNaglight docs/design/office-pc-link-v2.md and Panel_Kiosk_State.md
+# ("Office PC link"), as pinned by the v2 build plan of 2026-11-21 (IF-090,
+# IF-091, IF-092); v1 (2026-11-20) was never installed. The dev PC opens ONE
+# SSH connection to the panel. Over it the PC says "someone appears to be at
+# the PC" and reports Windows' display state (on, off, dimmed); the panel tells
+# the PC whether its OWN sensors see someone, and only while the presence gate
+# is open. The PC holds its screens on for that and wakes them on an arrival;
+# otherwise Windows sleeps them on its own timer. Nothing on the PC acts on the
+# panel's screen any more: with WALL_DEVPC_FOLLOW_DISPLAY the panel follows
+# the PC's screens instead (the shell's rule; the setting reaches it through
+# kiosk.env above).
 #
 # THE ACCOUNT. `wall-devpc` exists only to be the far end of that connection:
 # its authorized_keys holds exactly one line, `restrict,command="…/wall-devpc-link"`
@@ -3345,6 +3382,23 @@ unset _meeting_changed _meeting_env _meeting_env_new _meeting_keys
 # install-wall-capabilities.sh, well above; without it the reader check fails,
 # and that step has failed already.
 #
+# THE PRESENCE GATE (SR-193). The link program runs as wall-devpc and reads no
+# environment, and wall.env is root's 0600, so WALL_DEVPC_SEND_PRESENCE (as
+# validated in devpc-link-knobs) reaches it as /etc/wall-panel/devpc-link.json,
+# root:wall-devpc 0640, written on every run whatever the key. It goes through
+# atomic_install, never a `cat > /etc/wall-panel/...` heredoc: HomeHub's release
+# manifest generator declares those root:root and would refuse the group. The
+# link reads it every second, so a change takes effect within a second and ends
+# no session; a missing or broken file is a closed gate. Like host.json it is
+# outside the release manifest: the stat and reader checks here verify it.
+#
+# THE PUBLICATION'S DIRECTORY (SR-195). The sensor service writes the panel's
+# own presence to /run/wall-local-presence/presence.json for the link to read.
+# install-wall-capabilities.sh makes the directory (and the wall-devpc group),
+# because the sensor service starts long before this step and a sandbox path
+# missing at its start is dropped; this step only checks it, as the link's
+# account would see it.
+#
 # NO UNIT. sshd starts one wall-devpc-link per connection, so there is nothing
 # to enable. The program is installed on every boot in the form the release
 # manifest generator reads; a connection already open keeps the old program
@@ -3366,6 +3420,64 @@ install -d -o wall-devpc -g wall-devpc -m 0700 /var/lib/wall-devpc ||
     devpc_failed "could not create /var/lib/wall-devpc"
 install -d -o wall-devpc -g wall-devpc -m 0700 /var/lib/wall-devpc/.ssh ||
     devpc_failed "could not create /var/lib/wall-devpc/.ssh"
+devpc_gate_failed() { fail_step "SR-193: $*"; }
+devpc_publication_failed() { fail_step "SR-195: $*"; }
+case "$WALL_DEVPC_SEND_PRESENCE" in
+    true) _devpc_send=true ;;
+    *) _devpc_send=false ;;
+esac
+# THE GATE FAILS CLOSED (review fix round 1). A write that fails must not leave
+# an earlier run's file in place: a panel whose gate was once open would keep
+# sending its presence while this run asked for false. So on any failure the
+# old file is removed (a missing gate reads as closed, C5); if even that fails,
+# one loud line says the gate could not be closed. The stat and reader checks
+# describe only a file this run wrote, never a leftover.
+_devpc_gate_tmp=
+_devpc_gate_written=
+if _devpc_gate_tmp=$(mktemp) \
+        && printf '{"schemaVersion":1,"sendPresence":%s}\n' "$_devpc_send" >"$_devpc_gate_tmp" \
+        && atomic_install "$_devpc_gate_tmp" /etc/wall-panel/devpc-link.json root wall-devpc 0640; then
+    _devpc_gate_written=1
+    if [ "$_devpc_send" = true ]; then
+        log "SR-193: WALL_DEVPC_SEND_PRESENCE=true: the presence gate is OPEN; the link sends the PC this panel's own presence, which holds the PC's screens on and wakes them"
+    else
+        log "SR-193: WALL_DEVPC_SEND_PRESENCE=false: the presence gate is closed; the link always sends present: false and the PC's screens follow Windows' own timer"
+    fi
+else
+    rm -f /etc/wall-panel/devpc-link.json >/dev/null 2>&1 || true
+    devpc_gate_failed "could not write /etc/wall-panel/devpc-link.json; the old file is removed, and the link reads a missing gate as closed"
+    if [ -e /etc/wall-panel/devpc-link.json ] || [ -L /etc/wall-panel/devpc-link.json ]; then
+        warn "SR-193: THE PRESENCE GATE COULD NOT BE CLOSED: /etc/wall-panel/devpc-link.json could be neither written nor removed, so the link may still send the PC this panel's presence from an earlier run's file; remove it by hand"
+        devpc_gate_failed "the presence gate could not be closed: /etc/wall-panel/devpc-link.json is still there"
+    else
+        log "SR-193: WALL_DEVPC_SEND_PRESENCE=$_devpc_send: the presence gate is off (gate file could not be written; removed)"
+    fi
+fi
+[ -z "$_devpc_gate_tmp" ] || rm -f "$_devpc_gate_tmp" || true
+if [ -n "$_devpc_gate_written" ]; then
+    _devpc_gate_found="$(stat -c '%U:%G %a' /etc/wall-panel/devpc-link.json 2>/dev/null || echo missing)"
+    if [ "$_devpc_gate_found" = "root:wall-devpc 640" ]; then
+        log "SR-193: /etc/wall-panel/devpc-link.json is root:wall-devpc 640"
+    else
+        devpc_gate_failed "/etc/wall-panel/devpc-link.json is '$_devpc_gate_found', not root:wall-devpc 640; the link would read the presence gate as closed"
+    fi
+    if runuser -u wall-devpc -- test -r /etc/wall-panel/devpc-link.json >/dev/null 2>&1; then
+        log "SR-193: the link's account can read /etc/wall-panel/devpc-link.json"
+    else
+        devpc_gate_failed "the wall-devpc account cannot read /etc/wall-panel/devpc-link.json; the link would read the presence gate as closed"
+    fi
+fi
+_devpc_publication="$(stat -c '%U:%G %a' /run/wall-local-presence 2>/dev/null || echo missing)"
+if [ "$_devpc_publication" = "wall-sensors:wall-devpc 2750" ]; then
+    log "SR-195: /run/wall-local-presence is wall-sensors:wall-devpc 2750"
+else
+    devpc_publication_failed "/run/wall-local-presence is '$_devpc_publication', not wall-sensors:wall-devpc 2750; install-wall-capabilities.sh makes it before the sensor service starts, and without it the link reads the panel as absent"
+fi
+if runuser -u wall-devpc -- test -x /run/wall-local-presence >/dev/null 2>&1; then
+    log "SR-195: the link's account can enter /run/wall-local-presence"
+else
+    devpc_publication_failed "the wall-devpc account cannot enter /run/wall-local-presence; the link would read the panel as absent"
+fi
 cat > /etc/tmpfiles.d/wall-devpc.conf <<'EOF'
 # GENERATED by wall-firstboot.sh. The office PC link's run directory (SR-191):
 # wall-devpc-link writes state.json here and the sensor service reads it.
@@ -3428,8 +3540,8 @@ if [ "$_devpc_end_sessions" = 1 ]; then
     pkill -TERM -u wall-devpc >/dev/null 2>&1 || true
     log "SR-189: the link key changed or was withdrawn; any running wall-devpc session was told to end"
 fi
-unset -f devpc_withdraw_key
-unset _devpc_dir _devpc_keys _devpc_end_sessions
+unset -f devpc_withdraw_key devpc_gate_failed devpc_publication_failed
+unset _devpc_dir _devpc_keys _devpc_end_sessions _devpc_send _devpc_gate_tmp _devpc_gate_written _devpc_gate_found _devpc_publication
 # END devpc-link
 
 # ── 9. done — but only if it IS done ─────────────────────────────────────────

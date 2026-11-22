@@ -741,6 +741,76 @@ def test_tc1978_the_run_directory_is_checked_by_stat_and_as_the_reader(tmp_path,
     assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"   # the key step still runs
 
 
+@needs_bash
+@pytest.mark.parametrize("pubkey", [KEY, "", None], ids=["a key", "empty", "unset"])
+@pytest.mark.parametrize("send", ["false", "true"])
+def test_tc2202_the_gate_file_is_written_on_every_run_whatever_the_key(tmp_path, pubkey, send):
+    done, calls, _keys, _conf = run_block(tmp_path, pubkey=pubkey, send_presence=send)
+    _ok(done)
+    installed = tmp_path / "gate-installed"
+    assert installed.read_bytes() == FIXTURE["knobs"]["gateFileBytes"][send].encode("ascii")
+    [call] = [c for c in calls if c.startswith("atomic_install ")]
+    source, target, owner, group, mode = call.split()[1:]
+    assert (target, owner, group, mode) == (C["gateFile"], C["gateFileOwner"], C["gateFileGroup"],
+                                            C["gateFileMode"])
+    assert not Path(source).exists()                               # the temporary is removed
+    assert "stat -c %U:%G %a " + C["gateFile"] in calls
+    assert "runuser -u wall-devpc -- test -r " + C["gateFile"] in calls
+    # After the group exists: the account part of the block runs first.
+    group_made = max(i for i, c in enumerate(calls) if c.startswith(("getent group wall-devpc", "groupadd")))
+    assert group_made < calls.index(call)
+    assert _failures(calls) == []
+    said = [line for line in done.stdout.splitlines() if "SR-193: WALL_DEVPC_SEND_PRESENCE=%s" % send in line]
+    assert len(said) == 1, done.stdout
+    assert ("sends the PC this panel's own presence" if send == "true" else "always sends present: false") \
+        in said[0]
+
+
+@needs_bash
+@pytest.mark.parametrize("kwargs,problem", [
+    ({"gate_stat": "root:root 640"}, "is 'root:root 640', not root:wall-devpc 640"),
+    ({"gate_stat": "root:wall-devpc 644"}, "not root:wall-devpc 640"),
+    ({"gate_stat": "wall-devpc:wall-devpc 640"}, "not root:wall-devpc 640"),
+    ({"gate_stat": None}, "is 'missing'"),
+    ({"gate_reader_ok": False}, "the wall-devpc account cannot read " + C["gateFile"]),
+    ({"gate_install_ok": False}, "could not write " + C["gateFile"]),
+])
+def test_tc2202_a_wrong_gate_file_fails_the_step(tmp_path, kwargs, problem):
+    done, calls, keys, _conf = run_block(tmp_path, **kwargs)
+    _ok(done)
+    failures = _failures(calls)
+    assert failures and all(f.startswith("fail_step SR-193: ") for f in failures), failures
+    assert any(problem in f for f in failures), failures
+    assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"   # the rest of the block still runs
+
+
+@needs_bash
+@pytest.mark.parametrize("kwargs,problem", [
+    ({"publication_stat": "wall-sensors:wall-sensors 2750"},
+     "/run/wall-local-presence is 'wall-sensors:wall-sensors 2750', not wall-sensors:wall-devpc 2750"),
+    ({"publication_stat": "wall-sensors:wall-devpc 750"}, "not wall-sensors:wall-devpc 2750"),
+    ({"publication_stat": "root:root 755"}, "not wall-sensors:wall-devpc 2750"),
+    ({"publication_stat": None}, "/run/wall-local-presence is 'missing'"),
+    ({"publication_reader_ok": False}, "the wall-devpc account cannot enter /run/wall-local-presence"),
+])
+def test_tc2203_the_publication_directory_is_checked_by_stat_and_as_the_reader(tmp_path, kwargs, problem):
+    done, calls, keys, _conf = run_block(tmp_path, **kwargs)
+    _ok(done)
+    assert "stat -c %U:%G %a " + C["publicationDir"] in calls
+    assert "runuser -u wall-devpc -- test -x " + C["publicationDir"] in calls
+    [failure] = _failures(calls)
+    assert failure.startswith("fail_step SR-195: ") and problem in failure, failure
+    assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"
+
+
+@needs_bash
+def test_tc2203_the_publication_directory_passes_when_right(tmp_path):
+    done, calls, _keys, _conf = run_block(tmp_path)
+    _ok(done)
+    assert "SR-195: /run/wall-local-presence is wall-sensors:wall-devpc 2750" in done.stdout
+    assert _failures(calls) == []
+
+
 # ── TC-2200, TC-2201: the two settings, validated once and rendered ─────────
 
 def run_knobs(tmp_path, env, kiosk=False):
@@ -767,6 +837,55 @@ def run_knobs(tmp_path, env, kiosk=False):
                           text=True, encoding="utf-8", errors="replace", env=dict(clean, **env))
     assert done.returncode == 0, done.stderr
     return done.stdout.strip().splitlines()[-1].split(), done.stderr, kiosk_file
+
+
+@needs_bash
+@pytest.mark.parametrize("vector", FIXTURE["knobs"]["firstboot"],
+                         ids=lambda v: "%s=%s" % (v["setting"], v["value"]))
+def test_tc2200_each_firstboot_vector(tmp_path, vector):
+    env = {} if vector["value"] is None else {vector["setting"]: vector["value"]}
+    (follow, send, failed), err, _ = run_knobs(tmp_path, env)
+    rendered = {C["followSetting"]: follow, C["gateSetting"]: send}
+    assert rendered[vector["setting"]] == vector["rendered"]
+    other = C["gateSetting"] if vector["setting"] == C["followSetting"] else C["followSetting"]
+    assert rendered[other] == {C["followSetting"]: C["followDefault"], C["gateSetting"]: C["gateDefault"]}[other]
+    assert (failed == "1") is vector["fails"]
+    failures = [line for line in err.splitlines() if line.startswith("FAIL: ")]
+    if vector["fails"]:
+        [failure] = failures
+        prefix = "SR-194: " if vector["setting"] == C["followSetting"] else "SR-193: "
+        assert failure.startswith("FAIL: " + prefix), failure
+        assert vector["setting"] in failure and "'%s'" % vector["value"] in failure
+    else:
+        assert failures == []
+
+
+def test_tc2200_the_block_follows_the_night_sleep_knobs_and_holds_exactly_the_defaults():
+    text = firstboot_text()
+    assert "# END night-sleep-knobs\n# BEGIN devpc-link-knobs\n" in text
+    knobs = marked_block(text, "devpc-link-knobs")
+    defaults = [line for line in knobs.splitlines() if line.startswith(': "${')]
+    assert defaults == [': "${WALL_DEVPC_FOLLOW_DISPLAY:=true}"', ': "${WALL_DEVPC_SEND_PRESENCE:=false}"']
+    # Validated before anything reads them: kiosk.env and the devpc-link block.
+    assert text.index("# END devpc-link-knobs") < text.index("KIOSK_ENV=/etc/wall-panel/kiosk.env") \
+        < text.index("# BEGIN devpc-link\n")
+
+
+@needs_bash
+@pytest.mark.parametrize("value,rendered", [(None, "true"), ("true", "true"), ("false", "false"),
+                                            ("yes", "false")])
+def test_tc2201_kiosk_env_carries_the_validated_follow_setting_after_the_night_minutes(tmp_path, value, rendered):
+    env = {} if value is None else {C["followSetting"]: value}
+    _, _, kiosk = run_knobs(tmp_path, env, kiosk=True)
+    raw = kiosk.read_bytes()
+    lines = raw.decode("utf-8").split("\n")
+    night = [i for i, line in enumerate(lines) if line.startswith("WALL_NIGHT_ABSENCE_MIN=")]
+    assert len(night) == 1
+    assert lines[night[0] + 1] == FIXTURE["knobs"]["kioskEnvLine"][rendered]
+    assert (FIXTURE["knobs"]["kioskEnvLine"][rendered] + "\n").encode() in raw
+    assert sum(line.startswith(C["followSetting"] + "=") for line in lines) == 1
+    # The gate goes to the link program by its own file, never to the shell.
+    assert C["gateSetting"] not in raw.decode("utf-8")
 
 
 # ── TC-2204, TC-2205: the publication's directory, before the sensor unit ───
@@ -824,6 +943,21 @@ def test_tc1983_the_program_is_lf_python3_executable_in_git_and_reads_no_display
         # cannot follow. The Windows run of this file asserts the mode.
         pytest.skip("git cannot read this worktree from here: " + listed.stderr.strip())
     assert listed.stdout.startswith("100755"), listed.stdout + listed.stderr
+
+
+def test_tc2212_the_two_settings_are_declared_after_the_key_with_their_defaults():
+    env = env_template()
+    lines = env.splitlines()
+    key = lines.index("WALL_DEVPC_LINK_PUBKEY=")
+    follow = lines.index("%s=%s" % (C["followSetting"], C["followDefault"]))
+    gate = lines.index("%s=%s" % (C["gateSetting"], C["gateDefault"]))
+    assert key < follow < gate
+    follow_text = comment_above(env, C["followSetting"])
+    gate_text = comment_above(env, C["gateSetting"])
+    for text in (follow_text, gate_text):
+        assert "config.wall.psd1" in text and "default" in text.lower()
+    assert "follow" in follow_text.lower()
+    assert "acceptance test" in gate_text and "coordinator" in gate_text and "present: false" in gate_text
 
 
 # ── TC-1969..TC-1972, TC-2210, TC-2211: the I/O shell, as a process ─────────

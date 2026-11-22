@@ -583,42 +583,67 @@ GATE_RIGHT = "root:wall-devpc 640"
 PUBLICATION_RIGHT = "wall-sensors:wall-devpc 2750"
 
 
+def gate_path(tmp_path):
+    """Where run_block puts the gate file: the block's one substitution for it."""
+    return tmp_path / "etc-wall-panel" / "devpc-link.json"
+
+
 def run_block(tmp_path, *, pubkey=KEY, stat_out="wall-devpc:wall-sensors 2750", reader_ok=True, exists=True,
-              send_presence="false", gate_stat=GATE_RIGHT, gate_reader_ok=True, gate_install_ok=True,
-              publication_stat=PUBLICATION_RIGHT, publication_reader_ok=True):
+              send_presence="false", gate_stat=GATE_RIGHT, gate_reader_ok=True, gate_fail=None,
+              gate_rm_fails=False, gate_seed=None, publication_stat=PUBLICATION_RIGHT, publication_reader_ok=True):
     """Run firstboot's REAL devpc-link block under bash with every system
-    command a recording stub. stat answers per path (None = it fails);
-    runuser succeeds or fails per path; atomic_install (defined at the top of
-    firstboot, outside the block) records its arguments and keeps the bytes
-    it was handed in tmp_path/gate-installed."""
+    command a recording stub. The gate file's path is moved into tmp_path
+    (gate_path) and the file persists between runs, as on a panel; gate_seed
+    puts an earlier run's bytes there first. stat answers per path (None = it
+    fails); runuser succeeds or fails per path; atomic_install (defined at the
+    top of firstboot, outside the block) records its arguments and copies the
+    source onto its target only when it succeeds: a failing one changes nothing
+    at the destination, as the real one does. gate_fail makes one step of the
+    gate's write fail: mktemp, printf (its temporary cannot be created) or
+    atomic_install; gate_rm_fails makes `rm` of the gate file fail (the file
+    stays, as an immutable one would)."""
     calls = tmp_path / "calls"
     keys = tmp_path / "keys"
     conf = tmp_path / "tmpfiles"
-    installed = tmp_path / "gate-installed"
+    gate = gate_path(tmp_path)
     keys.mkdir(exist_ok=True)
     conf.mkdir(exist_ok=True)
-    for stale in (calls, installed):
-        if stale.exists():
-            stale.unlink()
+    gate.parent.mkdir(exist_ok=True)
+    if calls.exists():
+        calls.unlink()
+    if gate_seed is not None:
+        gate.write_bytes(gate_seed)
     rec = 'printf "%s\\n" "{kind} $*" >> "' + calls.as_posix() + '"'
     text = devpc_block().replace("/etc/tmpfiles.d/wall-devpc.conf", (conf / "wall-devpc.conf").as_posix())
     text = text.replace(C["authorizedKeysPath"], (keys / "authorized_keys").as_posix())
+    assert text.count(C["gateFile"]) >= 4, "the block no longer names the gate file where the rig expects"
+    text = text.replace(C["gateFile"], gate.as_posix())
 
     def answer(value):
         return 'printf "%%s\\n" "%s"' % value if value is not None else "return 1"
 
     stat_stub = ('stat() { %s; case "$3" in %s) %s ;; %s) %s ;; *) %s ;; esac; }'
-                 % (rec.format(kind="stat"), C["gateFile"], answer(gate_stat), C["publicationDir"],
+                 % (rec.format(kind="stat"), gate.as_posix(), answer(gate_stat), C["publicationDir"],
                     answer(publication_stat), answer(stat_out)))
     runuser_stub = ('runuser() { %s; case "$*" in *%s*) return %d ;; *%s*) return %d ;; *) return %d ;; esac; }'
-                    % (rec.format(kind="runuser"), C["gateFile"], 0 if gate_reader_ok else 1,
+                    % (rec.format(kind="runuser"), gate.as_posix(), 0 if gate_reader_ok else 1,
                        C["publicationDir"], 0 if publication_reader_ok else 1, 0 if reader_ok else 1))
-    atomic_stub = ('atomic_install() { %s; cp "$1" "%s"; return %d; }'
-                   % (rec.format(kind="atomic_install"), installed.as_posix(), 0 if gate_install_ok else 1))
-    # The gate's temporary lands in tmp_path, so its removal can be asserted.
-    gate_tmp = tmp_path / "gate-tmp"
-    mktemp_stub = 'mktemp() { %s; : > "%s"; printf "%%s\\n" "%s"; }' % (
-        rec.format(kind="mktemp"), gate_tmp.as_posix(), gate_tmp.as_posix())
+    atomic_stub = ('atomic_install() { %s; %s; }'
+                   % (rec.format(kind="atomic_install"),
+                      "return 1" if gate_fail == "atomic_install" else 'cp "$1" "$2"'))
+    # The gate's temporary lands in tmp_path, so its removal can be asserted;
+    # for a failing printf it is named inside a directory that does not exist.
+    gate_tmp = tmp_path / "no-such-dir" / "gate-tmp" if gate_fail == "printf" else tmp_path / "gate-tmp"
+    if gate_fail == "mktemp":
+        mktemp_stub = 'mktemp() { %s; return 1; }' % rec.format(kind="mktemp")
+    elif gate_fail == "printf":
+        mktemp_stub = 'mktemp() { %s; printf "%%s\\n" "%s"; }' % (rec.format(kind="mktemp"), gate_tmp.as_posix())
+    else:
+        assert gate_fail in (None, "atomic_install"), gate_fail
+        mktemp_stub = 'mktemp() { %s; : > "%s"; printf "%%s\\n" "%s"; }' % (
+            rec.format(kind="mktemp"), gate_tmp.as_posix(), gate_tmp.as_posix())
+    rm_stub = ('rm() { case "$*" in *%s*) %s; return 1 ;; esac; command rm "$@"; }'
+               % (gate.as_posix(), rec.format(kind="rm"))) if gate_rm_fails else ""
     script = "\n".join([
         "set -euo pipefail",
         'PAYLOAD="{}"'.format(WALL.as_posix()),
@@ -640,6 +665,7 @@ def run_block(tmp_path, *, pubkey=KEY, stat_out="wall-devpc:wall-sensors 2750", 
         runuser_stub,
         atomic_stub,
         mktemp_stub,
+        rm_stub,
         'pkill() { %s; return 1; }' % rec.format(kind="pkill"),
         text,
         "echo BLOCK-DONE",
@@ -771,18 +797,22 @@ def test_tc1978_the_run_directory_is_checked_by_stat_and_as_the_reader(tmp_path,
 @pytest.mark.parametrize("pubkey", [KEY, "", None], ids=["a key", "empty", "unset"])
 @pytest.mark.parametrize("send", ["false", "true"])
 def test_tc2202_the_gate_file_is_written_on_every_run_whatever_the_key(tmp_path, pubkey, send):
-    done, calls, _keys, _conf = run_block(tmp_path, pubkey=pubkey, send_presence=send)
+    other = "true" if send == "false" else "false"
+    gate = gate_path(tmp_path)
+    done, calls, _keys, _conf = run_block(tmp_path, pubkey=pubkey, send_presence=send,
+                                          gate_seed=FIXTURE["knobs"]["gateFileBytes"][other].encode("ascii"))
     _ok(done)
-    installed = tmp_path / "gate-installed"
-    assert installed.read_bytes() == FIXTURE["knobs"]["gateFileBytes"][send].encode("ascii")
+    # An earlier run's gate (the other value) is replaced by exactly this run's bytes.
+    assert gate.read_bytes() == FIXTURE["knobs"]["gateFileBytes"][send].encode("ascii")
     [call] = [c for c in calls if c.startswith("atomic_install ")]
     source, target, owner, group, mode = call.split()[1:]
-    assert (target, owner, group, mode) == (C["gateFile"], C["gateFileOwner"], C["gateFileGroup"],
+    # The target is C["gateFile"] in the block (TC-2209), moved into tmp_path here.
+    assert (target, owner, group, mode) == (gate.as_posix(), C["gateFileOwner"], C["gateFileGroup"],
                                             C["gateFileMode"])
     assert source == (tmp_path / "gate-tmp").as_posix()           # mktemp's file, handed over
     assert not Path(source).exists()                               # and removed afterwards
-    assert "stat -c %U:%G %a " + C["gateFile"] in calls
-    assert "runuser -u wall-devpc -- test -r " + C["gateFile"] in calls
+    assert "stat -c %U:%G %a " + gate.as_posix() in calls
+    assert "runuser -u wall-devpc -- test -r " + gate.as_posix() in calls
     # After the group exists: the account part of the block runs first.
     group_made = max(i for i, c in enumerate(calls) if c.startswith(("getent group wall-devpc", "groupadd")))
     assert group_made < calls.index(call)
@@ -799,16 +829,64 @@ def test_tc2202_the_gate_file_is_written_on_every_run_whatever_the_key(tmp_path,
     ({"gate_stat": "root:wall-devpc 644"}, "not root:wall-devpc 640"),
     ({"gate_stat": "wall-devpc:wall-devpc 640"}, "not root:wall-devpc 640"),
     ({"gate_stat": None}, "is 'missing'"),
-    ({"gate_reader_ok": False}, "the wall-devpc account cannot read " + C["gateFile"]),
-    ({"gate_install_ok": False}, "could not write " + C["gateFile"]),
+    ({"gate_reader_ok": False}, "the wall-devpc account cannot read <gate>"),
+    ({"gate_fail": "atomic_install"}, "could not write <gate>"),
 ])
 def test_tc2202_a_wrong_gate_file_fails_the_step(tmp_path, kwargs, problem):
     done, calls, keys, _conf = run_block(tmp_path, **kwargs)
     _ok(done)
+    problem = problem.replace("<gate>", gate_path(tmp_path).as_posix())
     failures = _failures(calls)
     assert failures and all(f.startswith("fail_step SR-193: ") for f in failures), failures
     assert any(problem in f for f in failures), failures
     assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"   # the rest of the block still runs
+
+
+OPEN_GATE = FIXTURE["knobs"]["gateFileBytes"]["true"].encode("ascii")
+
+
+@needs_bash
+@pytest.mark.parametrize("fail", ["mktemp", "printf", "atomic_install"])
+@pytest.mark.parametrize("send", ["false", "true", "yes"])
+def test_tc2202_a_failed_write_closes_the_gate_an_earlier_run_opened(tmp_path, send, fail):
+    """Review fix round 1: an earlier run left sendPresence true; this run's
+    write fails at any step. The old file must go (a missing gate is closed),
+    the step fails, and nothing reports a file this run did not write."""
+    gate = gate_path(tmp_path)
+    done, calls, keys, _conf = run_block(tmp_path, send_presence=send, gate_fail=fail, gate_seed=OPEN_GATE)
+    _ok(done)
+    assert not gate.exists()
+    [failure] = _failures(calls)
+    assert failure.startswith("fail_step SR-193: could not write " + gate.as_posix()), failure
+    rendered = "true" if send == "true" else "false"
+    said = [line for line in done.stdout.splitlines() if "SR-193: WALL_DEVPC_SEND_PRESENCE=" in line]
+    assert said == ["[wall-firstboot] SR-193: WALL_DEVPC_SEND_PRESENCE=%s: the presence gate is off "
+                    "(gate file could not be written; removed)" % rendered], done.stdout
+    # The checks describe only a file this run wrote: none ran, none claimed success.
+    assert not [c for c in calls if c.startswith(("stat ", "runuser ")) and gate.as_posix() in c], calls
+    assert "%s is root:wall-devpc 640" % gate.as_posix() not in done.stdout
+    assert "can read %s" % gate.as_posix() not in done.stdout
+    assert "COULD NOT BE CLOSED" not in done.stderr
+    assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"   # the rest of the block still runs
+
+
+@needs_bash
+def test_tc2202_a_gate_that_cannot_be_removed_either_is_said_loudly_and_fails_the_step(tmp_path):
+    gate = gate_path(tmp_path)
+    done, calls, keys, _conf = run_block(tmp_path, send_presence="false", gate_fail="atomic_install",
+                                          gate_seed=OPEN_GATE, gate_rm_fails=True)
+    _ok(done)
+    assert gate.read_bytes() == OPEN_GATE                          # the rig's rm refused, as an immutable file would
+    assert "rm -f " + gate.as_posix() in calls
+    loud = [line for line in done.stderr.splitlines() if "THE PRESENCE GATE COULD NOT BE CLOSED" in line]
+    assert len(loud) == 1 and gate.as_posix() in loud[0], done.stderr
+    failures = _failures(calls)
+    assert len(failures) == 2 and all(f.startswith("fail_step SR-193: ") for f in failures), failures
+    assert "could not write " + gate.as_posix() in failures[0]
+    assert "the presence gate could not be closed" in failures[1]
+    assert "(gate file could not be written; removed)" not in done.stdout
+    assert not [c for c in calls if c.startswith(("stat ", "runuser ")) and gate.as_posix() in c], calls
+    assert keys.read_text() == C["authorizedKeysPrefix"] + KEY + "\n"
 
 
 @needs_bash

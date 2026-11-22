@@ -3426,29 +3426,46 @@ case "$WALL_DEVPC_SEND_PRESENCE" in
     true) _devpc_send=true ;;
     *) _devpc_send=false ;;
 esac
+# THE GATE FAILS CLOSED (review fix round 1). A write that fails must not leave
+# an earlier run's file in place: a panel whose gate was once open would keep
+# sending its presence while this run asked for false. So on any failure the
+# old file is removed (a missing gate reads as closed, C5); if even that fails,
+# one loud line says the gate could not be closed. The stat and reader checks
+# describe only a file this run wrote, never a leftover.
 _devpc_gate_tmp=
+_devpc_gate_written=
 if _devpc_gate_tmp=$(mktemp) \
         && printf '{"schemaVersion":1,"sendPresence":%s}\n' "$_devpc_send" >"$_devpc_gate_tmp" \
         && atomic_install "$_devpc_gate_tmp" /etc/wall-panel/devpc-link.json root wall-devpc 0640; then
+    _devpc_gate_written=1
     if [ "$_devpc_send" = true ]; then
         log "SR-193: WALL_DEVPC_SEND_PRESENCE=true: the presence gate is OPEN; the link sends the PC this panel's own presence, which holds the PC's screens on and wakes them"
     else
         log "SR-193: WALL_DEVPC_SEND_PRESENCE=false: the presence gate is closed; the link always sends present: false and the PC's screens follow Windows' own timer"
     fi
 else
-    devpc_gate_failed "could not write /etc/wall-panel/devpc-link.json; the link reads a missing gate as closed"
+    rm -f /etc/wall-panel/devpc-link.json >/dev/null 2>&1 || true
+    devpc_gate_failed "could not write /etc/wall-panel/devpc-link.json; the old file is removed, and the link reads a missing gate as closed"
+    if [ -e /etc/wall-panel/devpc-link.json ] || [ -L /etc/wall-panel/devpc-link.json ]; then
+        warn "SR-193: THE PRESENCE GATE COULD NOT BE CLOSED: /etc/wall-panel/devpc-link.json could be neither written nor removed, so the link may still send the PC this panel's presence from an earlier run's file; remove it by hand"
+        devpc_gate_failed "the presence gate could not be closed: /etc/wall-panel/devpc-link.json is still there"
+    else
+        log "SR-193: WALL_DEVPC_SEND_PRESENCE=$_devpc_send: the presence gate is off (gate file could not be written; removed)"
+    fi
 fi
 [ -z "$_devpc_gate_tmp" ] || rm -f "$_devpc_gate_tmp" || true
-_devpc_gate_found="$(stat -c '%U:%G %a' /etc/wall-panel/devpc-link.json 2>/dev/null || echo missing)"
-if [ "$_devpc_gate_found" = "root:wall-devpc 640" ]; then
-    log "SR-193: /etc/wall-panel/devpc-link.json is root:wall-devpc 640"
-else
-    devpc_gate_failed "/etc/wall-panel/devpc-link.json is '$_devpc_gate_found', not root:wall-devpc 640; the link would read the presence gate as closed"
-fi
-if runuser -u wall-devpc -- test -r /etc/wall-panel/devpc-link.json >/dev/null 2>&1; then
-    log "SR-193: the link's account can read /etc/wall-panel/devpc-link.json"
-else
-    devpc_gate_failed "the wall-devpc account cannot read /etc/wall-panel/devpc-link.json; the link would read the presence gate as closed"
+if [ -n "$_devpc_gate_written" ]; then
+    _devpc_gate_found="$(stat -c '%U:%G %a' /etc/wall-panel/devpc-link.json 2>/dev/null || echo missing)"
+    if [ "$_devpc_gate_found" = "root:wall-devpc 640" ]; then
+        log "SR-193: /etc/wall-panel/devpc-link.json is root:wall-devpc 640"
+    else
+        devpc_gate_failed "/etc/wall-panel/devpc-link.json is '$_devpc_gate_found', not root:wall-devpc 640; the link would read the presence gate as closed"
+    fi
+    if runuser -u wall-devpc -- test -r /etc/wall-panel/devpc-link.json >/dev/null 2>&1; then
+        log "SR-193: the link's account can read /etc/wall-panel/devpc-link.json"
+    else
+        devpc_gate_failed "the wall-devpc account cannot read /etc/wall-panel/devpc-link.json; the link would read the presence gate as closed"
+    fi
 fi
 _devpc_publication="$(stat -c '%U:%G %a' /run/wall-local-presence 2>/dev/null || echo missing)"
 if [ "$_devpc_publication" = "wall-sensors:wall-devpc 2750" ]; then
@@ -3524,7 +3541,7 @@ if [ "$_devpc_end_sessions" = 1 ]; then
     log "SR-189: the link key changed or was withdrawn; any running wall-devpc session was told to end"
 fi
 unset -f devpc_withdraw_key devpc_gate_failed devpc_publication_failed
-unset _devpc_dir _devpc_keys _devpc_end_sessions _devpc_send _devpc_gate_tmp _devpc_gate_found _devpc_publication
+unset _devpc_dir _devpc_keys _devpc_end_sessions _devpc_send _devpc_gate_tmp _devpc_gate_written _devpc_gate_found _devpc_publication
 # END devpc-link
 
 # ── 9. done — but only if it IS done ─────────────────────────────────────────

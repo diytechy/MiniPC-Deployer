@@ -12,6 +12,19 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-22 - the Antigravity source, hub half, BUILT on branch `antigravity-rings-2026-11-22` (not merged, not deployed).**
+HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`, Owner rulings D1-D5; the panel half is OfficeWallNaglight `CameraOpt` (merge `28c5bff`).
+- **Built:** provisioner row `agy` (Google's 1.5.14 tarball, SHA-512 checked against Google's manifest, SHA-256 + size pinned; `/usr/local/bin/agy`);
+  `homehub-antigravity-usage.service`/`.timer` + `antigravity_usage_collect.py` (agy every 5 min, the feeder's sandbox + `~/.gemini`);
+  the feeder's `antigravity` source (five gauges by bucket id, three providers, stamped with the collector's read);
+  the ring derivation's three slots; `gauge_login.py login antigravity`; `ai-cli-status.sh`. Spine: SR-197, LLR-1730..1736, TC-2240..2246, IF-093; SR-081, LLR-1121, TC-1193, IF-013 amended.
+- **Gemini stays** (D5): reader, units and manifest rows untouched; switching it off is HomeHub's `AI_USAGE_SOURCES` edit.
+- **Fix round 1 (two reviews, MERGE AFTER FIXES):** a dead login is counted once per collector RUN (the last counted stamp kept in the schedule) and confirmed only after 3 consecutive distinct `auth` runs spanning 900 s, any `ok`/`error` run resetting it; the manifest's version check is anchored on a path boundary; a near-future collector stamp is clamped.
+- **Fix round 2 (Sol MERGE AFTER FIXES, Sonnet MERGE):** the observation identity is the collector's ORIGINAL stamp (a near-future stamp is clamped only as a time), so a run stamped ahead of the clock is counted once; an `auth` run is checked against Google's OAuth token endpoint and becomes an `error` when that is unreachable or 5xx; `gauge_login status` reads Antigravity DEAD only on the CONFIRMED line (`unavailable`, "sign-in failing, not yet confirmed", before it).
+- **Fix round 3:** with the Antigravity login file GONE, `status` reads `owed` until the feeder confirms an authentication failure, then `DEAD` (the menu asks); the unconfirmed note names no rule.
+- **Observed since:** agy refreshed and rewrote its token inside the same hardened transient unit, 13:48:44 on 2026-11-22 (62 min after sign-in; SUCCESS, 0 tokens, no stderr).
+- **Not proven:** the login's lifetime; the installed production unit (only a transient copy has run); agy's output during an OAuth/network outage (unmeasured; the streak rule bounds a false dead login); `agy --version` through the managed wrapper on the hub; the Claude+GPT pool's separateness (not probed).
+
 **2026-11-22, 09:45-11:40 CST - the office PC link proven end to end; release `bf7f019` (transaction `b9a9e250`) visually accepted by the Owner and CLEANED UP.**
 - **Proven live:**
   - The walk-in wake at 09:45:08: `wall-devpc-link` journalled `panelPresence true sent`, and the PC's screens were

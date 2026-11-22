@@ -285,6 +285,21 @@ from `/usr/local/bin/<name>` by a recorded, reversible activation. Gemini's
 private Node runtime lives in the same root-owned prefix and is never linked
 into `/usr/local/bin`.
 
+**`agy`, the Antigravity CLI (2026-11-22, SR-197).** Row `agy`, needed by
+`source:antigravity`: Google's own pinned tarball for 1.5.14
+(`…/antigravity-cli/1.5.14-5302690847260672/linux-x64/cli_linux_x64.tar.gz`,
+the url Google's updater manifest names), a `member` install of its one file
+`antigravity`. The link is named after the KEY, so `/usr/local/bin/agy` is a
+link to a wrapper that runs `antigravity` and exports
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`; the binary is root-owned, so agy's
+self-updater could not replace it anyway. The pin was taken by downloading the
+tarball (as data, never run on the dev PC), checking its SHA-512 against the
+one Google's manifest publishes (`83311d3f…7ea5bff9`: it matched), and recording
+its SHA-256 and size; the manifest's hashes are otherwise trust-on-first-pin.
+The `#agy#` template lines render into agy's wrapper only, so they did not
+change any other key's wrapper and `WRAPPER_REV` stayed 1 (a bump would have
+reinstalled every CLI on the box for byte-identical wrappers).
+
 ```
 provision-ai-clis.sh --install-units    # copy the two unit files (0644) + daemon-reload; enables nothing
 provision-ai-clis.sh --schedule        # installs the units first, then: what first boot / a deploy calls: no network, returns at once
@@ -332,9 +347,9 @@ sudo python3 .../gauge_login.py login <source>                   # one sign-in, 
 From the dev PC: HomeHub `RefreshGaugeLogins.cmd` (runs the above over `ssh -t`).
 The files are not executable on the hub: always run them through `python3`.
 
-* **Sources:** `claude`, `claude2`, `codex`, `gemini`, `opencode`, `google-health`
-  (alias `weight`), plus `myair` and `tracker-sheet`, which have no tool-run
-  sign-in and print their manual step.
+* **Sources:** `claude`, `claude2`, `codex`, `antigravity` (alias `agy`), `gemini`,
+  `opencode`, `google-health` (alias `weight`), plus `myair` and `tracker-sheet`,
+  which have no tool-run sign-in and print their manual step.
 * **States:** `live`, `DEAD` (the feeder printed an authentication failure for it, or
   the Claude file is blanked, or its refresh token is past its deadline), `unavailable`
   (no gauge live but NO authentication failure: a throttle, network error or bad reply;
@@ -367,6 +382,31 @@ The files are not executable on the hub: always run them through `python3`.
   with the gauge lines it saw. A first run showing UNAVAILABLE with no
   authentication failure reads `NOT YET VERIFIED` (the vendor did not answer; re-run
   `status` in a few minutes), not FAIL.
+* **Antigravity** (`login antigravity`, 2026-11-22). agy has no `login`
+  subcommand: its first interactive run signs in. The tool runs
+  `/usr/local/bin/agy` as the account with the collector's environment
+  (`AGY_CLI_DISABLE_AUTO_UPDATE=true`, `AGY_CLI_HIDE_ACCOUNT_INFO=true`) in the
+  collector's state directory `/var/lib/homehub-ai-antigravity` (falling back to
+  the home before setup has made it), and first prints what you will see, from
+  the hub's real sign-in of 2026-11-22: "Select login method" (choose 1, Google
+  OAuth); a link to open and a code to paste back; a colour-scheme screen
+  (Enter); "Terms of Service & Data Use" with the data-sharing box
+  **pre-ticked** (untick it: Enter, then Down, Right to Done, Enter); "Do you
+  trust the contents of this project?" (choose "No, exit": the login is already
+  saved, and the hub needs no trust). It then checks the login file exists
+  (`~/.gemini/antigravity-cli/antigravity-oauth-token`; there is **no knob**:
+  agy decides where its login lives), starts `homehub-antigravity-usage.service`
+  and waits for it (it prints `outcome=auth` if agy is still not signed in), and
+  then takes the feeder's verdict like every source: one of the five
+  `ai-usage-antigravity*` gauges `live posted`. `status` reads `owed` without the
+  login file, and **`DEAD` only on the feeder's CONFIRMED line**: before that an
+  Antigravity authentication failure reads `unavailable` ("sign-in failing,
+  not yet confirmed"), because one agy run cannot tell a dead login from an
+  outage and the menu must not ask for a sign-in nobody needs (every other
+  source still reads `DEAD` on its first authentication line). A login file
+  that is GONE reads `owed` on a first setup, but `DEAD` once the feeder has
+  confirmed an authentication failure (agy may delete its own token when Google
+  refuses a refresh), so the menu offers the sign-in.
 * **The menu asks only about `DEAD` and `DUE SOON`** (default No). `owed` and
   `unavailable` sources are listed with how to sign one in by name. Ctrl+C aborts
   cleanly (exit 130, "aborted - nothing verified").

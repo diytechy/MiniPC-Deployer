@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -306,6 +307,31 @@ def _real_rows():
     return rows
 
 
+def _version_token_in_url(version, url):
+    """True when `version` is a WHOLE token of the url's PATH: after `/`, `-` or `_`
+    (optionally with a `v`), and before `/`, `-`, `_` or the end. So agy's
+    `/1.5.14-5302690847260672/` and codex's `/rust-v0.154.0/` count, while `11.5.14`,
+    `1.5.140`, `1.5.14.2` or a version that is only in the host do not."""
+    path = urllib.parse.urlsplit(url).path
+    return re.search(r"(?:^|[/_-])v?%s(?=[/_-]|$)" % re.escape(version), path) is not None
+
+
+def test_the_version_token_must_stand_on_a_boundary_of_the_url_path_tc2246():
+    good = [("1.5.14", "https://h.test/cli/1.5.14-5302690847260672/linux-x64/cli.tar.gz"),
+            ("1.5.14", "https://h.test/cli/1.5.14/cli.tar.gz"),
+            ("0.154.0", "https://h.test/download/rust-v0.154.0/codex.tar.gz"),
+            ("22.20.0", "https://h.test/dist/v22.20.0/node-v22.20.0-linux-x64.tar.xz")]
+    bad = [("1.5.14", "https://h.test/cli/11.5.14/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/1.5.140/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/1.5.14.2/cli.tar.gz"),
+           ("1.5.14", "https://h.test/cli/x1.5.14/cli.tar.gz"),
+           ("1.5.14", "https://1.5.14.h.test/cli/latest/cli.tar.gz")]
+    for version, url in good:
+        assert _version_token_in_url(version, url), url
+    for version, url in bad:
+        assert not _version_token_in_url(version, url), url
+
+
 def _feeder_sources():
     spec = importlib.util.spec_from_file_location("ai_usage_feeder_prov", REPO / "stack" / "ai-usage" / "ai_usage_feeder.py")
     mod = importlib.util.module_from_spec(spec)
@@ -316,14 +342,14 @@ def _feeder_sources():
 
 def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     rows = _real_rows()
-    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "gemini", "node"]
+    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "gemini", "node", "agy"]
     sources = _feeder_sources()
     text = REAL_MANIFEST.read_text()
     assert "http://" not in text
     for r in rows:
         assert r["url"].startswith("https://")
         assert re.fullmatch(r"[0-9a-f]{64}", r["sha256"]) and r["size_bytes"].isdigit()
-        assert r["version"] in r["url"], r["key"]
+        assert _version_token_in_url(r["version"], r["url"]), r["key"]
         assert re.fullmatch(r["version_regex"], r["version"]), r["key"]
         assert r["kind"] in ("file", "tar", "zip", "nodetar") and r["tree"] in ("whole", "member")
         for tok in r["needed_by"].split(","):
@@ -339,6 +365,72 @@ def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     assert by["gemini"]["entry"] == "gemini.js"
     assert "baseline" in by["opencode"]["url"]
     assert by["node"]["needed_by"] == "required-by:gemini"
+
+
+def test_the_agy_row_is_googles_pinned_1_5_14_tarball_tc2246():
+    """SR-197 / LLR-1736. The url and the SHA-512 are Google's own updater manifest's
+    (antigravity-cli-auto-updater .../manifests/linux_amd64.json, read 2026-11-22). The
+    SHA-256 and the size were taken from that download after its SHA-512 matched the
+    published one; the version token in the url carries a build suffix."""
+    agy = {r["key"]: r for r in _real_rows()}["agy"]
+    assert agy["version"] == "1.5.14" and agy["needed_by"] == "source:antigravity"
+    assert agy["url"] == ("https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+                          "1.5.14-5302690847260672/linux-x64/cli_linux_x64.tar.gz")
+    assert "/1.5.14-5302690847260672/" in agy["url"]
+    assert agy["sha256"] == "d58386322d2073e96b33f7cc32b4e9ae2db6228f58440369725967b2de48c7b5"
+    assert agy["size_bytes"] == "101195950"
+    assert (agy["kind"], agy["tree"], agy["inventory"], agy["entry"]) == ("tar", "member", "antigravity", "antigravity")
+    # A dynamically linked glibc x86-64 ELF (its program headers name ld-linux-x86-64.so.2).
+    assert agy["target"] == "linux-x86_64-glibc" and agy["requires"] == "-"
+    assert agy["version_cmd"] == "--version"
+
+
+def _agy(lab, version="1.5.14"):
+    data = _tar_bytes({"antigravity": _script(f'echo "{version}"'), "not-extracted": b"x"})
+    lab.artifact("agy", version, kind="tar", tree="member", needed_by="source:antigravity",
+                 data=data, inventory="antigravity", entry="antigravity")
+
+
+def test_agy_links_bin_agy_to_a_wrapper_that_runs_the_antigravity_member_tc2246(lab):
+    """The link is named after the KEY (`agy`), not the binary inside (`antigravity`)."""
+    _agy(lab)
+    lab.claude()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="antigravity")
+    cp = lab.run("--run")
+    assert cp.returncode == 0, out(cp)
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy"], "only the source's CLI is installed"
+    ident = lab.wrapper("agy")[0]
+    assert ident.name == f"1.5.14-{lab.rows['agy']['sha256'][:12]}-w1"
+    assert (ident / "antigravity").is_file() and not (ident / "not-extracted").exists()
+    wrapper = (ident / "wrapper" / "agy").read_text()
+    assert "export AGY_CLI_DISABLE_AUTO_UPDATE=true" in wrapper
+    assert wrapper.count("exec ") == 1 and f'exec "{ident}/antigravity" "$@"' in wrapper
+    assert lab.link("agy") == str(ident / "wrapper" / "agy")
+    done = subprocess.run([str(lab.bin / "agy"), "--version"], capture_output=True, text=True, timeout=30)
+    assert done.stdout.strip() == "1.5.14"
+    assert lab.rows["claude"]["url"] not in lab.curl_urls()
+
+
+def test_each_wrapper_carries_only_its_own_keys_lines_tc2246(lab):
+    """Why the agy lines needed no WRAPPER_REV bump: no other key's wrapper changes."""
+    _agy(lab)
+    lab.standard()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    assert lab.run("--run").returncode == 0
+    for key in ("claude", "codex", "opencode", "gemini"):
+        text = (lab.wrapper(key)[0] / "wrapper" / key).read_text()
+        assert "AGY" not in text and "agy" not in text and "antigravity" not in text, key
+    agy = (lab.wrapper("agy")[0] / "wrapper" / "agy").read_text()
+    for foreign in ("DISABLE_AUTOUPDATER", "GEMINI", "OPENCODE"):
+        assert foreign not in agy
+
+
+def test_the_node_is_never_linked_test_still_holds_with_agy_present(lab):
+    _agy(lab)
+    lab.standard()
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    assert lab.run("--run").returncode == 0
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy", "claude", "codex", "gemini", "opencode"]
 
 
 def test_node_is_never_linked_into_the_bin_directory(lab):

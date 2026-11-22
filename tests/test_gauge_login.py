@@ -179,7 +179,7 @@ def test_unavailable_without_an_auth_line_is_not_a_dead_login(tmp_path):
     assert row_of(sb.ctx(), "claude")["state"] == "unavailable"
 
 
-@pytest.mark.parametrize("source", ["claude", "claude2", "codex", "gemini", "opencode"])
+@pytest.mark.parametrize("source", ["claude", "claude2", "codex", "antigravity", "gemini", "opencode"])
 def test_every_usage_sources_authentication_line_is_recognised(source):
     run = gl.parse_invocations(json.dumps({"MESSAGE": auth_failed(source), "_SYSTEMD_INVOCATION_ID": "x",
                                            "__REALTIME_TIMESTAMP": "1"}), gl.USAGE_LINE, gl.CYCLE_END)
@@ -929,3 +929,189 @@ def test_the_same_race_is_handled_for_the_weight_unit(tmp_path, monkeypatch, bef
     _scripted_running(monkeypatch)
     row = row_of(sb.ctx(GAUGE_LOGIN_RETRY_SECONDS="0"), "google-health")
     assert row["state"] == "unknown" and "did not finish" in row["detail"]
+
+
+# ---------------------------------------------------------------- antigravity (SR-197, LLR-1735)
+
+AG = ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=claude,codex,antigravity,opencode"]
+AG_CRED = ".gemini/antigravity-cli/antigravity-oauth-token"
+AG_IDS = [s.key for s in feeder.GAUGE_SPECS if s.source == "antigravity"]
+
+
+def collector_journal(sb, outcome, age=-3):
+    """The collector's own status line, as journalctl -o json gives it."""
+    path = sb.tmp / "antigravity.log"
+    path.write_text(json.dumps({"MESSAGE": "antigravity-usage: outcome=%s detail=x" % outcome,
+                                "_SYSTEMD_INVOCATION_ID": "c1",
+                                "__REALTIME_TIMESTAMP": str(int((NOW - age) * 1e6))}) + "\n", encoding="utf-8")
+    return {"GAUGE_LOGIN_ANTIGRAVITY_LOG": str(path)}
+
+
+def test_antigravity_is_a_usage_source_with_five_gauges_and_no_knob_tc2245(tmp_path):
+    assert gl.KIND["antigravity"] == "usage" and gl.LABELS["antigravity"] == "Antigravity"
+    assert sorted(gl.GAUGES["antigravity"]) == sorted(AG_IDS) and len(AG_IDS) == 5
+    sb = Sandbox(tmp_path, AG)
+    ctx = sb.ctx()
+    assert ctx.cred_path("antigravity") == sb.home.as_posix() + "/" + AG_CRED
+    row = row_of(ctx, "antigravity")
+    assert row["state"] == "owed" and AG_CRED in row["detail"]
+    # off when the source is not listed (Owner ruling D5: gemini and claude2 read `off`)
+    assert row_of(Sandbox(tmp_path / "off", USAGE).ctx(), "antigravity")["state"] == "off"
+
+
+def test_antigravity_is_live_through_any_of_its_three_providers_and_dead_on_its_auth_line_tc2245(tmp_path):
+    sb = Sandbox(tmp_path, AG)
+    sb.write(AG_CRED, "token-" + CANARY_ACCESS)
+    sb.usage_journal({"gauges": [("ai-usage-antigravityargon-weekly", "live"),
+                                 ("ai-usage-antigravity-weekly", "UNAVAILABLE")]})
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "live" and "antigravityargon" in row["detail"]
+    sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS], "extra": [ag_auth(confirmed=True)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+    sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "unavailable"
+    # Its gauges are never claimed by another source, nor another source's by it.
+    assert not gl.key_belongs("antigravity", "ai-usage-gemini-daily")
+    assert not [n for n in gl.ORDER if n != "antigravity" and gl.KIND[n] == "usage"
+                and any(gl.key_belongs(n, k) for k in AG_IDS)]
+
+
+def ag_auth(confirmed):
+    """The feeder's OWN line for an Antigravity auth history (collector observations):
+    3 runs over 600 s is not confirmed, 4 over 900 s is (OBSERVED_AUTH_CONFIRM_*)."""
+    entry = {"auth_since": 1000, "auth_last": 1900 if confirmed else 1600,
+             "auth_attempts": 4 if confirmed else 3, "auth_observed": True}
+    assert feeder.auth_failure_confirmed(entry) is confirmed
+    return "ai-usage: " + feeder.auth_line("antigravity", entry)
+
+
+def test_antigravity_is_dead_only_on_the_confirmed_line_tc2245(tmp_path, monkeypatch, capsys):
+    """Fix round 2: one unconfirmed auth run must not read DEAD (and so must not make the
+    menu ask for a sign-in); the CONFIRMED line does."""
+    sb = Sandbox(tmp_path, AG)
+    sb.write(AG_CRED, "token-" + CANARY_ACCESS)
+    unavailable = [(k, "UNAVAILABLE") for k in AG_IDS]
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=False)]})
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "unavailable" and "sign-in failing, not yet confirmed" in row["detail"], row
+    assert "15 min" not in row["detail"] and "3 consecutive" not in row["detail"], "the note names no rule"
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    assert gl.cmd_menu(sb.ctx()) == 0
+    assert not [p for p in asked if "antigravity now (" in p], asked
+    assert "antigravity" in capsys.readouterr().out.split("Not asked about")[1]
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=True)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+    # A removed login file confirms by the house rule; its CONFIRMED line is DEAD too.
+    removed = {"auth_since": 1000, "auth_last": 1600, "auth_attempts": 2}
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", removed)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+
+
+def test_a_login_file_that_is_actually_gone_reads_owed_until_confirmed_then_dead_tc2245(
+        tmp_path, monkeypatch, capsys):
+    """Fix round 3: agy may delete its own token when Google refuses a refresh. With the
+    file ABSENT the row is `owed` (not asked) until the feeder CONFIRMS, then DEAD (asked)."""
+    sb = Sandbox(tmp_path, AG)
+    assert not (sb.home / AG_CRED).exists()
+    unavailable = [(k, "UNAVAILABLE") for k in AG_IDS]
+    # No evidence at all: a first setup.
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "owed" and AG_CRED in row["detail"]
+    # The feeder's own lines for the removed-login evidence (the house rule, per read).
+    before = {"auth_since": 1000, "auth_last": 1300, "auth_attempts": 6}
+    after = {"auth_since": 1000, "auth_last": 1600, "auth_attempts": 11}
+    assert not feeder.auth_failure_confirmed(before) and feeder.auth_failure_confirmed(after)
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", before)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "owed"
+    sb.usage_journal({"gauges": unavailable, "extra": ["ai-usage: " + feeder.auth_line("antigravity", after)]})
+    row = row_of(sb.ctx(), "antigravity")
+    assert row["state"] == "DEAD" and "login file is gone" in row["detail"], row
+    # ...and the menu now offers the sign-in.
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    assert gl.cmd_menu(sb.ctx()) == 0
+    assert [p for p in asked if "Sign in antigravity now (DEAD)" in p], asked
+    # The confirmation of a collector streak counts the same way.
+    sb.usage_journal({"gauges": unavailable, "extra": [ag_auth(confirmed=True)]})
+    assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
+
+
+def test_other_sources_stay_dead_on_their_first_authentication_line_tc2245(tmp_path):
+    sb = Sandbox(tmp_path, USAGE)
+    sb.claude_cred()
+    unconfirmed = {"auth_since": 100, "auth_last": 160, "auth_attempts": 2}
+    assert not feeder.auth_failure_confirmed(unconfirmed)
+    sb.usage_journal({"gauges": [("ai-usage-claude-weekly", "UNAVAILABLE")],
+                      "extra": ["ai-usage: " + feeder.auth_line("claude", unconfirmed)]})
+    assert row_of(sb.ctx(), "claude")["state"] == "DEAD"
+    assert gl.DEAD_ONLY_WHEN_CONFIRMED == ("antigravity",)
+
+
+def test_the_antigravity_signin_runs_agy_as_the_account_with_the_collectors_controls_tc2245(tmp_path):
+    sb = Sandbox(tmp_path, AG)
+    argv = gl.cli_login_argv(sb.ctx(GAUGE_LOGIN_RUNAS="runuser -u alice --"), "antigravity")
+    assert argv[:4] == ["runuser", "-u", "alice", "--"]
+    assert "HOME=" + sb.home.as_posix() in argv and "PATH=/usr/local/bin:/usr/bin:/bin" in argv
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE=true" in argv and "AGY_CLI_HIDE_ACCOUNT_INFO=true" in argv
+    assert argv[-1] == "cd /var/lib/homehub-ai-antigravity 2>/dev/null || cd ~; exec /usr/local/bin/agy"
+    # The pre-note: the screens as measured at the real sign-in, 2026-11-22.
+    intro = gl.INTRO["antigravity"]
+    for words in ("Select login method", "choose 1, Google OAuth", "paste it back", "colour-scheme",
+                  "PRE-TICKED", "untick it with Enter, then Down, Right to Done, Enter", "No, exit"):
+        assert words in intro, words
+
+
+def test_an_antigravity_signin_passes_through_the_collector_then_the_feeder_tc2245(tmp_path, monkeypatch, capsys):
+    sb = Sandbox(tmp_path, AG)
+    ran = []
+
+    def signin(argv, timeout=0):
+        ran.append(argv)
+        sb.write(AG_CRED, "token-" + CANARY_ACCESS)            # what agy's sign-in leaves
+        return 0
+
+    monkeypatch.setattr(gl, "spawn_interactive", signin)
+    started = []
+    real_run_quiet = gl.run_quiet
+    monkeypatch.setattr(gl, "run_quiet", lambda cmd, timeout=30: (started.append(cmd), real_run_quiet(cmd, timeout))[1])
+    sb.usage_journal({"gauges": [("ai-usage-antigravity-weekly", "live"),
+                                 ("ai-usage-antigravity-session", "live")], "age": -5})
+    rc = gl.login_one(sb.ctx(**collector_journal(sb, "ok")), "antigravity")
+    out = capsys.readouterr().out
+    assert rc == 0 and "RESULT: PASS" in out, out
+    assert "Antigravity collector: outcome=ok" in out
+    assert "ai-usage-antigravity-weekly live posted" in out
+    assert ran and ran[0][-1].endswith("exec /usr/local/bin/agy")
+    # The collector is started (and waited for) BEFORE the feeder is asked.
+    collector_at = [i for i, c in enumerate(started) if c[-1:] == ["homehub-antigravity-usage.service"]]
+    feeder_at = [i for i, c in enumerate(started) if c[-1:] == ["homehub-ai-usage.service"]]
+    assert collector_at and feeder_at and collector_at[0] < feeder_at[0], started
+    assert "--no-block" not in started[collector_at[0]]
+    assert CANARY_ACCESS not in out
+
+
+def test_an_antigravity_signin_that_did_not_take_fails_tc2245(tmp_path, monkeypatch, capsys):
+    sb = Sandbox(tmp_path, AG)
+    monkeypatch.setattr(gl, "spawn_interactive", lambda argv, timeout=0: 0)   # saved nothing
+    rc = gl.login_one(sb.ctx(), "antigravity")
+    out = capsys.readouterr().out
+    assert rc == 1 and "no login file" in out and "RESULT: FAIL" in out
+    # A file, but agy itself says it is not signed in: the collector's verdict fails it.
+    sb2 = Sandbox(tmp_path / "b", AG)
+    monkeypatch.setattr(gl, "spawn_interactive",
+                        lambda argv, timeout=0: (sb2.write(AG_CRED, "stale"), 0)[1])
+    sb2.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS], "age": -5,
+                       "extra": [auth_failed("antigravity")]})
+    rc = gl.login_one(sb2.ctx(**collector_journal(sb2, "auth")), "antigravity")
+    out = capsys.readouterr().out
+    assert rc == 1 and "agy says it is not signed in" in out and "RESULT: FAIL" in out
+
+
+def test_agy_is_an_alias_and_status_lists_antigravity_in_order_tc2245(tmp_path):
+    assert gl.ALIASES["agy"] == "antigravity"
+    sb = Sandbox(tmp_path, AG)
+    data = json.loads(run_cli(sb, "status", "--json").stdout)
+    assert [r["source"] for r in data] == gl.ORDER
+    assert gl.ORDER.index("codex") < gl.ORDER.index("antigravity") < gl.ORDER.index("gemini")
+    assert next(r for r in data if r["source"] == "antigravity")["state"] == "owed"

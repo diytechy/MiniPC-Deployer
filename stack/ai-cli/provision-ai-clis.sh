@@ -49,8 +49,13 @@ if [ "${AI_CLIS_TEST:-}" != 1 ]; then
     unset AI_CLIS_DIE_AT AI_CLIS_FAIL_SAVE_AT AI_CLIS_FAIL_RESTORE AI_CLIS_FAIL_REMOVE AI_CLIS_HOLD_IN_LOCK AI_CLIS_HOLD_AFTER_ARM AI_CLIS_FAIL_FSYNC_BIN_AT AI_CLIS_FSYNC_LOG
 fi
 
-# Bump on ANY change to wrapper.template: it is part of every install identity,
-# so a changed wrapper is a new install and an old directory is never trusted.
+# Bump on ANY change to wrapper.template that changes what an EXISTING key's
+# wrapper renders to: it is part of every install identity, so a changed wrapper
+# is a new install and an old directory is never trusted. Lines for a NEW key
+# (`#agy#`, 2026-11-22) render into that key's wrapper alone, whose identity is
+# new anyway, so they are not a bump: bumping would re-download and relink every
+# CLI already on the box for a byte-identical wrapper. tests/test_provision_ai_clis.py
+# asserts each key's wrapper carries only its own lines.
 WRAPPER_REV=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

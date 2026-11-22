@@ -111,7 +111,9 @@ def test_fixture_byte_identical_tc1223():
 # non-empty regular file. The 64-row fixture is the camera hierarchy with the
 # link absent and does not change.
 
-DEVPC_FIXTURE = json.loads((ROOT / "tests/fixtures/devpc-link-v1.json").read_text(encoding="utf-8"))
+# The office PC link's shared fixture (v2 since 2026-11-21; v1's is deleted):
+# only its authorized_keys prefix and path are read here, unchanged from v1.
+DEVPC_FIXTURE = json.loads((ROOT / "tests/fixtures/devpc-link-v2.json").read_text(encoding="utf-8"))
 KEY_LINE = DEVPC_FIXTURE["constants"]["authorizedKeysPrefix"] + "ssh-ed25519 " + "A" * 68 + " devpc-link\n"
 NOTHING_CONFIGURED = {"schemaVersion": 2, "cameraEnabled": False, "cameraConsentVersion": 0,
                       "presenceFace": False, "presenceMotion": False, "faceLoginEnabled": False,

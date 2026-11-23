@@ -142,8 +142,11 @@ FUTURE_TOLERANCE_MS = 1000       # how far ahead of the panel's clock a stamp ma
 PANEL_PRESENCE_HEARTBEAT_MS = 15000
 
 # ── the shell's timers (seconds; tests shorten them) ──
-PUBLICATION_POLL_S = 1.0
-SELECT_TIMEOUT_S = 0.25
+# 0.1 s since 2026-11-22 (was 1.0): a change in the panel's presence is sent within
+# about one poll. The select must wake at least as often, or it caps the poll at its
+# own timeout. The evaluation reads two small files; at 10/s that costs nothing.
+PUBLICATION_POLL_S = 0.1
+SELECT_TIMEOUT_S = 0.05
 PING_INTERVAL_S = 30.0
 SILENCE_TIMEOUT_S = 90.0
 REPLACE_WAIT_S = 3.0             # for the replaced instance to let go of the lock

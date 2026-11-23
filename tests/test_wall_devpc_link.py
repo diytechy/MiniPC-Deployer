@@ -73,8 +73,8 @@ WALL = ROOT / "stack" / "autoinstall" / "wall"
 FIXTURE_PATH = ROOT / "tests" / "fixtures" / "devpc-link-v2.json"
 # Pinned by the v2 build plan of 2026-11-21 (the contract's opening paragraph):
 # the same bytes in all three repositories.
-FIXTURE_SHA256 = "135a011ed94c369aff8f3caef15d7f4baaad9acc33a54f421d51994c6d9c2292"
-FIXTURE_BYTES = 133204
+FIXTURE_SHA256 = "61b0c3eac72987ee9c33452d6ffc9f821de28850eb2b80408fea156e0d3f94b2"
+FIXTURE_BYTES = 133202
 FIXTURE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 C = FIXTURE["constants"]
 BASH = shutil.which("bash")

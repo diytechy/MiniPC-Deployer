@@ -12,6 +12,22 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-22 evening - faster hand-off from the panel to the office PC: MERGED (`4c80ff2`), RELEASED 18:31 CST (transaction `90dcfb114e7442e99614a44694137b58`, with OfficeWallNaglight `c2ef418`), at the Owner's request.**
+- **What:** `wall-devpc-link.py` evaluates the panel's own presence every 100 ms (`PUBLICATION_POLL_S`, was 1.0 s),
+  with `SELECT_TIMEOUT_S` 0.05 (was 0.25) so the select does not cap the poll. The shared contract fixture
+  `tests/fixtures/devpc-link-v2.json` now says `publicationPollMs` 100 and `publicationWriteMs` 200 (the sensor
+  service's side), byte-identical in all three repos: 133202 bytes, sha256 `61b0c3ea...`. SR-190, LLR-1702, IF-092
+  and TC-1961 re-pinned.
+- **Why:** measured at a walk-in at 18:01, the link noticed the panel's "present" 0.61 s after it was published.
+- **Evidence:** `tests/test_wall_devpc_link.py` 246 passed (18 Linux-only skipped) on Windows and 263 passed
+  under WSL (one failure there is git's safe.directory for the WSL user on the mode check, which passes on
+  Windows); `validate_config.py` passes; Codex gpt-6.1-sol low: round 1 NO-GO (a missed pin in
+  OfficeWallNaglight's Node suite), round 2 GO. System manifest built from `4c80ff2` with `--wall-env-sha256
+  065a2e7b...` and `--camera-configured true` (133 files); the deploy rebooted the panel and preserved `wall.env`.
+- **Live after:** the link program on the panel hashes `76ed13c2...` (the merge's); publish to link 67-75 ms
+  (was ~0.6 s); the link uses 0.36 % of a core. **Not yet measured:** a full walk-in end to end.
+- **Owed:** the Owner's glance at the panel, then `--cleanup 90dcfb114e7442e99614a44694137b58`.
+
 **2026-11-22 - the Antigravity source, hub half: MERGED (`e148dc5`), DEPLOYED to the hub 15:22-15:26 CST, and ACCEPTED by the Owner.**
 HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md` (Owner rulings D1-D5, release record at the top); the panel half is OfficeWallNaglight `CameraOpt` (merge `28c5bff`).
 - **Deployed by the runbook pattern:** the hub matched `55aeb2e` beforehand; backup `/var/backups/homehub-antigravity-20261122-152239`.

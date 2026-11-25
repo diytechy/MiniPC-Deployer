@@ -64,6 +64,7 @@ import time
 # which is a different release lane and goes stale on its own schedule.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bus_source                                                  # noqa: E402
+import wall_capture                                                # noqa: E402
 import pcm_frame                                                   # noqa: E402
 from visualizer import VisualizerTelemetry                         # noqa: E402
 
@@ -88,6 +89,10 @@ TELEMETRY_FILE = RUNTIME_DIR + "/bus-telemetry.json"
 SOCKET_FILE = RUNTIME_DIR + "/pcm.sock"
 CAPTURE_PCM = "bus_monitor"
 ARECORD = "/usr/bin/arecord"
+# No block for this long and the capture is closed and opened again
+# (2026-11-25): a live `arecord` that stops delivering is otherwise never
+# replaced, and the document freezes. See wall_capture.py.
+STALL_SECONDS = 5.0
 # 5 Hz, matching the document this one replaces. The renderer polls at 4 Hz, so
 # publishing faster would be work nobody reads.
 PUBLISH_INTERVAL = 0.2
@@ -386,105 +391,50 @@ class PcmServer:
             pass
 
 
-class BusCapture:
+class BusCapture(wall_capture.ArecordStream):
     """`arecord` on `bus_monitor`, restarted with backoff, generation-fenced.
 
-    THE SAME SHAPE AS THE DETECTOR'S CAPTURE, deliberately: a child `arecord`
-    reading raw blocks on stdout is the pattern already proven on this panel,
-    and it keeps the ALSA open in a process that can die without taking the
-    service with it.
+    THE SAME SHAPE AS THE DETECTOR'S CAPTURE, deliberately, and since 2026-11-25
+    literally the same code: a child `arecord` reading raw blocks on stdout is
+    the pattern already proven on this panel, and it keeps the ALSA open in a
+    process that can die without taking the service with it. The shared stream
+    adds what this class never had: a read that ends when the child goes quiet
+    (`stalled`) or the service stops, instead of blocking until systemd kills it.
 
-    Implements: SR-041, LLR-950.
+    THE GENERATION IS THE FENCE. Every reopen bumps it, so a consumer that is
+    holding a window from before a mode change, a suspend, a stall or a capture
+    failure can tell that its samples belong to a different capture rather than
+    to a gap in this one.
+
+    close() keeps terra's order (review round 1, finding 2): terminate, THEN
+    read what the child had already written to stderr -- reading a live, silent
+    pipe first blocks forever. It lives in wall_capture.ArecordStream.close now.
+
+    Implements: SR-041, LLR-950, LLR-1752.
     """
 
-    def __init__(self, pcm=CAPTURE_PCM, arecord=ARECORD):
+    def __init__(self, pcm=CAPTURE_PCM, arecord=ARECORD, stall_seconds=STALL_SECONDS):
         self.pcm = pcm
         self.arecord = arecord
-        self.process = None
-        # THE GENERATION IS THE FENCE. Every reopen bumps it, so a consumer that
-        # is holding a window from before a mode change, a suspend or a capture
-        # failure can tell that its samples belong to a different capture rather
-        # than to a gap in this one.
-        self.generation = 0
-
-    @property
-    def alive(self):
-        return self.process is not None and self.process.poll() is None
+        super().__init__(
+            [arecord, "-D", pcm, "-f", "S16_LE",
+             "-r", str(bus_source.BUS_RATE), "-c", str(bus_source.BUS_CHANNELS),
+             "-q", "-t", "raw", "--period-size", str(bus_source.BUS_PERIOD_FRAMES),
+             "--buffer-size", str(8 * bus_source.BUS_PERIOD_FRAMES)],
+            bus_source.BUS_BLOCK_BYTES, stall_seconds)
 
     def open(self):
         """Start one capture child. Returns False if it could not be started."""
-        self.close()
-        try:
-            self.process = subprocess.Popen(
-                [self.arecord, "-D", self.pcm, "-f", "S16_LE",
-                 "-r", str(bus_source.BUS_RATE), "-c", str(bus_source.BUS_CHANNELS),
-                 "-q", "-t", "raw", "--period-size", str(bus_source.BUS_PERIOD_FRAMES),
-                 "--buffer-size", str(8 * bus_source.BUS_PERIOD_FRAMES)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        except OSError as exc:
-            self.process = None
-            log("capture %s could not start: %s" % (self.pcm, exc))
-            return False
-        self.generation += 1
-        return True
-
-    def read_block(self):
-        """One whole period, or None when the capture has ended."""
-        if self.process is None or self.process.stdout is None:
-            return None
-        raw = self.process.stdout.read(bus_source.BUS_BLOCK_BYTES)
-        if not raw or len(raw) < bus_source.BUS_BLOCK_BYTES:
-            return None
-        return raw
+        if super().open():
+            return True
+        log("capture %s could not start: %s" % (self.pcm, self.open_error))
+        return False
 
     def close(self):
-        """End the capture child, bounded, and always reap it.
-
-        THE ORDER IS THE WHOLE FIX (terra, review round 1, finding 2). The first
-        version drained the child's stderr BEFORE terminating it, copying the
-        amplifier detector's pattern out of the one context where it is safe:
-        the detector only ever drains after its read loop has already broken, so
-        the child is gone and the pipe is at EOF. Here `close()` is also called
-        on service stop and on a mode change, with `arecord` running and quiet --
-        and `read(2048)` on a live, silent pipe blocks until it has 2048 bytes or
-        EOF, which is to say forever. systemd would have killed the control
-        group after its stop timeout on every single stop.
-
-        So: terminate first, which closes the pipe from the other end, THEN
-        drain what the child had already written, with the wait bounded and a
-        kill behind it. ALSA reports open failures on the child's stderr, so the
-        drain still has to happen -- discarding it would make a bad PCM
-        completely silent in the journal while the service reported itself
-        active.
-        """
-        if self.process is None:
-            return
-        process, self.process = self.process, None
-        try:
-            process.terminate()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            try:
-                process.kill()
-                process.wait(timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        try:
-            if process.stderr is not None:
-                message = process.stderr.read(2048).decode("utf-8", "replace").strip()
-                if message:
-                    log("capture %s: %s" % (self.pcm, message.splitlines()[0]))
-        except (OSError, ValueError):
-            pass
-        for closer in (process.stdout, process.stderr):
-            try:
-                if closer is not None:
-                    closer.close()
-            except OSError:
-                pass
+        """End the capture child, bounded, always reaped; report its stderr."""
+        message = super().close()
+        if message:
+            log("capture %s: %s" % (self.pcm, message.splitlines()[0]))
 
 
 def resolve_uids(names):
@@ -576,9 +526,9 @@ class Service:
                     backoff = min(backoff * 2, 8.0)
                     continue
                 backoff = 1.0
-                self._pump()
+                ended = self._pump()
                 self.capture.close()
-                self._go_unavailable("the capture ended")
+                self._go_unavailable(ended or "the capture ended")
         finally:
             self.capture.close()
             self.server.stop()
@@ -586,16 +536,26 @@ class Service:
         return 0
 
     def _pump(self):
-        """Read blocks until the capture ends, publishing and serving as we go."""
+        """Read blocks until the capture ends, publishing and serving as we go.
+
+        Returns the reason it ended when that is worth a different journal line
+        than "the capture ended", else None.
+        """
         self.pending = b""
         self.telemetry.reset()
         last_publish = 0.0
         while not self.stopping.is_set():
             if current_mode(self.mode_path) != "bus":
                 return
-            block = self.capture.read_block()
+            block = self.capture.read_block(self.stopping)
             if block is None:
-                return
+                if getattr(self.capture, "end_reason", None) == wall_capture.END_STALLED:
+                    # A live child that stopped delivering. The run loop reopens
+                    # at once; `unavailable` is published, and logged once per
+                    # episode by _go_unavailable's state-change rule.
+                    return ("the capture stalled (no block for %.0fs); reopening"
+                            % self.capture.stall_seconds)
+                return None
             self._serve_pcm(block)
             self.pending = (self.pending + block)[-bus_source.WINDOW_FRAMES
                                                   * bus_source.BUS_CHANNELS

@@ -347,8 +347,14 @@ def service(tmp_path):
             self.generation += 1
             return True
 
-        def read_block(self):
-            return self.blocks.pop(0) if self.blocks else None
+        end_reason = None
+        stall_seconds = 5.0
+
+        def read_block(self, stopping=None):
+            if self.blocks:
+                return self.blocks.pop(0)
+            self.end_reason = "eof"
+            return None
 
         def close(self):
             self.closed += 1
@@ -716,3 +722,45 @@ def test_dropping_every_stream_closes_the_socket_and_the_buffer_sr041(tmp_path):
         client.close()
     finally:
         server.stop()
+
+
+# --- the capture stall watchdog (2026-11-25; LLR-1752) ------------------------
+
+def test_a_stalled_capture_publishes_unavailable_and_is_reopened_llr1752(service, monkeypatch):
+    """On 2026-11-25 this service's `arecord` went quiet while alive and the
+    document froze for eight hours. A stall now ends the pump, publishes
+    `unavailable` with its own reason, and the run loop opens a new capture."""
+    module = service["module"]
+    instance = service["service"]
+    capture = service["capture"]
+    logged = []
+    monkeypatch.setattr(module, "log", logged.append)
+    stalls = {"left": 2}
+
+    def read_block(stopping=None):
+        if stalls["left"]:
+            stalls["left"] -= 1
+            capture.end_reason = "stalled"
+            return None
+        instance.stop()
+        capture.end_reason = "stopped"
+        return None
+
+    capture.read_block = read_block
+    assert instance.run() == 0
+    assert capture.opened == 3, "reopened after each stall"
+    document = json.loads(read(service["document"]))
+    assert document["state"] == "unavailable"
+    stalled_lines = [line for line in logged if "stalled" in line]
+    assert len(stalled_lines) == 1, logged   # once per episode, not per reopen
+
+
+def test_the_visualizer_reads_through_the_shared_capture_llr1752():
+    """BusCapture is the shared stream with the visualizer's own arecord line,
+    so it inherits the stall end and the stop-aware read."""
+    module = load_script("panel-bus-visualizer")
+    capture = module.BusCapture(pcm="bus_monitor", arecord="/usr/bin/arecord")
+    assert isinstance(capture, module.wall_capture.ArecordStream)
+    assert capture.argv[:3] == ["/usr/bin/arecord", "-D", "bus_monitor"]
+    assert capture.block_bytes == bus_source.BUS_BLOCK_BYTES
+    assert capture.stall_seconds == module.STALL_SECONDS

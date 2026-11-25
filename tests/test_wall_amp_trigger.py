@@ -857,3 +857,196 @@ def test_an_out_of_band_tone_does_not_light_a_displayed_band_llr015():
         assert bands[top] < reference[top] / 2.0, (
             "a %g Hz tone lit the 5.2 kHz band at %.3f against the real tone's "
             "%.3f" % (hz, bands[top], reference[top]))
+
+
+# --- the capture stall watchdog (2026-11-25; LLR-1751) ------------------------
+#
+# On 2026-11-25 the detector's `arecord` stopped delivering while staying alive,
+# and the relay stayed OFF for ten hours with music playing: `Level` only ever
+# replaced a child that EXITED. These drive `Level._run` synchronously through a
+# scripted stream factory and a stop event that records every wait, so the reopen
+# policy is pinned without a sound card or a clock. The stream mechanics
+# themselves are tests/test_wall_capture.py, against real child processes.
+
+class _ScriptedStream:
+    """One scripted capture: open result, blocks to hand out, how it ends."""
+
+    def __init__(self, module, opens=True, blocks=0, end="stalled",
+                 open_error=None, on_end=None, message=None):
+        self.module = module
+        self.opens = opens
+        self.remaining = blocks
+        self.end = end
+        self.open_error = open_error
+        self.on_end = on_end
+        self.message = message
+        self.end_reason = None
+        self.last_data = 100.0
+        self.closed = 0
+
+    def open(self):
+        return self.opens
+
+    def read_block(self, stopping=None):
+        if self.remaining > 0:
+            self.remaining -= 1
+            return b"\0" * self.module.BLOCK_BYTES
+        self.end_reason = self.end
+        if self.on_end is not None:
+            self.on_end()
+        return None
+
+    def close(self):
+        self.closed += 1
+        return self.message
+
+
+class _RecordingStop:
+    """threading.Event's surface; records waits, sets itself when told."""
+
+    def __init__(self):
+        self.flag = False
+        self.waits = []
+
+    def is_set(self):
+        return self.flag
+
+    def set(self):
+        self.flag = True
+
+    def wait(self, seconds=None):
+        self.waits.append(seconds)
+        return self.flag
+
+
+def _scripted_level(module, monkeypatch, scripts):
+    logged = []
+    monkeypatch.setattr(module, "log", logged.append)
+    made = []
+
+    def factory(pcm):
+        stream = scripts.pop(0)
+        made.append(stream)
+        return stream
+
+    level = module.Level("speaker_tap", 0.0, stream_factory=factory)
+    level._stop = _RecordingStop()
+    return level, logged, made
+
+
+def test_a_stalled_capture_is_reopened_and_said_once_llr1751(monkeypatch):
+    """THE FIX. A child that stops delivering is closed and reopened after a
+    short pause that does not grow; the journal gets one line when the episode
+    starts and one when blocks flow again, however many reopens it took."""
+    module = load_module()
+    scripts = []
+    level, logged, made = _scripted_level(module, monkeypatch, scripts)
+    scripts.extend([
+        _ScriptedStream(module, blocks=1, end=module.wall_capture.END_STALLED),
+        _ScriptedStream(module, blocks=0, end=module.wall_capture.END_STALLED),
+        _ScriptedStream(module, blocks=0, end=module.wall_capture.END_STALLED),
+        _ScriptedStream(module, blocks=2, end=module.wall_capture.END_STOPPED,
+                        on_end=level._stop.set),
+    ])
+    level._run()
+
+    assert len(made) == 4 and all(stream.closed == 1 for stream in made)
+    assert level.reopens == 3
+    assert level._stop.waits == [module.STALL_REOPEN_PAUSE_SECONDS] * 3
+    started = [line for line in logged if "no block for" in line]
+    recovered = [line for line in logged if "delivering again" in line]
+    assert len(started) == 1 and "speaker_tap" in started[0]
+    assert len(recovered) == 1 and "after 3 reopen(s)" in recovered[0]
+    assert level.alive is False and level.dbfs == -120.0
+
+
+def test_a_capture_that_will_not_open_still_backs_off_to_eight_seconds_llr1751(monkeypatch):
+    """Item 25's budget is untouched: open failures double 1, 2, 4, 8, 8."""
+    import errno as errno_module
+    module = load_module()
+    scripts = []
+    level, logged, _ = _scripted_level(module, monkeypatch, scripts)
+    failure = OSError(errno_module.EACCES, "denied")
+    scripts.extend(_ScriptedStream(module, opens=False, open_error=failure)
+                   for _ in range(5))
+
+    original_wait = level._stop.wait
+
+    def wait(seconds=None):
+        result = original_wait(seconds)
+        if len(level._stop.waits) == 5:
+            level._stop.set()
+        return result
+
+    level._stop.wait = wait
+    level._run()
+    assert level._stop.waits == [1.0, 2.0, 4.0, 8.0, 8.0]
+    assert level.capture_state == "down" and level.reopens == 0
+    assert sum("denied" in line for line in logged) == 5
+
+
+def test_a_child_that_exits_is_reported_and_backed_off_not_counted_as_a_stall_llr1751(monkeypatch):
+    """An exit is the old path: its stderr line is logged and the backoff runs.
+    Only a LIVE silent child is a stall."""
+    module = load_module()
+    scripts = []
+    level, logged, _ = _scripted_level(module, monkeypatch, scripts)
+    scripts.extend([
+        _ScriptedStream(module, blocks=1, end=module.wall_capture.END_EOF,
+                        message="arecord: main:850: audio open error: Device or resource busy"),
+        _ScriptedStream(module, blocks=0, end=module.wall_capture.END_STOPPED,
+                        on_end=level._stop.set),
+    ])
+    level._run()
+    assert level.reopens == 0
+    assert level._stop.waits == [1.0]
+    assert any("audio open error" in line for line in logged)
+    assert not any("no block for" in line for line in logged)
+
+
+def test_the_stall_reopen_window_is_tunable_and_clamped_llr1751(monkeypatch):
+    for raw, expected in (("12", 12.0), ("0.5", 2.0), ("100000", 600.0), ("nan", 5.0)):
+        monkeypatch.setenv("WALL_AMP_STALL_REOPEN_SECONDS", raw)
+        assert load_module().STALL_REOPEN_SECONDS == expected, raw
+
+
+def test_the_telemetry_says_what_the_capture_is_doing_llr1751(tmp_path):
+    """Additive fields, schema unchanged: `valid: false` alone could not tell a
+    quiet tap from a reader being reopened, and that cost a morning."""
+    import json
+    module = load_module()
+
+    class Stalled:
+        pcm = "speaker_tap"
+        alive = True
+        stale = True
+        dbfs = -120.0
+        peak = 0.0
+        bands = [0.0] * len(module.BUS_BANDS_HZ)
+        updated = 0.0
+        capture_state = "stalled"
+        reopens = 4
+
+    path = tmp_path / "bus-telemetry.json"
+    module.publish_bus_telemetry(Stalled(), False, path=str(path))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["schema"] == 1 and document["valid"] is False
+    assert document["capture"] == "stalled" and document["reopens"] == 4
+    module.publish_bus_telemetry(None, False, path=str(path))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["capture"] == "absent" and document["reopens"] == 0
+
+
+def test_the_detector_reads_through_the_shared_capture_with_its_own_shape_llr1751():
+    """The real factory: the detector's arecord line, its block size, and the
+    tunable stall window -- and the shared module installed beside it."""
+    module = load_module()
+    stream = module._arecord_stream("speaker_tap")
+    assert stream.argv == ["/usr/bin/arecord", "-D", "speaker_tap", "-f", "S16_LE",
+                           "-r", "48000", "-c", "2", "-q", "-t", "raw"]
+    assert stream.block_bytes == module.BLOCK_BYTES
+    assert stream.stall_seconds == module.STALL_REOPEN_SECONDS
+    firstboot = (WALL / "wall-firstboot.sh").read_text(encoding="utf-8")
+    loop = next(line for line in firstboot.splitlines()
+                if line.startswith("for _f in ") and "panel-amp-trigger.py" in line)
+    assert "wall_capture.py" in loop.replace(";", " ").split()

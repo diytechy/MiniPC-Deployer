@@ -12,6 +12,22 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-24 evening - Sleep B step R1: REAL NIGHT SLEEP LIVE on the wall panel from 20:21 CST (live config only; no release).** The Owner chose it (HomeHub open-items D18) after four note-only nights.
+- **What:** the panel's `/etc/wall-panel/wall.env`: `NIGHT_SLEEP` observe -> suspend (the only value changed, asserted),
+  and its sleep comments replaced by this repo's `wall.env.example` text. sha256 `065a2e7b...` ->
+  `7e87e329c1fa851222ef9e3365ff27a9c2cc2415a8acae16d28c325f811aff64`; backup `wall.env.before-r1-20261124`. Then
+  `systemctl restart wall-firstboot.service` (rc 0, hash unchanged): `kiosk.env` `NIGHT_SLEEP=suspend`, journal
+  "Sleep B: NIGHT_SLEEP=suspend - after 60 min of absence in 22:00-06:55 ... RTC wake at 06:55", `mem_sleep` deep.
+  **The next system manifest needs `--wall-env-sha256 7e87e329...`.** Record: HomeHub `scripts/deploy/PANEL_RELEASE.md`.
+- **Template:** `wall.env.example` now says why the legacy `SLEEP_MODE=suspend` never suspended a panel with a
+  presence wake source: `suspend_now` asks `wall-sensor-power-policy.py`, KEEP_AWAKE=true keeps the CPU awake. The
+  live panel had carried `SLEEP_MODE=suspend` since at least 2026-09-11, which is why the Owner believed real sleep
+  was already on; `run_night_sleep` never asks that policy. `NIGHT_SLEEP` stays `observe` here (the fresh-install
+  default); this panel's value is HomeHub `config.wall.psd1`'s (`suspend`). Tests reading the template: 1328 passed,
+  25 skipped; `validate_config.py` passes.
+- **Not proven:** suspend and resume on this firmware, the RTC firing at 06:55, the camera and network after resume
+  (HomeHub design section 14). The first live night is read on 2026-11-25.
+
 **2026-11-22 evening - faster hand-off from the panel to the office PC: MERGED (`4c80ff2`), RELEASED 18:31 CST (transaction `90dcfb114e7442e99614a44694137b58`, with OfficeWallNaglight `c2ef418`), at the Owner's request.**
 - **What:** `wall-devpc-link.py` evaluates the panel's own presence every 100 ms (`PUBLICATION_POLL_S`, was 1.0 s),
   with `SELECT_TIMEOUT_S` 0.05 (was 0.25) so the select does not cap the poll. The shared contract fixture

@@ -218,6 +218,49 @@ The honest ledger of what has and has not been exercised is
 
 ## Runtime flows
 
+### Recovering a silently spinning alsaloop (SR-082, LLR-1760, LLR-1761, LLR-1762, LLR-1763)
+
+The guard reads the child's output while a separate monitor samples `/proc`
+about once a second. The default window is 10 seconds. `--spin-seconds 0`
+leaves only the output monitor active.
+
+```mermaid
+sequenceDiagram
+    participant Unit as systemd unit
+    participant Guard as wall-alsaloop-guard
+    participant Child as alsaloop
+    participant Monitor as Spin monitor
+    participant Proc as Linux /proc
+    Note over Guard,Monitor: SR-082, LLR-1760, LLR-1761, LLR-1762, LLR-1763
+    Unit->>Guard: Start guard
+    Guard->>Child: Spawn child with output pipe
+    par Output and exit handling
+        Child-->>Guard: Output lines as available
+    and Spin detection when enabled
+        loop About once per second while child runs
+            Monitor->>Proc: Read CPU ticks and voluntary switches
+            alt Reading missing or counters regress
+                Monitor->>Monitor: Clear sample window
+            else Full window at 75% CPU or higher with frozen switches
+                Monitor->>Monitor: Mark spin and log it
+                Monitor->>Child: SIGTERM
+                opt Child still alive after the grace period
+                    Monitor->>Child: SIGKILL
+                end
+            end
+        end
+    end
+    Child-->>Guard: Exit and pipe EOF
+    Guard->>Monitor: Stop monitoring this child
+    opt Spin verdict
+        alt Desktop S/PDIF with --respawn
+            Guard->>Guard: Wait on existing backoff and relaunch
+        else Other guard units
+            Guard-->>Unit: Exit 1
+        end
+    end
+```
+
 ### Sure beside Actual and the nightly logical ledger dump (SR-060, SR-065, LLR-1040, LLR-1045)
 
 Sure is on by default per Owner direction 2026-10-09, switched by

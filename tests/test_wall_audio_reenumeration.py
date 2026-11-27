@@ -8,12 +8,15 @@ alsaloop recover loop.
 """
 
 import importlib.util
+import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -562,3 +565,326 @@ def test_only_the_external_source_leg_respawns_inside_the_guard_sr082():
     for name in users:
         if name != SPDIF_UNIT:
             assert "--respawn" not in _exec_start_argv(name), name
+
+
+# --- spin detection (SR-082, LLR-1760..1763, 2026-11-25) --------------------
+#
+# Measured on the panel 2026-11-25: after an S3 resume the relaunched
+# wall-spdif-in alsaloop spun in poll() for 13 hours, printing nothing, so the
+# guard saw neither an exit nor an error line. The detector reads /proc through
+# injected readers; no test here needs a real spinning process except the
+# POSIX-only end-to-end one.
+
+class _FakeProc:
+    """Scripted /proc: a list of (cpu_ticks, switches) or None per sample."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.i = -1
+
+    def advance(self):
+        self.i += 1
+
+    def cpu(self, pid):
+        step = self.script[self.i]
+        return None if step is None else step[0]
+
+    def switches(self, pid):
+        step = self.script[self.i]
+        return None if step is None else step[1]
+
+
+def _run_detector(guard, script, seconds=10, ticks=100):
+    """Feed one sample per second and return the elapsed second of the verdict."""
+    proc = _FakeProc(script)
+    detector = guard.SpinDetector(seconds, ticks=ticks, read_cpu=proc.cpu,
+                                  read_switches=proc.switches)
+    for second in range(len(script)):
+        proc.advance()
+        if detector.sample(4242, now=float(second)):
+            return second, detector
+    return None, detector
+
+
+def test_spin_detected_when_cpu_saturated_and_no_voluntary_switch_tc2270():
+    """TC-2270: the measured 78% of a core and flat switches count as a spin."""
+    guard = load_guard()
+    script = [(i * 78, 5000) for i in range(30)]
+    second, detector = _run_detector(guard, script)
+    assert second == 10, "fires as soon as a full window has elapsed"
+    assert "0 voluntary switches" in detector.reason
+
+
+def test_cpu_heavy_but_switching_child_is_not_a_spin_tc2270():
+    """TC-2270: a busy child that still sleeps makes voluntary switches."""
+    guard = load_guard()
+    script = [(i * 95, 5000 + i * 90) for i in range(40)]
+    assert _run_detector(guard, script)[0] is None
+
+
+def test_idle_blocked_child_is_not_a_spin_tc2270():
+    """TC-2270: no CPU growth and no switches is a blocked child, not a spin."""
+    guard = load_guard()
+    script = [(100, 5000)] * 40
+    assert _run_detector(guard, script)[0] is None
+
+
+def test_cpu_threshold_includes_75_percent_tc2270():
+    """TC-2270: 75% qualifies with frozen switches and 74% does not."""
+    guard = load_guard()
+    assert _run_detector(guard, [(i * 75, 5000) for i in range(20)])[0] == 10
+    assert _run_detector(guard, [(i * 74, 5000) for i in range(20)])[0] is None
+
+
+def test_regressing_proc_counters_reset_the_window_tc2270():
+    guard = load_guard()
+    script = [(i * 100, 5000) for i in range(10)] + [(1000, 1)]
+    script += [(i * 100, 1) for i in range(11, 21)]
+    assert _run_detector(guard, script)[0] == 20
+
+
+def test_one_switch_in_the_window_clears_a_spin_tc2270():
+    """TC-2270: the switch condition is 'did not increase at all'."""
+    guard = load_guard()
+    script = [(i * 90, 5000 + (1 if i >= 5 else 0)) for i in range(14)]
+    assert _run_detector(guard, script)[0] is None
+    # ...and once the switch leaves the window the spin is seen.
+    longer = [(i * 90, 5000 + (1 if i >= 5 else 0)) for i in range(40)]
+    assert _run_detector(guard, longer)[0] is not None
+
+
+def test_a_disappearing_pid_is_not_a_spin_and_does_not_crash_tc2270():
+    """TC-2270: unreadable /proc mid-window forgets history; a raising reader too."""
+    guard = load_guard()
+    script = [(i * 90, 5000) for i in range(9)] + [None] + \
+             [(i * 90, 5000) for i in range(10, 19)]
+    assert _run_detector(guard, script)[0] is None
+
+    def boom(pid):
+        raise RuntimeError("reader blew up")
+
+    detector = guard.SpinDetector(10, read_cpu=boom, read_switches=boom)
+    assert detector.sample(1, now=0.0) is False
+
+
+def test_real_proc_readers_return_none_for_a_missing_pid_tc2270():
+    """TC-2270: the real readers fail soft (Windows has no /proc at all)."""
+    guard = load_guard()
+    assert guard.read_cpu_ticks(2 ** 22 + 12345) is None
+    assert guard.read_voluntary_switches(2 ** 22 + 12345) is None
+
+
+def test_proc_readers_parse_cpu_and_only_voluntary_switches_tc2270(monkeypatch):
+    guard = load_guard()
+    files = {
+        "/proc/4242/stat": "4242 (audio ) worker) R" + " 0" * 10 + " 123 456 0\n",
+        "/proc/4242/status": "voluntary_ctxt_switches:\t17\nnonvoluntary_ctxt_switches:\t5\n",
+    }
+    monkeypatch.setattr(guard, "open", lambda path, *_args, **_kwargs: io.StringIO(files[path]),
+                        raising=False)
+    assert guard.read_cpu_ticks(4242) == 579
+    assert guard.read_voluntary_switches(4242) == 17
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc")
+def test_real_proc_readers_parse_this_process_tc2270():
+    """TC-2270: real stat and status for the current process parse to integers."""
+    guard = load_guard()
+    assert isinstance(guard.read_cpu_ticks(os.getpid()), int)
+    assert isinstance(guard.read_voluntary_switches(os.getpid()), int)
+
+
+def test_spin_seconds_zero_disables_detection_tc2270():
+    """TC-2270: --spin-seconds 0 never reports a spin; the flag parses."""
+    guard = load_guard()
+    script = [(i * 100, 5000) for i in range(40)]
+    assert _run_detector(guard, script, seconds=0)[0] is None
+    args = guard.build_parser().parse_args(["--spin-seconds", "0", "--", "x"])
+    assert args.spin_seconds == 0
+    assert guard.build_parser().parse_args(["--", "x"]).spin_seconds == 10
+
+
+@pytest.mark.parametrize("seconds", ["-1", "nan", "inf", "-inf"])
+def test_spin_window_rejects_invalid_durations_tc2270(seconds, capsys):
+    guard = load_guard()
+    with pytest.raises(SystemExit) as error:
+        guard.main(["--spin-seconds=" + seconds, "--", "unused-command"])
+    assert error.value.code == 2
+    assert "spin-seconds" in capsys.readouterr().err
+
+
+class _AlwaysSpin:
+    reason = "cpu 100% over 10s, 0 voluntary switches"
+
+    def __init__(self, seconds):
+        pass
+
+    def sample(self, pid):
+        return True
+
+
+class _NeverSpin(_AlwaysSpin):
+    def sample(self, pid):
+        return False
+
+
+_SLEEPER = "import time\ntime.sleep(2)\nprint('reached deadline')\n"
+
+
+@pytest.mark.parametrize("ignores_term", [False, True], ids=["term", "kill"])
+def test_spin_monitor_signals_child_in_order_tc2271(ignores_term, capsys):
+    """Check SIGTERM and its SIGKILL fallback without wall-clock or OS signals."""
+    guard = load_guard()
+    history = []
+    spun = threading.Event()
+
+    class Child:
+        pid = 4242
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            assert spun.is_set()
+            history.append("SIGTERM")
+            if not ignores_term:
+                self.returncode = -signal.SIGTERM
+
+        def kill(self):
+            history.append("SIGKILL")
+            self.returncode = -9
+
+    class Done:
+        def is_set(self):
+            return False
+
+        def wait(self, seconds):
+            history.append(seconds)
+            return False
+
+    child = Child()
+    guard.monitor_spin(child, _AlwaysSpin(10), Done(), spun)
+    expected = [guard.SPIN_SAMPLE_INTERVAL, "SIGTERM", guard.SPIN_KILL_GRACE]
+    if ignores_term:
+        expected.append("SIGKILL")
+    assert history == expected
+    assert child.poll() == (-9 if ignores_term else -signal.SIGTERM)
+    assert capsys.readouterr().err.count("spinning") == 1
+
+
+def test_a_spin_kills_the_child_and_run_child_returns_one_tc2271(capsys):
+    """TC-2271: kill + one journal line; the same code a tripped cap returns."""
+    guard = load_guard()
+    holder = [None]
+    code = guard.run_child([sys.executable, "-c", _SLEEPER],
+                           guard.ErrorWindow(), holder, spin_seconds=10,
+                           spin_interval=0.05, spin_factory=_AlwaysSpin)
+    assert code == 1
+    assert holder == [None]
+    stderr = capsys.readouterr().err
+    assert "reached deadline" not in stderr
+    lines = [ln for ln in stderr.splitlines() if "spinning" in ln]
+    assert len(lines) == 1
+    assert lines[0].startswith("wall-alsaloop-guard: alsaloop pid ")
+    assert "0 voluntary switches" in lines[0] and lines[0].endswith("killing")
+
+
+def test_a_healthy_child_is_left_alone_and_keeps_its_own_code_tc2271():
+    """TC-2271: no spin verdict, no kill: the child's own exit code passes through."""
+    guard = load_guard()
+    code = guard.run_child(
+        [sys.executable, "-c", "import time,sys; time.sleep(0.5); sys.exit(7)"],
+        guard.ErrorWindow(), [None], spin_seconds=10, spin_interval=0.05,
+        spin_factory=_NeverSpin)
+    assert code == 7
+
+
+def test_spin_detection_off_never_samples_tc2271():
+    """TC-2271: spin_seconds 0 starts no monitor even if the factory would spin."""
+    guard = load_guard()
+    calls = []
+
+    def factory(seconds):
+        calls.append(seconds)
+        return _AlwaysSpin(seconds)
+
+    code = guard.run_child(
+        [sys.executable, "-c", "import time,sys; time.sleep(0.5); sys.exit(7)"],
+        guard.ErrorWindow(), [None], spin_seconds=0, spin_interval=0.05,
+        spin_factory=factory)
+    assert code == 7
+    assert calls == []
+
+
+def test_a_spin_under_respawn_goes_through_the_backoff_and_relaunches_tc2272(monkeypatch):
+    """TC-2272: main routes spinning children through the existing backoff."""
+    guard = load_guard()
+    clock = [0.0]
+    stop = _FakeStop(clock, stop_after_waits=2)
+    codes = []
+    run_child = guard.run_child
+    supervise = guard.supervise
+
+    def run_spinning_child(command, window, holder, stop, *, spin_seconds):
+        assert spin_seconds == 3
+        code = run_child(command, window, holder, stop, spin_seconds=spin_seconds,
+                         spin_interval=0.05, spin_factory=_AlwaysSpin)
+        codes.append(code)
+        return code
+
+    def supervise_with_fake_clock(run_once, backoff, _stop):
+        return supervise(run_once, backoff, stop, monotonic=lambda: clock[0])
+
+    monkeypatch.setattr(guard.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(guard, "run_child", run_spinning_child)
+    monkeypatch.setattr(guard, "supervise", supervise_with_fake_clock)
+    assert guard.main(["--respawn", "--respawn-delays", "1,2", "--spin-seconds", "3",
+                       "--", sys.executable, "-c", _SLEEPER]) == 0
+    assert codes == [1, 1]
+    assert stop.waits == [1, 2]
+
+
+def test_a_spin_without_respawn_is_a_nonzero_exit_for_systemd_tc2272(monkeypatch, capsys):
+    """TC-2272: main returns 1 when a spin kills its child without --respawn."""
+    guard = load_guard()
+    monkeypatch.setattr(guard.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(guard.SpinDetector, "sample", lambda *_: True)
+    assert guard.main(["--", sys.executable, "-c", _SLEEPER]) == 1
+    assert "reached deadline" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc and signals")
+@pytest.mark.parametrize("ignores_term", [False, True], ids=["term", "kill"])
+def test_a_real_busy_loop_is_killed_end_to_end_tc2272(ignores_term):
+    """TC-2272: drive the CLI using real /proc and real Linux processes."""
+    child = (
+        "import signal, time\n"
+        "def on_term(*_):\n"
+        "    print('caught SIGTERM', flush=True)\n"
+        + ("    raise SystemExit(7)\n" if not ignores_term else "    pass\n")
+        + "signal.signal(signal.SIGTERM, on_term)\n"
+        "end = time.monotonic() + 12\n"
+        "while time.monotonic() < end: pass\n"
+        "print('reached deadline', flush=True)\n"
+    )
+    result = subprocess.run([sys.executable, str(GUARD), "--spin-seconds", "3",
+                             "--", sys.executable, "-c", child],
+                            capture_output=True, text=True, timeout=16)
+    assert result.returncode == 1, result.stderr
+    assert result.stderr.count("spinning") == 1
+    assert "caught SIGTERM" in result.stderr
+    assert "reached deadline" not in result.stderr
+
+
+def test_every_guard_unit_gets_detection_without_a_unit_edit_tc2272():
+    """TC-2272: the default is on; no unit disables it or needs a flag."""
+    guard = load_guard()
+    assert guard.DEFAULT_SPIN_SECONDS == 10
+    units = [path.name for path in WALL.glob("*.service")
+             if GUARD.name in path.read_text(encoding="utf-8")]
+    assert SPDIF_UNIT in units
+    for unit in units:
+        argv = _exec_start_argv(unit)
+        assert argv[0].endswith(GUARD.name), unit
+        assert guard.build_parser().parse_args(argv[1:]).spin_seconds == 10, unit

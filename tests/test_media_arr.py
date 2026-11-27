@@ -287,7 +287,7 @@ def test_invalid_drive_is_refused_without_opening_it(media, monkeypatch, capsys,
 
 
 @pytest.mark.parametrize("root", ["/tmp/MediaArr", "/srv/media", "/srv/media/../MediaArr", "/srv/media/Clips",
-                                  "/srv/media/Training", "/srv/media/lost+found", "/srv/media/a/b", "/"])
+                                  "/srv/media/Training", "/srv/media/Frigate", "/srv/media/lost+found", "/srv/media/a/b", "/"])
 def test_unsafe_root_is_refused(media, root):
     with pytest.raises(media.scratch.Refused, match="MEDIA_ARR_DIR"):
         media.media_root({"MEDIA_ARR_DIR": root})
@@ -313,6 +313,7 @@ def test_jellyfin_override_combinations(bash, tmp_path, igpu, mounted, enabled):
     # Videos exists even on the bare root filesystem in the absent-mount cases.
     video_dir.mkdir()
     env = dict(os.environ, STACK_DIR=tmp_path.as_posix(), RENDER_NODE=render.as_posix(), MEDIA_ARR_ENABLED=enabled,
+               FRIGATE_ENABLED="false",
                MEDIA_MOUNT=tmp_path.as_posix(), MEDIA_ARR_VIDEOS_DIR=video_dir.as_posix(),
                MOUNTPOINT_CMD="true" if mounted else "false")
     script = STACK / "provision" / "provision-compose-overrides.sh"

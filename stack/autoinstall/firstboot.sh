@@ -437,13 +437,13 @@ env_value() {
 _compose_profiles="${COMPOSE_PROFILES-$(env_value COMPOSE_PROFILES)}"
 _compose_profiles="$(printf '%s' "$_compose_profiles" | tr -d '[:space:]')"
 case ",$_compose_profiles," in
-    *,media-arr,*|*,'*',*)
-        log "WARN: remove media-arr and wildcard profiles from COMPOSE_PROFILES; MediaArr starts through systemd"
+    *,media-arr,*|*,frigate,*|*,'*',*)
+        log "WARN: remove media-arr, frigate, and wildcard profiles from COMPOSE_PROFILES; those units start through systemd"
         IFS=, read -ra _profiles <<< "$_compose_profiles"
         _safe_profiles=""
         for _profile in "${_profiles[@]}"; do
             case "$_profile" in
-                media-arr|\*|'') ;;
+                media-arr|frigate|\*|'') ;;
                 *) _safe_profiles="${_safe_profiles:+$_safe_profiles,}$_profile" ;;
             esac
         done
@@ -782,15 +782,24 @@ log "mounting storage-map data drives (before compose — bind sources must be r
 bash "$STACK_DIR/provision/provision-mounts.sh" || \
     log "WARN: drive mounting reported a problem — see above"
 
-# Prepare the MediaArr tree before Jellyfin's override and config-volume
-# restore. The service repeats the check before it starts either downloader.
+# Prepare MediaArr first (so project 7107 reserves active Frigate 7108 space),
+# then prepare Frigate (project 7108), before overrides and restore.
 _media_arr_enabled="$(env_value MEDIA_ARR_ENABLED)"
+_frigate_enabled="$(env_value FRIGATE_ENABLED)"
 if [ "$_media_arr_enabled" = true ]; then
     if mountpoint -q /srv/media; then
         python3 "$STACK_DIR/media-arr/homehub_media_arr.py" ensure || \
             log "WARN: MediaArr storage preparation failed; the media unit will check again before starting"
     else
         log "WARN: /srv/media is not mounted; MediaArr will stay stopped"
+    fi
+fi
+if [ "$_frigate_enabled" = true ]; then
+    if mountpoint -q /srv/media; then
+        python3 "$STACK_DIR/frigate/homehub_frigate.py" ensure || \
+            log "WARN: Frigate storage preparation failed; the frigate unit will check again before starting"
+    else
+        log "WARN: /srv/media is not mounted; Frigate will stay stopped"
     fi
 fi
 
@@ -805,8 +814,9 @@ fi
 #   written there too and simply has no VA-API to offer. Do not read "the gate
 #   VM passed" as proof the no-device branch works; that has its own test.
 MEDIA_ARR_ENABLED="${_media_arr_enabled}" MEDIA_ARR_DIR="${MEDIA_ARR_DIR-$(env_value MEDIA_ARR_DIR)}" \
+    FRIGATE_ENABLED="${_frigate_enabled}" \
     bash "$STACK_DIR/provision/provision-compose-overrides.sh" || \
-    log "WARN: could not regenerate Jellyfin's device and mounted-library override"
+    log "WARN: could not regenerate Jellyfin and Frigate compose overrides"
 
 # ── 3d. unpack the wall kiosk site's document root (IF-005 / PKG-1) ──────────
 # `stack/wall-shell/` is empty in the repo by design — the "no product source"
@@ -2032,6 +2042,25 @@ if install -m 0644 "$STACK_DIR/media-arr/homehub-media-arr.service" /etc/systemd
     fi
 else
     log "WARN: could not install homehub-media-arr.service"
+fi
+
+# Install bounded Frigate NVR trial unit after Docker LV work, keeping it
+# enabled whenever FRIGATE_ENABLED=true even if /srv/media is detached.
+if install -m 0644 "$STACK_DIR/frigate/homehub-frigate.service" /etc/systemd/system/; then
+    systemctl daemon-reload || log "WARN: could not reload homehub-frigate.service"
+    if [ "$_frigate_enabled" = true ]; then
+        systemctl enable homehub-frigate.service || \
+            log "WARN: could not enable homehub-frigate.service"
+        if mountpoint -q /srv/media; then
+            systemctl start --no-block homehub-frigate.service || \
+                log "WARN: could not queue homehub-frigate.service"
+        fi
+    else
+        systemctl disable --now homehub-frigate.service || \
+            log "WARN: could not disable and stop homehub-frigate.service"
+    fi
+else
+    log "WARN: could not install homehub-frigate.service"
 fi
 
 # ── 4a-relay. START THE CROSSPLAY RELAY, WHICH THE LOOP ABOVE DID NOT JUDGE ──

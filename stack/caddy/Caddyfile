@@ -620,6 +620,19 @@ nzb.admin.{$DOMAIN} {
     }
 }
 
+nvr.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy frigate:5000
+    }
+    handle {
+        respond "frigate: LAN only" 403
+    }
+}
+
 # ── metrics.admin.<domain> — the hub metrics log's charts (SR-124) ──────────
 # The Owner's ruling 2026-10-26 (HomeHub open-items A79, decision 3.4): a small
 # LAN-only chart page on the hub that reads the log files. It is HEALTH DATA

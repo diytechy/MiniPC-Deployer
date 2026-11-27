@@ -237,9 +237,10 @@ ensure_image "filebackup:${FILEBACKUP_IMAGE_TAG:-local}" "FileBackup" "" \
     --label "homehub.filebackup.contract=$(filebackup_contract)"
 [ "$ONLY_FILEBACKUP" = 0 ] || exit 0
 
-# MediaArr images are public; only its guarded startup contract applies here.
+# MediaArr and Frigate images are public; only their guarded startup contracts apply here.
 case ",$(env_get COMPOSE_PROFILES | tr -d '[:space:]')," in
     *,media-arr,*) die "COMPOSE_PROFILES in ${ENV_FILE##*/} contains 'media-arr'. Remove it and set MEDIA_ARR_ENABLED=true: homehub-media-arr.service owns startup and runs the /srv/media quota guard first." ;;
+    *,frigate,*)   die "COMPOSE_PROFILES in ${ENV_FILE##*/} contains 'frigate'. Remove it and set FRIGATE_ENABLED=true: homehub-frigate.service owns startup and runs the /srv/media project 7108 guard and config renderer first." ;;
 esac
 
 # Sure - the Owner's FORK (SURE_IMAGE, default sure-auroleap:local), built from the

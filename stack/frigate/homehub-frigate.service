@@ -1,0 +1,30 @@
+[Unit]
+Description=Frigate NVR (bounded trial on the identified media drive)
+Wants=docker.service network-online.target
+After=docker.service srv-media.mount network-online.target homehub-firstboot.service homehub-media-arr.service homehub-door-relay.service homehub-camera-relay@livingroom.service homehub-camera-relay@corner.service
+RequiresMountsFor=/srv/media
+BindsTo=srv-media.mount
+ConditionPathIsMountPoint=/srv/media
+AssertPathExists=/opt/homehub/stack/frigate/homehub_frigate.py
+AssertPathExists=/opt/homehub/stack/.env
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/homehub/stack
+RuntimeDirectory=homehub-frigate
+RuntimeDirectoryMode=0700
+ExecCondition=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py enabled
+ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py ensure
+ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py render
+ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py guard
+ExecStartPre=-/usr/bin/docker rm -f frigate
+ExecStart=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py redact-run -- /usr/bin/docker compose --project-directory /opt/homehub/stack --profile frigate up --no-deps --no-log-prefix --exit-code-from frigate frigate
+ExecStop=/usr/bin/docker compose --project-directory /opt/homehub/stack --profile frigate stop --timeout 15 frigate
+ExecStopPost=-/usr/bin/docker rm -f frigate
+Restart=always
+RestartSec=15
+TimeoutStartSec=180
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

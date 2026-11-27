@@ -1459,6 +1459,49 @@ services:
     mem_limit: 1g
     restart: "no"
 
+  # Bounded Frigate NVR trial: systemd owns lifecycle (homehub-frigate.service),
+  # renders runtime config into /run/homehub-frigate, enforces ext4 project 7108
+  # (root:root 0750), and pipes logs through redact-run. Keep frigate out of
+  # COMPOSE_PROFILES; /dev/dri/renderD128 is added via docker-compose.override.yml
+  # only when present as a character device.
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:${FRIGATE_IMAGE_TAG}
+    container_name: frigate
+    profiles: ["frigate"]
+    networks: [admin]
+    ports: ["127.0.0.1:${FRIGATE_PORT}:5000"]
+    environment:
+      TZ: ${TIMEZONE}
+      CONFIG_FILE: /run/homehub-frigate/config.yml
+      LIBVA_DRIVER_NAME: iHD
+    volumes:
+      - frigate_config:/config
+      - type: bind
+        source: /run/homehub-frigate
+        target: /run/homehub-frigate
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FRIGATE_MEDIA_DIR:-/srv/media/Frigate}
+        target: /media/frigate
+        bind:
+          create_host_path: false
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 268435456
+    shm_size: 128m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "1.5"
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 256
+    restart: "no"
+    logging:
+      driver: none
+
   # ── music: Navidrome (Subsonic API — pick any client app) ────────────────────
   navidrome:
     image: deluan/navidrome:${NAVIDROME_IMAGE_TAG}
@@ -2572,6 +2615,8 @@ volumes:
   # UI-configured provider/indexer credentials. Local backup only.
   holyarrs_config:
   sabnzbd_config:
+  # Bounded Frigate NVR trial DB and model cache (not backed up during trial).
+  frigate_config:
   uptimekuma_data:
   ntfy_data:
   ntfy_cache:

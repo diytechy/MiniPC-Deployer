@@ -12,6 +12,10 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-27 - Bounded Frigate NVR trial ready for review on `frigate-trial-2026-11-27`.**
+- **Gate:** G1. Added mount-gated `homehub-frigate.service` and `stack/frigate/homehub_frigate.py` (ext4 project 7108, `root:root` `0750`, POSIX ACLs stripped, mutual reservation with MediaArr 7107, RAM-only runtime `config.yml`, multi-relay `redact-run`, conditional `[ -c /dev/dri/renderD128 ]` override, `nvr.admin.<domain>` behind `admin-auth`).
+- **Pending:** Independent Hydrogen code review, local commit/merge, and Phase 0 live container verification of `ghcr.io/blakeblackshear/frigate:0.18.3`.
+
 **2026-11-27 - HolyArrs and SABnzbd review fixes ready for parent integration on `holyarrs-usenet-2026-11-27`.**
 - **Gate:** G1. MediaArr reserves ext4 project 7107, accounts for Clips and Training (7106), and uses the configured container GID. The enable switch selects offline images and gates systemd startup. Firstboot preserves enablement when MediaDrive is detached. Config volumes can be restored while it is detached, and backup restarts only containers it stopped. Jellyfin keeps its normal restart policy with the optional read-only bind.
 - **Verification:** All 102 MediaArr tests passed in the combined run (145 passed overall and 2 admin-portal camera-route failures reproduced on HEAD). Existing backup and image-bake pytest suites passed with a worktree-local test temp directory (158 passed, 2 skipped). Configuration validation, Bash syntax, LF, and diff checks passed. Traceability reported 24 existing orphans and 0 integrity findings. Flow validation reproduced the existing unreferenced diagram.

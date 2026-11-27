@@ -237,6 +237,11 @@ ensure_image "filebackup:${FILEBACKUP_IMAGE_TAG:-local}" "FileBackup" "" \
     --label "homehub.filebackup.contract=$(filebackup_contract)"
 [ "$ONLY_FILEBACKUP" = 0 ] || exit 0
 
+# MediaArr images are public; only its guarded startup contract applies here.
+case ",$(env_get COMPOSE_PROFILES | tr -d '[:space:]')," in
+    *,media-arr,*) die "COMPOSE_PROFILES in ${ENV_FILE##*/} contains 'media-arr'. Remove it and set MEDIA_ARR_ENABLED=true: homehub-media-arr.service owns startup and runs the /srv/media quota guard first." ;;
+esac
+
 # Sure - the Owner's FORK (SURE_IMAGE, default sure-auroleap:local), built from the
 # sibling ../sure by its own script because it builds a NAMED ref via `git archive`
 # rather than the working tree (the checkout is often detached or on a feature

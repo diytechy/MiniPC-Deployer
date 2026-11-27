@@ -28,7 +28,8 @@ ENVEX = STACK / ".env.example"
 HOMEPAGE = STACK / "homepage"
 ADMIN_AUTH = STACK / "admin-auth"
 
-ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "actual.admin", "metrics.admin")
+ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "actual.admin", "metrics.admin",
+               "media.admin", "nzb.admin")
 PHASE_B = {  # label -> (upstream, compose service, bind knob, port knob)
     "photos": ("immich-server:2283", "immich-server", "IMMICH_BIND_IP", "IMMICH_PORT"),
     "jellyfin": ("jellyfin:8096", "jellyfin", "JELLYFIN_BIND_IP", "JELLYFIN_PORT"),
@@ -76,6 +77,8 @@ def env_example():
     ("dozzle", "DOZZLE_PORT", 8080),
     ("homepage", "HOMEPAGE_PORT", 3000),
     ("actual", "ACTUAL_PORT", 5006),
+    ("holyarrs", "HOLYARRS_PORT", 6262),
+    ("sabnzbd", "SABNZBD_PORT", 8080),
 ])
 def test_management_uis_publish_on_loopback_only(compose, svc, port_knob, target):
     """P1/P3. A LAN_IP bind here is the side door the portal exists to close
@@ -91,7 +94,7 @@ def test_admin_network_membership(compose):
     assert nets("caddy") == {"default", "game", "admin"}
     # Only on the admin network: nothing on the default bridge (tracker,
     # finance data) has reason to reach them.
-    for n in ("admin-auth", "dozzle", "homepage"):
+    for n in ("admin-auth", "dozzle", "homepage", "holyarrs", "sabnzbd"):
         assert nets(n) == {"admin"}, n
     # Kuma's monitors reach the stack by name; finance-auditor reaches Actual.
     for n in ("uptime-kuma", "actual"):
@@ -208,6 +211,17 @@ def test_every_admin_site_is_gated_and_hsts(caddy_live, label):
     assert re.search(r"handle \{\n\s+respond \"[^\"]+\" 403\n\s+\}\n\Z", body), \
         "the non-LAN default must be a 403 in its own handle"
     assert "import protect_admin" in body
+
+
+@pytest.mark.parametrize("label,upstream,refusal", [
+    ("media.admin", "holyarrs:6262", "media: LAN only"),
+    ("nzb.admin", "sabnzbd:8080", "sabnzbd: LAN only"),
+])
+def test_media_admin_sites_proxy_only_inside_lan_handle(caddy_live, label, upstream, refusal):
+    body = site(caddy_live, "%s.{$DOMAIN}" % label)
+    assert re.search(r"handle @lan \{\s+import protect_admin\s+reverse_proxy "
+                     + re.escape(upstream) + r"\s+\}", body)
+    assert f'respond "{refusal}" 403' in body
 
 
 def test_hsts_never_leaves_the_admin_namespace(caddy_live):
@@ -336,7 +350,9 @@ def test_homepage_links_the_admin_names_and_probes_containers():
     expect = {"Uptime Kuma": ("kuma.admin", "http://uptime-kuma:3001"),
               "Dozzle": ("logs.admin", "http://dozzle:8080"),
               "Technitium": ("dns.admin", "http://172.28.92.1:5380"),
-              "Actual": ("actual.admin", "http://actual:5006")}
+              "Actual": ("actual.admin", "http://actual:5006"),
+              "HolyArrs": ("media.admin", "http://holyarrs:6262"),
+              "SABnzbd": ("nzb.admin", "http://sabnzbd:8080")}
     for name, (label, probe) in expect.items():
         assert items[name]["href"] == "https://%s.{{HOMEPAGE_VAR_DOMAIN}}/" % label
         assert items[name]["siteMonitor"] == probe

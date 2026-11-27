@@ -1,0 +1,23 @@
+[Unit]
+Description=HolyArrs and SABnzbd on the identified media drive
+After=docker.service srv-media.mount network-online.target
+After=homehub-firstboot.service
+Wants=docker.service
+Wants=network-online.target
+RequiresMountsFor=/srv/media
+BindsTo=srv-media.mount
+ConditionPathIsMountPoint=/srv/media
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/homehub/stack
+TimeoutStartSec=900
+ExecCondition=/usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py enabled
+ExecStartPre=/usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py ensure
+ExecStartPre=/usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py guard
+ExecStart=/usr/bin/docker compose --project-directory /opt/homehub/stack --profile media-arr up -d holyarrs sabnzbd
+ExecStop=/usr/bin/docker compose --project-directory /opt/homehub/stack --profile media-arr stop holyarrs sabnzbd
+
+[Install]
+WantedBy=multi-user.target

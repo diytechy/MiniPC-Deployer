@@ -1409,6 +1409,56 @@ services:
       - "${JELLYFIN_BIND_IP:-${LAN_IP}}:${JELLYFIN_PORT}:8096"
     restart: unless-stopped
 
+  # The systemd unit owns this profile so every managed start checks the drive
+  # and hard quota. Keep it out of COMPOSE_PROFILES and Docker's restart loop.
+  holyarrs:
+    image: holyarrs/holyarrs:${HOLYARRS_IMAGE_TAG}
+    container_name: holyarrs
+    profiles: ["media-arr"]
+    networks: [admin]
+    ports: ["127.0.0.1:${HOLYARRS_PORT}:6262"]
+    environment:
+      PUID: ${MEDIA_ARR_PUID}
+      PGID: ${MEDIA_ARR_PGID}
+      TZ: ${TIMEZONE}
+    volumes:
+      - holyarrs_config:/config
+      - type: bind
+        source: ${MEDIA_ARR_DIR:-/srv/media/MediaArr}
+        target: /data
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "1.5"
+    mem_limit: 512m
+    restart: "no"
+
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:${SABNZBD_IMAGE_TAG}
+    container_name: sabnzbd
+    profiles: ["media-arr"]
+    networks: [admin]
+    ports: ["127.0.0.1:${SABNZBD_PORT}:8080"]
+    environment:
+      PUID: ${MEDIA_ARR_PUID}
+      PGID: ${MEDIA_ARR_PGID}
+      TZ: ${TIMEZONE}
+    volumes:
+      - sabnzbd_config:/config
+      - type: bind
+        source: ${MEDIA_ARR_DIR:-/srv/media/MediaArr}
+        target: /data
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "2.0"
+    mem_limit: 1g
+    restart: "no"
+
   # ── music: Navidrome (Subsonic API — pick any client app) ────────────────────
   navidrome:
     image: deluan/navidrome:${NAVIDROME_IMAGE_TAG}
@@ -2519,6 +2569,9 @@ volumes:
   tracker_data:
   tracker_drive_tokens:
   actual_data:
+  # UI-configured provider/indexer credentials. Local backup only.
+  holyarrs_config:
+  sabnzbd_config:
   uptimekuma_data:
   ntfy_data:
   ntfy_cache:

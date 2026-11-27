@@ -33,10 +33,13 @@
 #       reports a PARTIAL volume instead of "not empty, not a fresh install"
 #   R14 technitium restores its ZONES and loses its auth.config - the archived
 #       admin password must never win over the one in .env (D4, 2026-08-29)
-#   R15 the SHIPPED DEFAULT_TABLE carries all six sets; every other case passes
+#   R15 the SHIPPED DEFAULT_TABLE carries all nine sets; every other case passes
 #       an explicit table, so the default is the one thing they cannot prove
 #   R16 Finance-Auditor's snapshot uses its explicit profile for `create`, and
 #       never needs to start the profile-gated service to be restored
+#   R17 RustDesk's private and public key pair comes back via its profile
+#   R18 both MediaArr config volumes come back via the media-arr profile
+#   R19 detached MediaArr restores both configs into labeled volumes only
 #
 # Usage: bash restore-volumes.test.sh [--keep-tmp]
 set -uo pipefail
@@ -78,8 +81,8 @@ mkdir -p "$VOLROOT" "$DRIVE" "$MOCKBIN" "$FAILDIR"
 # answered the literal inspect would make this test pass against a resolver that
 # had lost the label lookup entirely.
 # MOCK_COMPOSE_FAIL names a service whose create must fail, so R6 exercises that
-# branch rather than asserting it exists. The finance service is refused unless
-# its profile is named, so the default-table check proves profile-safe creation.
+# branch rather than asserting it exists. Profile-gated services are refused
+# unless their profile is named, so the default-table check proves safe creation.
 cat >"$MOCKBIN/docker" <<'MOCK'
 #!/usr/bin/env bash
 VOLROOT="${MOCK_VOLROOT:?}"
@@ -95,6 +98,9 @@ case "$1" in
     # COMPOSE_PROFILES, so the caller has to name the profile explicitly or
     # compose cannot see the service at all.
     [ "$svc" = hbbs ] && [ "$profile" != rustdesk ] && exit 1
+    case "$svc" in
+      holyarrs|sabnzbd) [ "$profile" = media-arr ] || exit 1 ;;
+    esac
     [ "$svc" = "${MOCK_COMPOSE_FAIL:-}" ] && exit 1
     vol="$(grep -E "^$svc=" "$VOLROOT/.svcmap" 2>/dev/null | cut -d= -f2)"
     if [ -n "$vol" ] && [ ! -d "$VOLROOT/stack_$vol" ]; then
@@ -105,11 +111,21 @@ case "$1" in
       [ -e "$VOLROOT/.seed-on-create" ] && printf 'from the image\n' >"$VOLROOT/stack_$vol/IMAGE-SEED"
     fi
     case "$svc" in
-      finance-auditor|hbbs) printf '%s:%s\n' "$svc" "$profile" >>"$VOLROOT/.profile-log" ;;
+      finance-auditor|hbbs|holyarrs|sabnzbd) printf '%s:%s\n' "$svc" "$profile" >>"$VOLROOT/.profile-log" ;;
     esac
     exit 0 ;;
   volume)
     shift
+    if [ "${1:-}" = create ]; then
+      project="${3#com.docker.compose.project=}"
+      vol="${5#com.docker.compose.volume=}"
+      [ "$#" -eq 6 ] && [ "$2" = --label ] && [ "$4" = --label ] && \
+        [ "$3" = "com.docker.compose.project=$project" ] && [ "$5" = "com.docker.compose.volume=$vol" ] && \
+        [ "$6" = "${project}_${vol}" ] || exit 1
+      printf '%s:%s\n' "$vol" "$project" >>"$VOLROOT/.direct-log"
+      mkdir -p "$VOLROOT/$6"
+      exit $?
+    fi
     [ "${1:-}" = inspect ] || [ "${1:-}" = ls ] || exit 1
     if [ "$1" = inspect ]; then
     name="${!#}"
@@ -121,7 +137,12 @@ case "$1" in
       case "$a" in label=com.docker.compose.volume=*) want="${a#label=com.docker.compose.volume=}" ;; esac
     done
     [ -n "$want" ] || exit 0
-    [ -d "$VOLROOT/stack_$want" ] && echo "stack_$want"
+    project="stack"
+    if [ -f "$VOLROOT/.direct-log" ]; then
+      project="$(awk -F: -v vol="$want" '$1 == vol { project=$2 } END { print project }' "$VOLROOT/.direct-log")"
+    fi
+    name="${project:-stack}_$want"
+    [ -d "$VOLROOT/$name" ] && echo "$name"
     exit 0 ;;
 esac
 exit 0
@@ -135,6 +156,8 @@ uptime-kuma=uptimekuma_data
 technitium=technitium_config
 hbbs=rustdesk_data
 finance-auditor=finance_snapshots
+holyarrs=holyarrs_config
+sabnzbd=sabnzbd_config
 MAP
 
 TABLE='caddy:caddy_data:caddy tracker:tracker_data:tracker actual:actual_data:actual uptimekuma:uptimekuma_data:uptime-kuma'
@@ -157,6 +180,10 @@ printf -- '---\ncategory: X\nitems:\n  - id: a\n---\n' >"$SRC/tracker/defs.md"
 printf 'budget-db\n' >"$SRC/actual/budget.sqlite"
 printf 'kuma-db\n' >"$SRC/uptimekuma/kuma.db"
 mkdir -p "$SRC/finance"; printf 'local-audit-snapshot\n' >"$SRC/finance/audit.json"
+for s_ in holyarrs sabnzbd; do
+    mkdir -p "$SRC/$s_"
+    printf '%s config fixture\n' "$s_" >"$SRC/$s_/config"
+done
 # technitium: a HAND-MADE zone (the thing worth restoring) beside auth.config
 # (the thing that must not come back). R14 is the pair of those two facts.
 mkdir -p "$SRC/technitium/zones"
@@ -177,7 +204,9 @@ actual=path:$SRC/actual
 uptimekuma=path:$SRC/uptimekuma
 technitium=path:$SRC/technitium
 rustdesk=path:$SRC/rustdesk
-finance=path:$SRC/finance"
+finance=path:$SRC/finance
+holyarrs=path:$SRC/holyarrs
+sabnzbd=path:$SRC/sabnzbd"
 ENVF
 bash "$BACKUP_SH" --config "$TMP/backup.env" >"$TMP/backup.out" 2>&1
 rc=$?
@@ -361,12 +390,15 @@ else
 fi
 
 echo
-echo "== R15/R16/R17: the BUILT-IN table carries technitium, finance and rustdesk safely =="
+echo "== R15–R18: the BUILT-IN table restores all sets, including profile-gated services =="
 # Every other case passes an explicit table, so the shipped DEFAULT_TABLE is the
 # one thing they cannot prove. This runs the SUT with no table argument at all.
 rm -rf "$VOLROOT"/stack_*
 : >"$TMP/result.log"
+media_dir="$TMP/media/MediaArr"
+mkdir -p "$media_dir"
 rc="$(MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$STACK" HOMEHUB_RESTORE_FAILDIR="$FAILDIR" \
+      MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
       bash "$SUT" "$DRIVE" "$TMP/result.log" >"$TMP/sut.out" 2>&1; echo $?)"
 case "$(logline technitium)" in
     ok\ *) pass "R15 the default table restored technitium with no table argument" ;;
@@ -378,13 +410,12 @@ for s_ in caddy tracker actual uptimekuma rustdesk; do
         *)     fail "R15 the default table lost $s_: $(logline "$s_")" ;;
     esac
 done
-# SEVEN since 2026-09-19, when rustdesk was added. The count is deliberately
-# EXACT rather than a minimum: the whole point of R15 is that the SHIPPED table
+# The count is deliberately EXACT: the whole point of R15 is that the SHIPPED table
 # is what ran, so a set quietly dropped from it has to fail here rather than be
 # absorbed by a >= comparison.
-[ "$(grep -c '^ok ' "$TMP/result.log")" = 7 ] \
-    && pass "R15 all seven sets in the default table restored" \
-    || fail "R15 default table restored $(grep -c '^ok ' "$TMP/result.log") of 7"
+[ "$(grep -c '^ok ' "$TMP/result.log")" = 9 ] \
+    && pass "R15 all nine sets in the default table restored" \
+    || fail "R15 default table restored $(grep -c '^ok ' "$TMP/result.log") of 9"
 case "$(logline finance)" in
     ok\ *) pass "R16 the default table restored finance_snapshots" ;;
     *)     fail "R16 finance: $(logline finance)"; cat "$TMP/result.log" ;;
@@ -423,6 +454,36 @@ if grep -qx 'hbbs:rustdesk' "$VOLROOT/.profile-log" 2>/dev/null; then
     pass "R17 rustdesk used its explicit Compose profile for create"
 else
     fail "R17 rustdesk profile invocation missing or wrong: $(cat "$VOLROOT/.profile-log" 2>/dev/null)"
+fi
+
+for s_ in holyarrs sabnzbd; do
+    if [ "$(cat "$VOLROOT/stack_${s_}_config/config" 2>/dev/null)" = "$s_ config fixture" ] \
+       && grep -qx "$s_:media-arr" "$VOLROOT/.profile-log"; then
+        pass "R18 $s_ configuration restored byte-for-byte via the media-arr profile"
+    else
+        fail "R18 $s_ configuration or profile invocation missing or wrong: $(logline "$s_")"
+    fi
+done
+
+echo
+echo "== R19: restore MediaArr configs with the data drive detached =="
+rm -rf "$VOLROOT/stack_holyarrs_config" "$VOLROOT/stack_sabnzbd_config"
+: >"$VOLROOT/.profile-log"
+media_dir="$TMP/detached/MediaArr"
+MOUNTPOINT_CMD=false MEDIA_ARR_DIR="$media_dir" COMPOSE_PROJECT_NAME=restore-test \
+    run_sut 'holyarrs:holyarrs_config:holyarrs sabnzbd:sabnzbd_config:sabnzbd' >/dev/null
+for s_ in holyarrs sabnzbd; do
+    if [ "$(cat "$VOLROOT/restore-test_${s_}_config/config" 2>/dev/null)" = "$s_ config fixture" ] \
+       && grep -qx "${s_}_config:restore-test" "$VOLROOT/.direct-log"; then
+        pass "R19 $s_ configuration restored into its labeled volume without the media drive"
+    else
+        fail "R19 $s_ configuration or direct volume labels missing or wrong: $(logline "$s_")"
+    fi
+done
+if [ ! -s "$VOLROOT/.profile-log" ] && [ ! -e "$TMP/detached" ]; then
+    pass "R19 no MediaArr containers or data directory were created"
+else
+    fail "R19 Compose create was called or the missing media path was created"
 fi
 
 echo

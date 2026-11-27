@@ -260,7 +260,22 @@ case "$OTTERTUBE_ENABLED" in
         ;;
 esac
 
+case " $ENV_PROFILES " in
+    *" media-arr "*)
+        die "COMPOSE_PROFILES in $ENV_FILE contains 'media-arr'. Remove it and set MEDIA_ARR_ENABLED=true: homehub-media-arr.service owns startup and runs the /srv/media quota guard first."
+        ;;
+esac
+MEDIA_ARR_ENABLED="$(env_file_value "$ENV_FILE" MEDIA_ARR_ENABLED | tr -d '[:space:]')"
+if [ "$MEDIA_ARR_ENABLED" = true ]; then
+    PROFILE_ARGS+=(--profile media-arr)
+    log "MEDIA_ARR_ENABLED=true in ${ENV_FILE##*/} — baking the HolyArrs and SABnzbd images (--profile media-arr)"
+else
+    log "MEDIA_ARR_ENABLED is not true in ${ENV_FILE##*/} — the HolyArrs and SABnzbd images are not baked"
+fi
+
 for p in $ENV_PROFILES ${EXTRA_PROFILES:-}; do
+    # The guarded profile is already selected by its own switch above.
+    [ "$p" != media-arr ] || continue
     case " ${PROFILE_ARGS[*]} " in *" $p "*) continue ;; esac
     PROFILE_ARGS+=(--profile "$p")
 done

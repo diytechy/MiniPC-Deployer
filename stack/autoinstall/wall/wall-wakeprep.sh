@@ -8,25 +8,30 @@
 #      leave the panel dark all day. This script only VERIFIES the interface
 #      exists, loudly, because if it does not then SLEEP_MODE=suspend has no
 #      guaranteed way back and SLEEP_MODE=backlight is the honest choice.
-#   2. The USB mouse is the manual/early wake, and it is REQUIRED rather than a
-#      nice-to-have: the internal touchscreen is an I2C-HID device and those
-#      generally cannot wake a machine from S3 (they work fine from
-#      backlight-off). Without the mouse, tapping the panel during the window
-#      does nothing at all. It needs TWO things enabled, neither persistent:
+#   2. The USB mouse is the manual/early wake. The ELAN USB touchscreen can
+#      wake the panel from S3, so leave its wakeup disabled to prevent phantom
+#      touches from resuming the panel. The mouse needs two things enabled:
 #        a) the USB controller as an ACPI wake source (/proc/acpi/wakeup, XHC),
 #        b) the device itself (/sys/bus/usb/devices/*/power/wakeup).
 #
 # Idempotent, never fatal: a panel that cannot arm a wake source must still come
 # up and show the wall. Every failure is a loud journal line, not an exit code —
 # `journalctl -u wall-wakeprep` is the place to look.
+# Implements: SR-017
 set -u
 log() { echo "[wall-wakeprep] $*"; }
 
+# Process-only path overrides let tests run without touching the host's kernel.
+usb_dir=${WALL_WAKEPREP_USB_DIR:-/sys/bus/usb/devices}
+rtc_wakealarm=${WALL_WAKEPREP_RTC_WAKEALARM:-/sys/class/rtc/rtc0/wakealarm}
+acpi_wakeup=${WALL_WAKEPREP_ACPI_WAKEUP:-/proc/acpi/wakeup}
+env_file=${WALL_ENV_FILE:-/etc/wall-panel/wall.env}
+
 # ── 1. the RTC alarm interface (primary wake) ────────────────────────────────
-if [ -w /sys/class/rtc/rtc0/wakealarm ]; then
-    log "RTC wakealarm present (/sys/class/rtc/rtc0/wakealarm) — primary wake available"
+if [ -w "$rtc_wakealarm" ]; then
+    log "RTC wakealarm present ($rtc_wakealarm) — primary wake available"
 else
-    log "WARNING: no writable /sys/class/rtc/rtc0/wakealarm. SLEEP_MODE=suspend would"
+    log "WARNING: no writable $rtc_wakealarm. SLEEP_MODE=suspend would"
     log "WARNING: have NO guaranteed wake — only the USB mouse. Consider"
     log "WARNING: SLEEP_MODE=backlight in /etc/wall-panel/wall.env."
 fi
@@ -35,14 +40,14 @@ fi
 # The device name is XHC on this hardware generation (XHCI); older/other firmware
 # uses EHC1/EHC2/XHC1. Enable every USB-ish one that is currently disabled — the
 # file is a TOGGLE, so writing the name flips it and we must check first.
-if [ -w /proc/acpi/wakeup ]; then
+if [ -w "$acpi_wakeup" ]; then
     enabled_any=0
     while read -r dev _ status _; do
         case "$dev" in
             XHC|XHC1|EHC1|EHC2|EHCI|XHCI)
                 case "$status" in
                     *disabled*)
-                        if echo "$dev" > /proc/acpi/wakeup 2>/dev/null; then
+                        if echo "$dev" 2>/dev/null > "$acpi_wakeup"; then
                             log "ACPI wake source enabled: $dev"
                             enabled_any=1
                         else
@@ -53,22 +58,46 @@ if [ -w /proc/acpi/wakeup ]; then
                 esac
                 ;;
         esac
-    done < /proc/acpi/wakeup
+    done < "$acpi_wakeup"
     [ "$enabled_any" = "1" ] || log "WARNING: no USB ACPI wake source (XHC/EHC*) found — the mouse cannot wake it"
 else
-    log "WARNING: /proc/acpi/wakeup not writable — cannot enable USB as a wake source"
+    log "WARNING: $acpi_wakeup not writable — cannot enable USB as a wake source"
 fi
 
 # ── 2b. the USB devices themselves ───────────────────────────────────────────
-# Enable wakeup on every USB device that has the control file. That is broader
-# than "the mouse", deliberately: which port the mouse is in is not knowable from
-# here, and a wall-mounted panel that ignores the one wake button because the
-# mouse got moved to the other port is a service call.
+# Read only literal hex IDs, the same identity used by the touch filter. Allow
+# quoted values and trailing comments without evaluating any shell in wall.env.
+touch_vendor=04f3
+touch_product=222a
+hex_id='[0-9a-fA-F]{4}'
+touch_assignment="^[[:blank:]]*(TOUCH_FILTER_VENDOR|TOUCH_FILTER_PRODUCT)=($hex_id|\"$hex_id\"|'$hex_id')([[:blank:]]+#.*|[[:space:]]*)$"
+if [ -f "$env_file" ] && [ -r "$env_file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ $line =~ $touch_assignment ]] || continue
+        id=${BASH_REMATCH[2]//[\"\']/}
+        case ${BASH_REMATCH[1]} in
+            TOUCH_FILTER_VENDOR) touch_vendor=${id,,} ;;
+            TOUCH_FILTER_PRODUCT) touch_product=${id,,} ;;
+        esac
+    done 2>/dev/null < "$env_file"
+fi
+
+# Match the touchscreen by USB identity so the mouse can wake from any port.
 shopt -s nullglob
 count=0
-for w in /sys/bus/usb/devices/*/power/wakeup; do
+for w in "$usb_dir"/*/power/wakeup; do
     [ -w "$w" ] || continue
-    if echo enabled > "$w" 2>/dev/null; then count=$((count + 1)); fi
+    device=${w%/power/wakeup}
+    if { vendor=$(< "$device/idVendor") && product=$(< "$device/idProduct"); } 2>/dev/null &&
+        [[ ${vendor,,} == "$touch_vendor" && ${product,,} == "$touch_product" ]]; then
+        if echo disabled 2>/dev/null > "$w"; then
+            log "USB wakeup disabled on touchscreen ${device##*/} ($touch_vendor:$touch_product)"
+        else
+            log "WARNING: could not disable USB wakeup on touchscreen ${device##*/} ($touch_vendor:$touch_product)"
+        fi
+    elif echo enabled 2>/dev/null > "$w"; then
+        count=$((count + 1))
+    fi
 done
 log "USB device wakeup enabled on $count device(s)"
 

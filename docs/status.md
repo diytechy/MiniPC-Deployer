@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-27 - ELAN touchscreen S3 wake fix ready for review on `IceDrive-DesktopDirection`.**
+- **Gate:** G1. At boot, `wall-wakeprep.sh` disables USB wake for the configured touchscreen ID (default `04f3:222a`) and keeps USB mouse wake enabled. The earlier I2C-HID assumption in `WALL-BURN-IN.md` and draft LLR-914 conflicts with the measured USB identity.
+- **Verification:** Wakeprep and sleep wiring tests ran under Git Bash (142 passed, 29 skipped). Adding the night-sleep suite yielded 289 passed, 29 skipped and two TC-1899 failures reproduced from an unchanged HEAD archive. Configuration validation passed. Traceability identified the same 24 existing orphans and zero integrity findings.
+- **G1 smoke:** 419 passed, 4 skipped, 22 failed. All 22 failures reproduced from an unchanged HEAD archive in the AI CLI, Sure image-bake and interface-index suites. The interface index also failed its freshness check for IF-093. Configuration, registry integrity and doc navigability checks passed.
+- **Pending:** Parent review and local commit. Live reboot, touchscreen and mouse S3 behavior, and scheduled RTC wake await hardware verification.
+
 **2026-11-27 - alsaloop spin recovery on `alsaloop-spin-guard-2026-11-25`.**
 - **Gate:** G1. SR-082 is amended in place and linked to LLR-1760..1763 and TC-2270..2272.
 - **What changed:** the guard samples CPU time and voluntary switches. With a full 10-second window at 75% CPU or higher and frozen switches, it sends SIGTERM and escalates to SIGKILL after three seconds if needed. The 75% threshold allows for the roughly 78% observed after panel resume. S/PDIF relaunches through its existing backoff. Other guard units exit 1 to systemd. `--spin-seconds 0` disables detection.

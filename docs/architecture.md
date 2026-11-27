@@ -180,6 +180,7 @@ graph LR
 | `stack/autoinstall/kids/` | image target 3 — the kids kiosk: OtterTube under sway, TV mirror (`kids-outputs.sh`); built by `vmtest/export-ottertube.sh` + `build-repacked-iso.sh --target kids` (`vmtest/lib/kids.sh`) |
 | `stack/wall-shell/` | payload dir the kiosk site serves as its document root (the OfficeWallNaglight build; IF-005) |
 | `stack/provision/` | idempotent Technitium provisioning + headless health check |
+| `stack/media-arr/` | opt-in HolyArrs and SABnzbd lifecycle and MediaDrive project quota (SR-012) |
 | `stack/backup/` | the bash backup service (six-step pipeline, restore, drive power) |
 | `stack/mosquitto/` | committed MQTT broker config (tier-2 home-automation profiles) |
 | `stack/remote-ui/` | OPT-IN light RDP layer for GUI-only vendor apps (SR-015). **Nothing installs or calls it since 2026-08-27** — its only tenant moved to `stack/icedrive/` |
@@ -217,6 +218,52 @@ The honest ledger of what has and has not been exercised is
 [status.md](status.md).
 
 ## Runtime flows
+
+### Starting HolyArrs and SABnzbd on MediaDrive (SR-012, SR-013)
+
+`MEDIA_ARR_ENABLED` controls both the systemd unit and offline image selection.
+The profile stays out of `COMPOSE_PROFILES` and both containers have Docker
+restarts disabled. MediaArr uses quota project 7107 after reserving unused Clips
+and Training (7106) quota and a 2% free-space floor. Both tools share `/data`
+for same-filesystem moves. Caddy serves their LAN-gated admin sites and backups
+carry their config volumes. Restore can create those volumes while the drive
+is detached. Jellyfin keeps its normal restart policy and gets a read-only
+`/media-dl` bind when the feature is enabled and mounted Videos exists. The binds
+cannot create their source directories.
+
+```mermaid
+sequenceDiagram
+    participant Boot as homehub-firstboot
+    participant Disk as MediaDrive /srv/media
+    participant Storage as homehub_media_arr.py
+    participant Compose as Docker Compose
+    participant Unit as homehub-media-arr.service
+    Note over Boot,Unit: SR-012, SR-013
+    Boot->>Disk: Provision data-drive mounts
+    opt MEDIA_ARR_ENABLED and media drive mounted
+        Boot->>Storage: ensure
+        Storage->>Disk: Verify identity, check project 7107, prepare tree and quota
+    end
+    Boot->>Boot: Generate Jellyfin override from present device and mounted Videos
+    Boot->>Compose: Restore configs via create or directly into labeled volumes, then start base stack
+    alt Enabled
+        Boot->>Unit: Enable at boot
+        opt Media drive mounted
+            Boot->>Unit: Queue start after firstboot
+            Unit->>Storage: Check enable switch, then ensure and guard
+            alt Correct mount and hard quota active
+                Unit->>Compose: Start HolyArrs and SABnzbd
+                opt Unit or mount stops
+                    Unit->>Compose: Stop HolyArrs and SABnzbd
+                end
+            else Storage check fails
+                Storage-->>Unit: Fail start
+            end
+        end
+    else Disabled
+        Boot->>Unit: Disable and stop
+    end
+```
 
 ### Recovering a silently spinning alsaloop (SR-082, LLR-1760, LLR-1761, LLR-1762, LLR-1763)
 

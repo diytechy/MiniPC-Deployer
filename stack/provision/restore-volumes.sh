@@ -38,8 +38,12 @@ FAILDIR="${HOMEHUB_RESTORE_FAILDIR:-/var/lib/homehub/restore-failed}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STACK_DIR="${STACK_DIR:-$(cd "$HERE/.." && pwd)}"
+MEDIA_MOUNT="${MEDIA_MOUNT:-/srv/media}"
+MOUNTPOINT_CMD="${MOUNTPOINT_CMD:-mountpoint}"
 RESTORE_SH="${RESTORE_SH:-$STACK_DIR/backup/restore.sh}"
 COMMON_SH="${COMMON_SH:-$STACK_DIR/backup/common.sh}"
+# shellcheck source=envfile.sh
+. "$HERE/envfile.sh"
 
 # newest_run_with_set + volume_mountpoint live in the backup service's common.sh
 # because firstboot's restore asks the identical questions restore.sh does, and
@@ -96,23 +100,36 @@ COMMON_SH="${COMMON_SH:-$STACK_DIR/backup/common.sh}"
 # Finance-Auditor is profile-gated; compose_create_restore_target names that
 # profile for `create` only, so a reimage never starts a finance sync as a
 # side effect of restoring its data.
-DEFAULT_TABLE='caddy:caddy_data:caddy tracker:tracker_data:tracker actual:actual_data:actual uptimekuma:uptimekuma_data:uptime-kuma technitium:technitium_config:technitium rustdesk:rustdesk_data:hbbs finance:finance_snapshots:finance-auditor'
+DEFAULT_TABLE='caddy:caddy_data:caddy tracker:tracker_data:tracker actual:actual_data:actual uptimekuma:uptimekuma_data:uptime-kuma technitium:technitium_config:technitium rustdesk:rustdesk_data:hbbs finance:finance_snapshots:finance-auditor holyarrs:holyarrs_config:holyarrs sabnzbd:sabnzbd_config:sabnzbd'
 [ -n "$TABLE" ] || TABLE="${HOMEHUB_RESTORE_VOLUMES:-$DEFAULT_TABLE}"
 
-# compose_create_restore_target SERVICE: create the named volume without
-# starting its service. Two services are profile-gated and must name their
+# compose_create_restore_target SERVICE [VOL]: create the named volume without
+# starting its service. Profile-gated services must name their
 # profile, or `compose create` answers "no such service" and the restore skips
 # a volume it was asked to restore -- silently, because a skip is a normal
 # outcome here.
 compose_create_restore_target() {
-    case "$1" in
-        finance-auditor) docker compose --profile finance-auditor create "$1" ;;
+    local svc="$1" vol="${2:-${1}_config}" media_dir project
+    case "$svc" in
+        finance-auditor) docker compose --profile finance-auditor create "$svc" ;;
         # hbbs is the RustDesk ID/rendezvous server. `rustdesk` must NEVER be in
         # COMPOSE_PROFILES - that is the gunmaster3 defect, and the listener unit
         # passes --profile itself - so naming it HERE is the only way this step
         # can see the service at all.
-        hbbs)            docker compose --profile rustdesk create "$1" ;;
-        *)               docker compose create "$1" ;;
+        hbbs)            docker compose --profile rustdesk create "$svc" ;;
+        holyarrs|sabnzbd)
+            media_dir="${MEDIA_ARR_DIR-$(env_file_value "$STACK_DIR/.env" MEDIA_ARR_DIR)}"
+            if "$MOUNTPOINT_CMD" -q "$MEDIA_MOUNT" && [ -d "${media_dir:-/srv/media/MediaArr}" ]; then
+                (cd "$STACK_DIR" && docker compose --profile media-arr create "$svc")
+            else
+                # Restore /config even when the service's /data bind is unavailable.
+                project="${COMPOSE_PROJECT_NAME-$(env_file_value "$STACK_DIR/.env" COMPOSE_PROJECT_NAME)}"
+                project="${project:-$(basename "$STACK_DIR")}"
+                docker volume create --label "com.docker.compose.project=$project" \
+                    --label "com.docker.compose.volume=$vol" "${project}_${vol}"
+            fi
+            ;;
+        *)               docker compose create "$svc" ;;
     esac
 }
 
@@ -223,12 +240,10 @@ for entry in $TABLE; do
     # (Adversarial review, 2026-08-29.)
     if vol_exists "$vol"; then pre_existed=1; else pre_existed=0; fi
 
-    # COMPOSE creates the volume, not us: that way it gets the project-prefixed
-    # name and the labels compose looks for later, instead of a hand-built name
-    # this script would have to keep in step with the project directory.
-    # `create` makes the containers and their volumes without starting anything.
-    if ! compose_create_restore_target "$svc" >/dev/null 2>&1; then
-        printf 'skip %s compose could not create service %s\n' "$set_name" "$svc" >>"$LOG"
+    # `create` normally gives the volume its Compose name and labels. The
+    # MediaArr fallback applies those directly if the data bind is unavailable.
+    if ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
+        printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
         continue
     fi
     vmp="$(volume_mountpoint "$vol")" || vmp=""

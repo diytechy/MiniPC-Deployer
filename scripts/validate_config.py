@@ -563,7 +563,7 @@ def main():
     # stack/meetings joined 2026-10-22 (WSN-097, SR-110/SR-111): four units,
     # installed by firstboot step 6g-meetings; the timers only ENABLED by the knob.
     for unit_dir in (stack / "backup" / "systemd", stack / "samba", stack / "autoinstall",
-                     stack / "recovery", stack / "monitoring", stack / "meetings"):
+                     stack / "recovery", stack / "monitoring", stack / "meetings", stack / "media-arr"):
         if not unit_dir.is_dir():
             continue
         for unit in (sorted(unit_dir.glob("*.service")) + sorted(unit_dir.glob("*.timer"))
@@ -819,6 +819,7 @@ def main():
         # docker and tailscaled, ordering only, so firstboot's docker stop
         # cannot reach it. setup-tailscale.sh installs it; firstboot runs that.
         ("tailscale/homehub-tailnet-keep-source.service", "autoinstall/firstboot.sh"),
+        ("media-arr/homehub-media-arr.service", "autoinstall/firstboot.sh"),
     ):
         unit_text, script_text = load(stack / unit_rel), load(stack / script_rel)
         if not unit_text or not script_text:

@@ -432,6 +432,25 @@ env_value() {
     printf '%s' "$__v"
 }
 
+# Keep the bulk Compose calls from bypassing the mount-guarded media unit,
+# including when an imported .env accidentally lists the profile.
+_compose_profiles="${COMPOSE_PROFILES-$(env_value COMPOSE_PROFILES)}"
+_compose_profiles="$(printf '%s' "$_compose_profiles" | tr -d '[:space:]')"
+case ",$_compose_profiles," in
+    *,media-arr,*|*,'*',*)
+        log "WARN: remove media-arr and wildcard profiles from COMPOSE_PROFILES; MediaArr starts through systemd"
+        IFS=, read -ra _profiles <<< "$_compose_profiles"
+        _safe_profiles=""
+        for _profile in "${_profiles[@]}"; do
+            case "$_profile" in
+                media-arr|\*|'') ;;
+                *) _safe_profiles="${_safe_profiles:+$_safe_profiles,}$_profile" ;;
+            esac
+        done
+        export COMPOSE_PROFILES="$_safe_profiles"
+        ;;
+esac
+
 ALLOWED_EMAILS="$(env_value OAUTH2_PROXY_ALLOWED_EMAILS)"
 EMAILS_FILE="$STACK_DIR/oauth2-proxy/authenticated-emails.txt"
 if [ -n "$ALLOWED_EMAILS" ]; then
@@ -763,6 +782,18 @@ log "mounting storage-map data drives (before compose — bind sources must be r
 bash "$STACK_DIR/provision/provision-mounts.sh" || \
     log "WARN: drive mounting reported a problem — see above"
 
+# Prepare the MediaArr tree before Jellyfin's override and config-volume
+# restore. The service repeats the check before it starts either downloader.
+_media_arr_enabled="$(env_value MEDIA_ARR_ENABLED)"
+if [ "$_media_arr_enabled" = true ]; then
+    if mountpoint -q /srv/media; then
+        python3 "$STACK_DIR/media-arr/homehub_media_arr.py" ensure || \
+            log "WARN: MediaArr storage preparation failed; the media unit will check again before starting"
+    else
+        log "WARN: /srv/media is not mounted; MediaArr will stay stopped"
+    fi
+fi
+
 # ── 3c. hardware-conditional compose overrides ───────────────────────────────
 # Jellyfin's Quick Sync passthrough needs /dev/dri, and a `devices:` entry for a
 # node that does not exist makes container CREATION fail outright — which would
@@ -773,8 +804,9 @@ bash "$STACK_DIR/provision/provision-mounts.sh" || \
 #   gives it /dev/dri with a card node but no renderD*, so the override is
 #   written there too and simply has no VA-API to offer. Do not read "the gate
 #   VM passed" as proof the no-device branch works; that has its own test.
-bash "$STACK_DIR/provision/provision-compose-overrides.sh" || \
-    log "WARN: compose override generation failed — Jellyfin (if enabled) runs without QSV"
+MEDIA_ARR_ENABLED="${_media_arr_enabled}" MEDIA_ARR_DIR="${MEDIA_ARR_DIR-$(env_value MEDIA_ARR_DIR)}" \
+    bash "$STACK_DIR/provision/provision-compose-overrides.sh" || \
+    log "WARN: could not regenerate Jellyfin's device and mounted-library override"
 
 # ── 3d. unpack the wall kiosk site's document root (IF-005 / PKG-1) ──────────
 # `stack/wall-shell/` is empty in the repo by design — the "no product source"
@@ -1980,6 +2012,26 @@ if [ -n "$_notrunning" ]; then
     log "  Read:  docker logs <name> --tail 30"
 else
     log "every compose service reached a running state"
+fi
+
+# Install after Docker LV work. The queued start waits for firstboot to finish,
+# so it cannot get ahead of mounts or restored configs. Keep the enabled unit
+# wanted at boot even when the drive is temporarily absent.
+if install -m 0644 "$STACK_DIR/media-arr/homehub-media-arr.service" /etc/systemd/system/; then
+    systemctl daemon-reload || log "WARN: could not reload homehub-media-arr.service"
+    if [ "$_media_arr_enabled" = true ]; then
+        systemctl enable homehub-media-arr.service || \
+            log "WARN: could not enable homehub-media-arr.service"
+        if mountpoint -q /srv/media; then
+            systemctl start --no-block homehub-media-arr.service || \
+                log "WARN: could not queue homehub-media-arr.service"
+        fi
+    else
+        systemctl disable --now homehub-media-arr.service || \
+            log "WARN: could not disable and stop homehub-media-arr.service"
+    fi
+else
+    log "WARN: could not install homehub-media-arr.service"
 fi
 
 # ── 4a-relay. START THE CROSSPLAY RELAY, WHICH THE LOOP ABOVE DID NOT JUDGE ──

@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-27 - HolyArrs and SABnzbd review fixes ready for parent integration on `holyarrs-usenet-2026-11-27`.**
+- **Gate:** G1. MediaArr reserves ext4 project 7107, accounts for Clips and Training (7106), and uses the configured container GID. The enable switch selects offline images and gates systemd startup. Firstboot preserves enablement when MediaDrive is detached. Config volumes can be restored while it is detached, and backup restarts only containers it stopped. Jellyfin keeps its normal restart policy with the optional read-only bind.
+- **Verification:** All 102 MediaArr tests passed in the combined run (145 passed overall and 2 admin-portal camera-route failures reproduced on HEAD). Existing backup and image-bake pytest suites passed with a worktree-local test temp directory (158 passed, 2 skipped). Configuration validation, Bash syntax, LF, and diff checks passed. Traceability reported 24 existing orphans and 0 integrity findings. Flow validation reproduced the existing unreferenced diagram.
+- **Pending:** Parent review and local commit. Live Compose startup, ext4 quota enforcement, and end-to-end archive restore await Linux verification. The restore shell suite exited 2 because Git Bash lacks `rsync`, and WSL access was denied.
+
 **2026-11-27 - ELAN touchscreen S3 wake fix ready for review on `IceDrive-DesktopDirection`.**
 - **Gate:** G1. At boot, `wall-wakeprep.sh` disables USB wake for the configured touchscreen ID (default `04f3:222a`) and keeps USB mouse wake enabled. The earlier I2C-HID assumption in `WALL-BURN-IN.md` and draft LLR-914 conflicts with the measured USB identity.
 - **Verification:** Wakeprep and sleep wiring tests ran under Git Bash (142 passed, 29 skipped). Adding the night-sleep suite yielded 289 passed, 29 skipped and two TC-1899 failures reproduced from an unchanged HEAD archive. Configuration validation passed. Traceability identified the same 24 existing orphans and zero integrity findings.

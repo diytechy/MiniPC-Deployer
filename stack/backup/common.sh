@@ -462,17 +462,38 @@ exclude_line_name() {
 # only WARN (the exit status is already decided) and names the manual fix.
 QUIESCED=()
 quiesce_stop() {
-    local c="$1"
+    local c="$1" state error
+    if ! state="$(docker inspect -f '{{.State.Running}}' --type container "$c" 2>/dev/null)"; then
+        # A container-only lookup distinguishes absence from daemon or CLI errors.
+        if ! error="$(docker container inspect "$c" 2>&1 >/dev/null)"; then
+            case "$error" in
+                *"No such object: "*|*"No such container: "*)
+                    log "quiesce: container $c does not exist (leaving stopped)"
+                    return 0 ;;
+            esac
+        fi
+        warn "quiesce: could not determine whether $c is running${error:+: $error}"
+        return 1
+    fi
+    if [ "$state" != true ]; then
+        log "quiesce: $c is not running (leaving stopped)"
+        return 0
+    fi
     log "quiesce: docker stop $c"
     docker stop "$c" >/dev/null || return 1
     QUIESCED+=("$c")
 }
 quiesce_start() {
-    local c="$1" i left=()
-    log "quiesce: docker start $c"
-    docker start "$c" >/dev/null || return 1
-    for i in "${QUIESCED[@]:-}"; do [ -n "$i" ] && [ "$i" != "$c" ] && left+=("$i"); done
-    QUIESCED=("${left[@]:-}")
+    local c="$1" i
+    for i in "${!QUIESCED[@]}"; do
+        [ "${QUIESCED[i]}" = "$c" ] || continue
+        log "quiesce: docker start $c"
+        docker start "$c" >/dev/null || return 1
+        unset 'QUIESCED[i]'
+        return 0
+    done
+    log "quiesce: $c was not stopped by this run (leaving stopped)"
+    return 0
 }
 quiesce_restore() {
     local c

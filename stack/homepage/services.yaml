@@ -28,6 +28,12 @@
         href: https://actual.admin.{{HOMEPAGE_VAR_DOMAIN}}/
         description: Budget (its own password as well)
         siteMonitor: http://actual:5006
+    - HolyArrs:
+        href: https://media.admin.{{HOMEPAGE_VAR_DOMAIN}}/
+        siteMonitor: http://holyarrs:6262
+    - SABnzbd:
+        href: https://nzb.admin.{{HOMEPAGE_VAR_DOMAIN}}/
+        siteMonitor: http://sabnzbd:8080
     # The hub metrics log's charts (SR-124): static files served by Caddy
     # itself, so there is no container to probe and no status dot.
     - Metrics:

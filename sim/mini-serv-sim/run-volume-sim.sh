@@ -80,12 +80,14 @@ echo 'nested file for the diff'        > /tmp/vp/vol_actual/subdir/nested.txt
 echo 'sim tracker definitions'         > /tmp/vp/vol_tracker/definitions.yml
 
 # Mock docker: log every invocation; answer `volume inspect ... VOL` with the
-# fixture mountpoint; accept stop/start. /usr/local/bin precedes /usr/bin and no
+# fixture mountpoint; report the fixture container running before stop/start.
+# /usr/local/bin precedes /usr/bin and no
 # real docker exists in the runner, so backup.sh's `command -v docker` finds it.
 cat > /usr/local/bin/docker <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> /tmp/vp/docker.calls
 case "$1" in
+    inspect) echo true ;;
     volume)
         vol="${@: -1}"
         case "$vol" in

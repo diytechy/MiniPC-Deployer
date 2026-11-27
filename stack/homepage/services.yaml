@@ -34,6 +34,10 @@
     - SABnzbd:
         href: https://nzb.admin.{{HOMEPAGE_VAR_DOMAIN}}/
         siteMonitor: http://sabnzbd:8080
+    - Frigate NVR:
+        href: https://nvr.admin.{{HOMEPAGE_VAR_DOMAIN}}/
+        description: Camera motion review and clip export (bounded trial)
+        siteMonitor: http://frigate:5000
     # The hub metrics log's charts (SR-124): static files served by Caddy
     # itself, so there is no container to probe and no status dot.
     - Metrics:

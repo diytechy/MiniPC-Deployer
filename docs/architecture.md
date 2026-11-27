@@ -223,11 +223,20 @@ The honest ledger of what has and has not been exercised is
 
 `MEDIA_ARR_ENABLED` controls both the systemd unit and offline image selection.
 The profile stays out of `COMPOSE_PROFILES` and both containers have Docker
-restarts disabled. MediaArr uses quota project 7107 after reserving unused Clips
-and Training (7106) quota and a 2% free-space floor. Both tools share `/data`
+restarts disabled. MediaArr uses quota project 7107 after reserving unused Clips,
+Training (7106), and active Frigate (7108) quota and a 2% free-space floor. Both tools share `/data`
 for same-filesystem moves. Caddy serves their LAN-gated admin sites and backups
 carry their config volumes. Restore can create those volumes while the drive
-is detached. Jellyfin keeps its normal restart policy and gets a read-only
+is detached.
+
+`FRIGATE_ENABLED` controls a bounded Frigate NVR trial (`homehub-frigate.service`)
+with profile `frigate` kept out of `COMPOSE_PROFILES` and `restart: "no"`. Frigate
+consumes the existing local `go2rtc` camera relays video-only, stores recordings in
+`/srv/media/Frigate` (`root:root` `0750`, POSIX ACLs stripped, ext4 project 7108,
+strictly positive `FRIGATE_CAP_MIB`), renders `/run/homehub-frigate/config.yml`
+(`0600`) in RAM at unit start, pipes logs through `redact-run` (`logging: driver: none`),
+receives `/dev/dri/renderD128` via `provision-compose-overrides.sh` only when present as
+a character device, and is served behind `admin-auth` at `nvr.admin.<domain>`. Jellyfin keeps its normal restart policy and gets a read-only
 `/media-dl` bind when the feature is enabled and mounted Videos exists. The binds
 cannot create their source directories.
 

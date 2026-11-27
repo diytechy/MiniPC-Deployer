@@ -273,9 +273,22 @@ else
     log "MEDIA_ARR_ENABLED is not true in ${ENV_FILE##*/} — the HolyArrs and SABnzbd images are not baked"
 fi
 
+case " $ENV_PROFILES " in
+    *" frigate "*)
+        die "COMPOSE_PROFILES in $ENV_FILE contains 'frigate'. Remove it and set FRIGATE_ENABLED=true: homehub-frigate.service owns startup and runs the /srv/media project 7108 guard and config renderer first."
+        ;;
+esac
+FRIGATE_ENABLED="$(env_file_value "$ENV_FILE" FRIGATE_ENABLED | tr -d '[:space:]')"
+if [ "$FRIGATE_ENABLED" = true ]; then
+    PROFILE_ARGS+=(--profile frigate)
+    log "FRIGATE_ENABLED=true in ${ENV_FILE##*/} — baking the Frigate NVR image (--profile frigate)"
+else
+    log "FRIGATE_ENABLED is not true in ${ENV_FILE##*/} — the Frigate NVR image is not baked"
+fi
+
 for p in $ENV_PROFILES ${EXTRA_PROFILES:-}; do
-    # The guarded profile is already selected by its own switch above.
-    [ "$p" != media-arr ] || continue
+    # The guarded profiles are already selected by their own switches above.
+    [ "$p" != media-arr ] && [ "$p" != frigate ] || continue
     case " ${PROFILE_ARGS[*]} " in *" $p "*) continue ;; esac
     PROFILE_ARGS+=(--profile "$p")
 done

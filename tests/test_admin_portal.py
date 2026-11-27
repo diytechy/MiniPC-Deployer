@@ -29,7 +29,7 @@ HOMEPAGE = STACK / "homepage"
 ADMIN_AUTH = STACK / "admin-auth"
 
 ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "actual.admin", "metrics.admin",
-               "media.admin", "nzb.admin")
+               "media.admin", "nzb.admin", "nvr.admin")
 PHASE_B = {  # label -> (upstream, compose service, bind knob, port knob)
     "photos": ("immich-server:2283", "immich-server", "IMMICH_BIND_IP", "IMMICH_PORT"),
     "jellyfin": ("jellyfin:8096", "jellyfin", "JELLYFIN_BIND_IP", "JELLYFIN_PORT"),
@@ -79,6 +79,7 @@ def env_example():
     ("actual", "ACTUAL_PORT", 5006),
     ("holyarrs", "HOLYARRS_PORT", 6262),
     ("sabnzbd", "SABNZBD_PORT", 8080),
+    ("frigate", "FRIGATE_PORT", 5000),
 ])
 def test_management_uis_publish_on_loopback_only(compose, svc, port_knob, target):
     """P1/P3. A LAN_IP bind here is the side door the portal exists to close
@@ -94,7 +95,7 @@ def test_admin_network_membership(compose):
     assert nets("caddy") == {"default", "game", "admin"}
     # Only on the admin network: nothing on the default bridge (tracker,
     # finance data) has reason to reach them.
-    for n in ("admin-auth", "dozzle", "homepage", "holyarrs", "sabnzbd"):
+    for n in ("admin-auth", "dozzle", "homepage", "holyarrs", "sabnzbd", "frigate"):
         assert nets(n) == {"admin"}, n
     # Kuma's monitors reach the stack by name; finance-auditor reaches Actual.
     for n in ("uptime-kuma", "actual"):
@@ -352,7 +353,8 @@ def test_homepage_links_the_admin_names_and_probes_containers():
               "Technitium": ("dns.admin", "http://172.28.92.1:5380"),
               "Actual": ("actual.admin", "http://actual:5006"),
               "HolyArrs": ("media.admin", "http://holyarrs:6262"),
-              "SABnzbd": ("nzb.admin", "http://sabnzbd:8080")}
+              "SABnzbd": ("nzb.admin", "http://sabnzbd:8080"),
+              "Frigate NVR": ("nvr.admin", "http://frigate:5000")}
     for name, (label, probe) in expect.items():
         assert items[name]["href"] == "https://%s.{{HOMEPAGE_VAR_DOMAIN}}/" % label
         assert items[name]["siteMonitor"] == probe

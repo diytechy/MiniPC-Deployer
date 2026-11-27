@@ -26,6 +26,7 @@ import monitor_common as mc  # noqa: E402
 MEDIA_MOUNT = clips.MEDIA_MOUNT
 MEDIA_ARR_PROJECT = 7107
 TRAINING_PROJECT = 7106  # Owned by camera-capture/camera_capture.py.
+FRIGATE_PROJECT = 7108   # Owned by frigate/homehub_frigate.py (bounded trial).
 MIB = clips.MIB
 LAYOUT = {"usenet": ("incomplete", "complete"), "Videos": ("Movies", "TV"), "Music": ()}
 
@@ -40,7 +41,7 @@ def media_root(knobs: Mapping[str, str]) -> str:
     if root != "/":
         root = root.rstrip("/")
     parent, name = posixpath.split(root)
-    if (parent != MEDIA_MOUNT or name in ("Clips", "Training", "lost+found")
+    if (parent != MEDIA_MOUNT or name in ("Clips", "Training", "Frigate", "lost+found")
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)):
         raise scratch.Refused("MEDIA_ARR_DIR must name a dedicated directory directly under " + MEDIA_MOUNT)
     return root
@@ -59,18 +60,20 @@ def media_gid(knobs: Mapping[str, str]) -> int:
 
 
 def quota_limit_mib(usable: int, available: int, clips_used: int, clips_quota: int,
-                    media_used: int, cap_mib: int, training_used: int = 0, training_quota: int = 0) -> int:
+                    media_used: int, cap_mib: int, training_used: int = 0, training_quota: int = 0,
+                    frigate_used: int = 0, frigate_quota: int = 0) -> int:
     """Return the maximum safe whole-MiB limit, clipped to cap_mib if positive.
 
     Inputs other than cap_mib are bytes. Available blocks already exclude
-    allocated data. Reserve the unused portions of the Clips and Training
-    quotas plus a 2% floor. Add MediaArr usage to calculate its total quota.
+    allocated data. Reserve the unused portions of the Clips, Training and active
+    Frigate quotas plus a 2% floor. Add MediaArr usage to calculate its total quota.
     A zero result means refuse to provision: ext4 interprets zero as unlimited.
     """
     floor = (usable * 2 + 99) // 100
     remaining_clips = max(0, clips_quota - clips_used)
     remaining_training = max(0, training_quota - training_used)
-    limit = max(0, available + media_used - remaining_clips - remaining_training - floor) // MIB
+    remaining_frigate = max(0, frigate_quota - frigate_used)
+    limit = max(0, available + media_used - remaining_clips - remaining_training - remaining_frigate - floor) // MIB
     return min(cap_mib, limit) if cap_mib else limit
 
 
@@ -164,15 +167,23 @@ def configured_quota(knobs: Mapping[str, str], drive_fd: int, device: str, media
     clips_budget = clips.media_quota_mib(clips_settings.cap_mib, clips_settings.quota_high_pct) * MIB
     training_used, training_quota = scratch.get_project_quota(device, TRAINING_PROJECT)
     if knobs.get("CAMERA_LIVINGROOM_CAPTURE_ENABLED") == "true":
-        training = knobs.get("CAMERA_LIVINGROOM_CAPTURE_QUOTA_MIB", "409600")
+        training = (knobs.get("CAMERA_LIVINGROOM_CAPTURE_QUOTA_MIB", "") or "409600").strip()
         if not re.fullmatch(r"[0-9]{1,12}", training):
             raise scratch.Refused("CAMERA_LIVINGROOM_CAPTURE_QUOTA_MIB must be a non-negative whole number of MiB")
         training_quota = max(training_quota, int(training) * MIB)
+    frigate_used, frigate_quota = 0, 0
+    if knobs.get("FRIGATE_ENABLED", "").strip() == "true":
+        frigate_used, frigate_hard = scratch.get_project_quota(device, FRIGATE_PROJECT)
+        frigate_cap = (knobs.get("FRIGATE_CAP_MIB", "") or "102400").strip()
+        if not re.fullmatch(r"[0-9]{1,12}", frigate_cap) or int(frigate_cap) <= 0:
+            raise scratch.Refused("FRIGATE_CAP_MIB must be a positive whole number of MiB (> 0)")
+        frigate_quota = max(frigate_used, max(frigate_hard, int(frigate_cap) * MIB))
     cap = knobs.get("MEDIA_ARR_CAP_MIB", "") or "0"
     if not re.fullmatch(r"[0-9]{1,12}", cap):
         raise scratch.Refused("MEDIA_ARR_CAP_MIB must be a non-negative whole number of MiB")
     return quota_limit_mib(usable, available, clips_used, max(clips_hard, clips_budget), media_used, int(cap),
-                           training_used=training_used, training_quota=training_quota)
+                           training_used=training_used, training_quota=training_quota,
+                           frigate_used=frigate_used, frigate_quota=frigate_quota)
 
 
 def ensure(knobs: Mapping[str, str]) -> Dict[str, object]:
@@ -237,7 +248,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     knobs = mc.read_env_file(args.env_file)
     # Compose's shell environment takes precedence over its .env file.
-    for key in ("MEDIA_ARR_DIR", "MEDIA_ARR_CAP_MIB", "MEDIA_ARR_PGID", "MEDIA_ARR_ENABLED"):
+    for key in ("MEDIA_ARR_DIR", "MEDIA_ARR_CAP_MIB", "MEDIA_ARR_PGID", "MEDIA_ARR_ENABLED",
+                "FRIGATE_ENABLED", "FRIGATE_CAP_MIB"):
         if key in os.environ:
             knobs[key] = os.environ[key]
     if args.verb == "enabled":

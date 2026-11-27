@@ -61,6 +61,11 @@ import sys
 import threading
 import time
 
+# The capture helper is installed BESIDE this script by wall-firstboot.sh, as
+# wall_audio_state.py is beside the switch applier: stdlib only, one directory.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wall_capture                                                # noqa: E402
+
 RATE = 48000
 CHANNELS = 2
 BLOCK_SECONDS = 0.1
@@ -99,6 +104,14 @@ BUS_SOURCES = (
 def sources_for(mode):
     """The capture PCMs this mode's detector reads. Implements: SR-028, LLR-014."""
     return BUS_SOURCES if mode == "bus" else SOURCES
+
+
+def _arecord_stream(pcm):
+    """The capture child for one source: raw S16_LE at the detector's shape."""
+    return wall_capture.ArecordStream(
+        ["/usr/bin/arecord", "-D", pcm, "-f", "S16_LE", "-r", str(RATE),
+         "-c", str(CHANNELS), "-q", "-t", "raw"],
+        BLOCK_BYTES, STALL_REOPEN_SECONDS)
 
 
 def log(message):
@@ -225,6 +238,14 @@ SAFE_STATE_FILE = "/run/wall-amp-trigger/off-verified"
 # amplifier never powers down. The off path did not fire at all until this
 # existed.
 STALE_SECONDS = 1.0
+
+# A capture that has delivered nothing for this long is closed and opened again
+# (2026-11-25). STALE_SECONDS above decides that a source counts as silent; this
+# decides that its reader is worth replacing. Five seconds is long enough that a
+# switch move does not churn the child, and short enough that a hung reader
+# costs a few seconds of a song rather than a day. See wall_capture.py.
+STALL_REOPEN_SECONDS = _env("WALL_AMP_STALL_REOPEN_SECONDS", 5.0, lo=2.0, hi=600.0)
+STALL_REOPEN_PAUSE_SECONDS = 0.2
 
 MODE_FILE = "/etc/wall-panel/audio-mode"
 
@@ -444,6 +465,13 @@ def publish_bus_telemetry(level, active, path=BUS_TELEMETRY_FILE):
             "observed_monotonic_ms": int(level.updated * 1000) if fresh else 0,
             "reference_dbfs": BUS_REFERENCE_DBFS,
             "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            # ADDITIVE, schema unchanged (2026-11-25): what the reader is doing,
+            # so `valid: false` can be told apart -- a quiet tap, a capture being
+            # reopened because it stopped delivering, or no capture at all. Both
+            # readers of this document take fields by name.
+            "capture": (getattr(level, "capture_state", "down")
+                        if level is not None else "absent"),
+            "reopens": int(getattr(level, "reopens", 0)) if level is not None else 0,
         }
         payload = json.dumps(document, sort_keys=True) + "\n"
         temporary = path + ".new"
@@ -474,9 +502,12 @@ class Level:
     subtraction: subtracting each block's mean also attenuates genuine
     low-frequency content, which would bias the detector against bass-heavy
     material.
+
+    The capture itself is a `wall_capture.ArecordStream`; this class owns the
+    reopen policy and the arithmetic. `stream_factory(pcm)` is the test seam.
     """
 
-    def __init__(self, pcm, offset_db):
+    def __init__(self, pcm, offset_db, stream_factory=None):
         self.pcm = pcm
         self.offset_db = offset_db
         self.dbfs = -120.0
@@ -488,8 +519,16 @@ class Level:
         self._band_turn = False
         self.alive = False
         self.updated = 0.0
+        # What the capture is doing, for the journal and the telemetry: flowing,
+        # stalled (a live child delivering nothing, reopened on a timer) or
+        # down (no child, or one that would not open). Never read by a decision.
+        self.capture_state = "down"
+        self.reopens = 0
         self._hp = [0.0, 0.0]
         self._prev = [0.0, 0.0]
+        # 2*pi*fc/rate for a one-pole high-pass; fc = 8 Hz.
+        self._k = 1.0 / (1.0 + 2 * math.pi * 8.0 / RATE)
+        self._stream_factory = stream_factory or _arecord_stream
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -499,55 +538,75 @@ class Level:
     def stop(self):
         self._stop.set()
 
+    def _ingest(self, raw):
+        """Measure one whole block. The detector's arithmetic, unchanged."""
+        k = self._k
+        samples = struct.unpack("<%dh" % (len(raw) // 2), raw)
+        peak_rms = 0.0
+        for ch in range(CHANNELS):
+            acc = 0.0
+            hp, prev = self._hp[ch], self._prev[ch]
+            for i in range(ch, len(samples), CHANNELS):
+                x = float(samples[i])
+                hp = k * (hp + x - prev)
+                prev = x
+                acc += hp * hp
+            self._hp[ch], self._prev[ch] = hp, prev
+            peak_rms = max(peak_rms, math.sqrt(acc / BLOCK_FRAMES))
+        self.dbfs = (20 * math.log10(peak_rms / 32768.0)
+                     if peak_rms > 0 else -120.0)
+        # Item L. Computed from the block ALREADY in hand -- no
+        # second capture, no routing change -- and on every OTHER
+        # block, which is what bounds the cost against the
+        # detector's own 100 ms budget. The peak is free; the bands
+        # are not, so they alternate.
+        self.peak = max(abs(v) for v in samples) / 32768.0 if samples else 0.0
+        self._band_turn = not self._band_turn
+        if self._band_turn:
+            self.bands = band_levels(samples, CHANNELS, BLOCK_FRAMES)
+        self.updated = time.monotonic()
+
     def _run(self):
-        # 2*pi*fc/rate for a one-pole high-pass; fc = 8 Hz.
-        k = 1.0 / (1.0 + 2 * math.pi * 8.0 / RATE)
         backoff = 1.0
+        # The start of the current stall episode (the last block before it), or
+        # None while blocks flow. One journal line opens an episode and one
+        # closes it, however many reopens it takes in between: a switch left on
+        # Headset stalls this tap for hours, legitimately, and must not fill the
+        # journal.
+        stalled_since = None
+        episode_reopens = 0
         while not self._stop.is_set():
-            proc = None
+            stream = self._stream_factory(self.pcm)
+            if not stream.open():
+                exc = stream.open_error
+                if getattr(exc, "errno", None) != errno.ENOENT:
+                    log("capture %s: %s" % (self.pcm, exc))
+                self.capture_state = "down"
+                # A source that is absent in this mode must not spin.
+                self._stop.wait(backoff)
+                backoff = min(backoff * 2, 8.0)
+                continue
+            self.alive = True
             try:
-                proc = subprocess.Popen(
-                    ["/usr/bin/arecord", "-D", self.pcm, "-f", "S16_LE",
-                     "-r", str(RATE), "-c", str(CHANNELS), "-q", "-t", "raw"],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                self.alive = True
                 while not self._stop.is_set():
-                    raw = proc.stdout.read(BLOCK_BYTES)
-                    if not raw or len(raw) < BLOCK_BYTES:
+                    raw = stream.read_block(self._stop)
+                    if raw is None:
                         break
                     # Reset only once data has actually flowed. Resetting on a
-                    # successful Popen instead means a PCM that fails to open --
+                    # successful open instead means a PCM that fails to open --
                     # which happens inside the child, so nothing is raised here --
                     # respawns arecord every second forever and never reaches the
                     # backoff this loop exists to apply.
                     backoff = 1.0
-                    samples = struct.unpack("<%dh" % (len(raw) // 2), raw)
-                    peak_rms = 0.0
-                    for ch in range(CHANNELS):
-                        acc = 0.0
-                        hp, prev = self._hp[ch], self._prev[ch]
-                        for i in range(ch, len(samples), CHANNELS):
-                            x = float(samples[i])
-                            hp = k * (hp + x - prev)
-                            prev = x
-                            acc += hp * hp
-                        self._hp[ch], self._prev[ch] = hp, prev
-                        peak_rms = max(peak_rms, math.sqrt(acc / BLOCK_FRAMES))
-                    self.dbfs = (20 * math.log10(peak_rms / 32768.0)
-                                 if peak_rms > 0 else -120.0)
-                    # Item L. Computed from the block ALREADY in hand -- no
-                    # second capture, no routing change -- and on every OTHER
-                    # block, which is what bounds the cost against the
-                    # detector's own 100 ms budget. The peak is free; the bands
-                    # are not, so they alternate.
-                    self.peak = max(abs(v) for v in samples) / 32768.0 if samples else 0.0
-                    self._band_turn = not self._band_turn
-                    if self._band_turn:
-                        self.bands = band_levels(samples, CHANNELS, BLOCK_FRAMES)
-                    self.updated = time.monotonic()
-            except OSError as exc:
-                if exc.errno != errno.ENOENT:
-                    log("capture %s: %s" % (self.pcm, exc))
+                    if stalled_since is not None:
+                        log("capture %s: delivering again after %d reopen(s), "
+                            "%.0fs without a block"
+                            % (self.pcm, episode_reopens,
+                               time.monotonic() - stalled_since))
+                        stalled_since = None
+                        episode_reopens = 0
+                    self.capture_state = "flowing"
+                    self._ingest(raw)
             finally:
                 self.alive = False
                 self.dbfs = -120.0
@@ -555,21 +614,35 @@ class Level:
                 # frozen visualizer is indistinguishable from a quiet room.
                 self.peak = 0.0
                 self.bands = [0.0] * len(BUS_BANDS_HZ)
-                if proc is not None:
-                    # ALSA reports open failures on the CHILD's stderr, so
-                    # discarding it makes a bad PCM completely silent in the
-                    # journal while the service still reports active.
-                    try:
-                        if proc.stderr is not None:
-                            err = proc.stderr.read(2048).decode("utf-8", "replace")
-                            err = err.strip()
-                            if err:
-                                log("capture %s: %s" % (self.pcm, err.splitlines()[0]))
-                    except (OSError, ValueError):
-                        pass
-                    _reap(proc)
-            # A source that is absent in this mode (kiosk_monitor when the
-            # Loopback is not configured) must not spin.
+                # ALSA reports open failures on the CHILD's stderr, so
+                # discarding it makes a bad PCM completely silent in the
+                # journal while the service still reports active.
+                message = stream.close()
+            reason = stream.end_reason
+            if self._stop.is_set() or reason == wall_capture.END_STOPPED:
+                break
+            if reason == wall_capture.END_STALLED:
+                # A LIVE CHILD THAT STOPPED DELIVERING (2026-11-25). Before
+                # this, only an exiting child was replaced, so a silent one held
+                # this source stale -- and the relay off -- until somebody
+                # restarted the unit. The pause is short and does not grow: the
+                # stall timeout already bounds the rate, and a tap that is quiet
+                # because the switch is elsewhere must have a reader in place
+                # the moment audio returns.
+                self.reopens += 1
+                episode_reopens += 1
+                self.capture_state = "stalled"
+                if stalled_since is None:
+                    stalled_since = stream.last_data
+                    log("capture %s: no block for %.0fs; reopening it every "
+                        "%.0fs until it delivers (the switch is off Speaker, or "
+                        "the reader hung)"
+                        % (self.pcm, STALL_REOPEN_SECONDS, STALL_REOPEN_SECONDS))
+                self._stop.wait(STALL_REOPEN_PAUSE_SECONDS)
+                continue
+            if message:
+                log("capture %s: %s" % (self.pcm, message.splitlines()[0]))
+            self.capture_state = "down"
             self._stop.wait(backoff)
             # Capped at 8 s, not 30 (item 25, 2026-09-13). The cap is there so a
             # source that is absent in this mode does not spin, and 8 s costs

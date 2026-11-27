@@ -1828,7 +1828,10 @@ fi
 
 # wall_audio_state.py is the applier's pure core and is imported from beside
 # it, so the two must land in the SAME directory or the switch cannot start.
-for _f in panel-volume-request.py panel-volume-keys.py panel-amp-trigger.py wall-alsaloop-guard.py wall-usb-hub-reset.py wall_audio_state.py wall-bt-call.py panel-bus-visualizer.py; do
+# wall_capture.py is the same arrangement for the amplifier detector and the
+# merged-bus visualizer, which both import it (the capture stall watchdog,
+# 2026-11-25): without it neither daemon starts.
+for _f in panel-volume-request.py panel-volume-keys.py panel-amp-trigger.py wall-alsaloop-guard.py wall-usb-hub-reset.py wall_audio_state.py wall-bt-call.py panel-bus-visualizer.py wall_capture.py; do
     if [ -f "$PAYLOAD/$_f" ]; then
         install -m 0755 "$PAYLOAD/$_f" "/usr/local/lib/wall-panel/$_f"
     else

@@ -12,6 +12,14 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-27 - alsaloop spin recovery on `alsaloop-spin-guard-2026-11-25`.**
+- **Gate:** G1. SR-082 is amended in place and linked to LLR-1760..1763 and TC-2270..2272.
+- **What changed:** the guard samples CPU time and voluntary switches. With a full 10-second window at 75% CPU or higher and frozen switches, it sends SIGTERM and escalates to SIGKILL after three seconds if needed. The 75% threshold allows for the roughly 78% observed after panel resume. S/PDIF relaunches through its existing backoff. Other guard units exit 1 to systemd. `--spin-seconds 0` disables detection.
+- **Verification:** the targeted test suites passed (637 passed, 16 skipped). Configuration validation passed. Traceability reported 24 existing orphans and zero integrity findings, with no new orphan entries.
+- **Mutation checks:** changing AND to OR and removing SIGTERM, SIGKILL, or both each failed the expected test. The guard's on-disk bytes and SHA-256 matched before and after.
+- **Full pytest run on Windows:** 6,741 passed, 950 skipped, 89 failed. The audio isolation suite passed all 33 tests serially after one timeout under xdist. The re-enumeration suite had no failures under xdist. Several other failures cited Windows shell or path errors.
+- **Pending:** Local commit and Owner review before integration. The workspace sandbox denied write access to the linked worktree's Git index. Linux process tests and recovery of a real spinning alsaloop on the panel remain unverified.
+
 **2026-11-24 evening - Sleep B step R1: REAL NIGHT SLEEP LIVE on the wall panel from 20:21 CST (live config only; no release).** The Owner chose it (HomeHub open-items D18) after four note-only nights.
 - **What:** the panel's `/etc/wall-panel/wall.env`: `NIGHT_SLEEP` observe -> suspend (the only value changed, asserted),
   and its sleep comments replaced by this repo's `wall.env.example` text. sha256 `065a2e7b...` ->

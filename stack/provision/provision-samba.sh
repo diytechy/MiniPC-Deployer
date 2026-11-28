@@ -133,6 +133,11 @@ while IFS= read -r p; do
         # smb.conf was already written, skipping account provisioning entirely.
         mkdir -p "$p" 2>/dev/null || log "         ERROR: could not create $p"
     fi
+    if [ "$p" = "$LIBRARY_ROOT/Private/PictureSorter" ] && [ -d "$p" ]; then
+        for _ps_sub in "To Sort" "Needs Edits" "Backups"; do
+            [ -d "$p/$_ps_sub" ] || mkdir -p "$p/$_ps_sub" 2>/dev/null || log "         ERROR: could not create $p/$_ps_sub"
+        done
+    fi
 done < <(awk -F'=' '/^[[:space:]]*path[[:space:]]*=/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2 }' "$FRAGMENT")
 
 systemctl enable smbd >/dev/null 2>&1 || true

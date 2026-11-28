@@ -50,7 +50,9 @@ def test_compose_contract(media, service, image, tag, port, inner, cpus, memory)
     assert svc["cap_drop"] == ["ALL"]
     assert svc["cap_add"] == ["CHOWN", "SETUID", "SETGID"]
     assert svc["security_opt"] == ["no-new-privileges:true"]
-    assert (svc["cpus"], svc["mem_limit"], svc["restart"]) == (cpus, memory, "no")
+    # Docker restarts a crash or an OOM kill; every deliberate stop (the unit, the
+    # backup's quiesce) is a `docker stop` it leaves alone.
+    assert (svc["cpus"], svc["mem_limit"], svc["restart"]) == (cpus, memory, "unless-stopped")
     assert env["MEDIA_ARR_ENABLED"] == "false"
     assert env["MEDIA_ARR_DIR"] == "/srv/media/MediaArr"
     assert env["MEDIA_ARR_PUID"] == "1000" and env["MEDIA_ARR_PGID"] == "3000"
@@ -419,6 +421,9 @@ def test_lifecycle_orders_storage_restore_and_start():
     compose = "/usr/bin/docker compose --project-directory /opt/homehub/stack --profile media-arr"
     assert f"ExecStart={compose} up -d holyarrs sabnzbd" in unit
     assert f"ExecStop={compose} stop holyarrs sabnzbd" in unit
+    # BindsTo= stops the unit when the drive goes; being wanted by the mount is
+    # what starts it again when the drive comes back.
+    assert "\nWantedBy=multi-user.target srv-media.mount\n" in unit
     installer = (STACK / "autoinstall" / "firstboot.sh").read_text(encoding="utf-8")
     assert (installer.index('bash "$STACK_DIR/provision/provision-mounts.sh"')
             < installer.index('homehub_media_arr.py" ensure')

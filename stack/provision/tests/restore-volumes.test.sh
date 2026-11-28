@@ -40,6 +40,9 @@
 #   R17 RustDesk's private and public key pair comes back via its profile
 #   R18 both MediaArr config volumes come back via the media-arr profile
 #   R19 detached MediaArr restores both configs into labeled volumes only
+#   R20 a volume that already exists never reaches `compose create`, which
+#       would recreate a live container whose config changed and leave the
+#       replacement stopped (this step runs on every firstboot re-run)
 #
 # Usage: bash restore-volumes.test.sh [--keep-tmp]
 set -uo pipefail
@@ -93,6 +96,7 @@ case "$1" in
     if [ "${1:-}" = "--profile" ]; then profile="${2:-}"; shift 2; fi
     [ "${1:-}" = create ] || exit 1
     svc="${2:-}"
+    printf '%s\n' "$svc" >>"$VOLROOT/.compose-log"   # R20: every create, profiled or not
     [ "$svc" = finance-auditor ] && [ "$profile" != finance-auditor ] && exit 1
     # hbbs is profile-gated too, and `rustdesk` must never be in
     # COMPOSE_PROFILES, so the caller has to name the profile explicitly or
@@ -484,6 +488,39 @@ if [ ! -s "$VOLROOT/.profile-log" ] && [ ! -e "$TMP/detached" ]; then
     pass "R19 no MediaArr containers or data directory were created"
 else
     fail "R19 Compose create was called or the missing media path was created"
+fi
+
+echo
+echo "== R20: a volume that already exists never reaches compose create =="
+# The live-hub case. Once the drive holds an archive this step runs on every
+# firstboot, and `compose create` recreates a running container whose config
+# changed, leaving the replacement stopped. homehub-media-arr starts HolyArrs and
+# SABnzbd once, so they would stay down under a unit that still reads active.
+rm -rf "$VOLROOT"/stack_* "$VOLROOT"/restore-test_* "$VOLROOT/.direct-log"
+media_dir="$TMP/media/MediaArr"
+mkdir -p "$media_dir"
+r20_table='caddy:caddy_data:caddy holyarrs:holyarrs_config:holyarrs'
+r20_run() {
+    : >"$TMP/result.log"
+    MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$STACK" HOMEHUB_RESTORE_FAILDIR="$FAILDIR" \
+        MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+        bash "$SUT" "$DRIVE" "$TMP/result.log" "$r20_table" >"$TMP/sut.out" 2>&1
+}
+: >"$VOLROOT/.compose-log"
+r20_run   # a fresh install: both volumes are missing, so compose creates them
+if grep -qx caddy "$VOLROOT/.compose-log" && grep -qx holyarrs "$VOLROOT/.compose-log" \
+   && [ "$(grep -c '^ok ' "$TMP/result.log")" = 2 ]; then
+    pass "R20 a missing volume still goes through compose create and is restored"
+else
+    fail "R20 fresh pass: creates=$(tr '\n' ' ' <"$VOLROOT/.compose-log") log=$(tr '\n' ' ' <"$TMP/result.log")"
+fi
+: >"$VOLROOT/.compose-log"
+r20_run   # a firstboot re-run on the live hub: both volumes already exist
+if [ ! -s "$VOLROOT/.compose-log" ] \
+   && [ "$(grep -c 'already existed and is not empty' "$TMP/result.log")" = 2 ]; then
+    pass "R20 a re-run declined both existing volumes without calling compose create"
+else
+    fail "R20 re-run: creates=$(tr '\n' ' ' <"$VOLROOT/.compose-log") log=$(tr '\n' ' ' <"$TMP/result.log")"
 fi
 
 echo

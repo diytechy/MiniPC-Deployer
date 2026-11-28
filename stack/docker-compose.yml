@@ -1410,7 +1410,19 @@ services:
     restart: unless-stopped
 
   # The systemd unit owns this profile so every managed start checks the drive
-  # and hard quota. Keep it out of COMPOSE_PROFILES and Docker's restart loop.
+  # and hard quota. Keep it out of COMPOSE_PROFILES.
+  #
+  # `restart: unless-stopped` ON BOTH, AND THE UNIT STILL OWNS EVERY BOOT START.
+  # homehub-media-arr.service is a RemainAfterExit oneshot, so with `restart:
+  # "no"` an OOM kill, a crash or a `systemctl restart docker` left HolyArrs and
+  # SABnzbd down under a unit that still read active, until someone noticed.
+  # Docker now restarts those; it never restarts a container that was stopped
+  # deliberately. The unit's ExecStop at shutdown, its BindsTo stop when the drive
+  # goes, and the backup's quiesce are all `docker stop`, so none of them is
+  # undone, and after a clean reboot only the unit, behind its mount and quota
+  # checks, starts them. The one case Docker can start them first is an unclean
+  # shutdown; create_host_path: false then fails the start if /srv/media is not
+  # mounted rather than creating the path on /.
   holyarrs:
     image: holyarrs/holyarrs:${HOLYARRS_IMAGE_TAG}
     container_name: holyarrs
@@ -1433,7 +1445,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cpus: "1.5"
     mem_limit: 512m
-    restart: "no"
+    restart: unless-stopped
 
   sabnzbd:
     image: lscr.io/linuxserver/sabnzbd:${SABNZBD_IMAGE_TAG}
@@ -1457,7 +1469,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cpus: "2.0"
     mem_limit: 1g
-    restart: "no"
+    restart: unless-stopped
 
   # Bounded Frigate NVR trial: systemd owns lifecycle (homehub-frigate.service),
   # renders runtime config into /run/homehub-frigate, enforces ext4 project 7108

@@ -14,6 +14,13 @@ WorkingDirectory=/opt/homehub/stack
 RuntimeDirectory=homehub-frigate
 RuntimeDirectoryMode=0700
 ExecCondition=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py enabled
+# MediaArr first, when it is enabled. Each ensure reserves the other's quota, and
+# MediaArr only makes room for Frigate when ITS ensure runs. Turning Frigate on
+# while MediaArr is active and auto-sized would otherwise be refused here on
+# every start ("no Frigate quota headroom") until media-arr happened to restart.
+# Never fatal: `enabled` exits 1 when MediaArr is off, and Frigate's own ensure
+# below still decides whether there is room.
+ExecStartPre=-/bin/sh -c '/usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py enabled && exec /usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py ensure'
 ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py ensure
 ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py render
 ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py guard
@@ -22,9 +29,19 @@ ExecStart=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py redact-
 ExecStop=/usr/bin/docker compose --project-directory /opt/homehub/stack --profile frigate stop --timeout 15 frigate
 ExecStopPost=-/usr/bin/docker rm -f frigate
 Restart=always
+# Back off instead of retrying a failure that will not clear (no quota headroom,
+# a disabled relay, a config Frigate rejects) every 15 s forever: 15 s rising to
+# 5 min over five steps. systemd never resets this count after a healthy run
+# (measured on the panel, wall-spdif-in.service), only on a manual start such as
+# firstboot's, so the ceiling stays short: a later crash after a bad patch waits
+# at most 5 min. RestartSteps needs systemd 254+; the hub runs 255.
 RestartSec=15
+RestartSteps=5
+RestartMaxDelaySec=300
 TimeoutStartSec=180
 TimeoutStopSec=30
 
 [Install]
-WantedBy=multi-user.target
+# srv-media.mount too, so the drive's return restarts Frigate after BindsTo=
+# stopped it (see homehub-media-arr.service).
+WantedBy=multi-user.target srv-media.mount

@@ -288,7 +288,8 @@ def test_render_phase1_and_phase2_and_vaapi_toggle(frigate, tmp_path, monkeypatc
     assert frigate.main(["--env-file", str(env_file), "--runtime-dir", str(run_dir), "render"]) == 0
     cfg2 = yaml.safe_load((run_dir / "config.yml").read_text(encoding="utf-8"))
     assert cfg2["ffmpeg"]["hwaccel_args"] == "preset-vaapi"
-    assert cfg2["record"]["retain"] == {"days": 5, "mode": "motion"}
+    assert cfg2["record"]["motion"] == {"days": 5}
+    assert "retain" not in cfg2["record"]
     assert list(cfg2["cameras"]) == ["door", "livingroom", "corner"]
     lr_inputs = cfg2["cameras"]["livingroom"]["ffmpeg"]["inputs"]
     assert lr_inputs[0] == {"path": "rtsp://lruser:lr%23pass@192.0.2.10:8564/livingroom-main?video", "roles": ["record"]}

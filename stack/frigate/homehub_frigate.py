@@ -45,7 +45,7 @@ ALLOWED_CAMERAS = ("door", "livingroom", "corner")
 CAMERA_PROFILES = {
     "door": {
         "detect": {"enabled": True, "width": 512, "height": 512, "fps": 4},
-        "objects": {"track": ["person", "car", "dog", "cat", "package"]},
+        "objects": {"track": ["person", "car", "dog", "cat"]},
     },
     "livingroom": {
         "detect": {"enabled": True, "width": 768, "height": 432, "fps": 3},
@@ -417,7 +417,7 @@ def build_config(knobs: Mapping[str, str], raw: Mapping[str, str],
         "ffmpeg": ffmpeg_cfg,
         "record": {
             "enabled": True,
-            "retain": {"days": retain_days, "mode": "motion"},
+            "motion": {"days": retain_days},
             "alerts": {"retain": {"days": events_days, "mode": "motion"}},
             "detections": {"retain": {"days": events_days, "mode": "motion"}},
         },

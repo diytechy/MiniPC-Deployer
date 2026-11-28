@@ -315,6 +315,7 @@ def test_jellyfin_override_combinations(bash, tmp_path, igpu, mounted, enabled):
     env = dict(os.environ, STACK_DIR=tmp_path.as_posix(), RENDER_NODE=render.as_posix(), MEDIA_ARR_ENABLED=enabled,
                FRIGATE_ENABLED="false",
                MEDIA_MOUNT=tmp_path.as_posix(), MEDIA_ARR_VIDEOS_DIR=video_dir.as_posix(),
+               MEDIA_ARR_MUSIC_DIR=(tmp_path / "absent-music").as_posix(),
                MOUNTPOINT_CMD="true" if mounted else "false")
     script = STACK / "provision" / "provision-compose-overrides.sh"
     result = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, encoding="utf-8")
@@ -334,6 +335,48 @@ def test_jellyfin_override_combinations(bash, tmp_path, igpu, mounted, enabled):
 def video_bind(path):
     return {"type": "bind", "source": path.as_posix(), "target": "/media-dl",
             "read_only": True, "bind": {"create_host_path": False}}
+
+
+def music_bind(path):
+    return {"type": "bind", "source": path.as_posix(), "target": "/music/Downloads",
+            "read_only": True, "bind": {"create_host_path": False}}
+
+
+@pytest.mark.parametrize("mounted", [False, True])
+def test_navidrome_uses_configured_root_only_with_existing_music(bash, tmp_path, mounted):
+    base = yaml.safe_load((STACK / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert base["services"]["navidrome"]["environment"]["ND_MUSICFOLDER"] == "/music"
+    assert "${MEDIA_ROOT}/Music:/music/Library:ro" in base["services"]["navidrome"]["volumes"]
+
+    root = tmp_path / "MediaArr"
+    root.mkdir()
+    (tmp_path / ".env").write_text(
+        f'MEDIA_ARR_ENABLED=true\nMEDIA_ARR_DIR="{root.as_posix()}"\nFRIGATE_ENABLED=false\n',
+        encoding="utf-8",
+    )
+    env = dict(os.environ, STACK_DIR=tmp_path.as_posix(), RENDER_NODE=(tmp_path / "dri").as_posix(),
+               MEDIA_MOUNT=tmp_path.as_posix(), MOUNTPOINT_CMD="true" if mounted else "false")
+    for key in ("MEDIA_ARR_ENABLED", "MEDIA_ARR_DIR", "MEDIA_ARR_VIDEOS_DIR", "MEDIA_ARR_MUSIC_DIR", "FRIGATE_ENABLED"):
+        env.pop(key, None)
+    script = STACK / "provision" / "provision-compose-overrides.sh"
+    override = tmp_path / "docker-compose.override.yml"
+    subprocess.run([bash, str(script)], env=env, check=True)
+    assert not override.exists()
+
+    (root / "Music").mkdir()
+    subprocess.run([bash, str(script)], env=env, check=True)
+    assert override.exists() is mounted
+    if mounted:
+        services = yaml.safe_load(override.read_text(encoding="utf-8"))["services"]
+        assert "jellyfin" not in services
+        assert services["navidrome"]["volumes"] == [music_bind(root / "Music")]
+        (root / "Videos").mkdir()
+        subprocess.run([bash, str(script)], env=env, check=True)
+        both = yaml.safe_load(override.read_text(encoding="utf-8"))["services"]
+        assert both["jellyfin"]["volumes"] == [video_bind(root / "Videos")]
+        assert both["navidrome"]["volumes"] == [music_bind(root / "Music")]
+        subprocess.run([bash, str(script)], env=dict(env, MEDIA_ARR_ENABLED="false"), check=True)
+        assert not override.exists()
 
 
 @pytest.mark.parametrize("mounted", [False, True])

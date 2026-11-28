@@ -947,9 +947,9 @@ def collector_journal(sb, outcome, age=-3):
     return {"GAUGE_LOGIN_ANTIGRAVITY_LOG": str(path)}
 
 
-def test_antigravity_is_a_usage_source_with_five_gauges_and_no_knob_tc2245(tmp_path):
+def test_antigravity_is_a_usage_source_with_four_gauges_and_no_knob_tc2245(tmp_path):
     assert gl.KIND["antigravity"] == "usage" and gl.LABELS["antigravity"] == "Antigravity"
-    assert sorted(gl.GAUGES["antigravity"]) == sorted(AG_IDS) and len(AG_IDS) == 5
+    assert sorted(gl.GAUGES["antigravity"]) == sorted(AG_IDS) and len(AG_IDS) == 4
     sb = Sandbox(tmp_path, AG)
     ctx = sb.ctx()
     assert ctx.cred_path("antigravity") == sb.home.as_posix() + "/" + AG_CRED
@@ -959,13 +959,15 @@ def test_antigravity_is_a_usage_source_with_five_gauges_and_no_knob_tc2245(tmp_p
     assert row_of(Sandbox(tmp_path / "off", USAGE).ctx(), "antigravity")["state"] == "off"
 
 
-def test_antigravity_is_live_through_any_of_its_three_providers_and_dead_on_its_auth_line_tc2245(tmp_path):
+def test_antigravity_is_live_through_any_of_its_providers_and_dead_on_its_auth_line_tc2245(tmp_path):
     sb = Sandbox(tmp_path, AG)
     sb.write(AG_CRED, "token-" + CANARY_ACCESS)
-    sb.usage_journal({"gauges": [("ai-usage-antigravityargon-weekly", "live"),
+    sb.usage_journal({"gauges": [("ai-usage-antigravity3p-weekly", "live"),
                                  ("ai-usage-antigravity-weekly", "UNAVAILABLE")]})
     row = row_of(sb.ctx(), "antigravity")
-    assert row["state"] == "live" and "antigravityargon" in row["detail"]
+    assert row["state"] == "live" and "antigravity3p" in row["detail"]
+    # Argon's retired gauge (ended 2026-11-23) is no longer one of the source's.
+    assert not gl.key_belongs("antigravity", "ai-usage-antigravityargon-weekly")
     sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS], "extra": [ag_auth(confirmed=True)]})
     assert row_of(sb.ctx(), "antigravity")["state"] == "DEAD"
     sb.usage_journal({"gauges": [(k, "UNAVAILABLE") for k in AG_IDS]})

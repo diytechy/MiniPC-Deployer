@@ -91,8 +91,12 @@ One reader was added 2026-11-22 (HomeHub docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.
                                                             {"id":"3p-5h",...}]},
                  {"name":"Gemini 4 Argon","buckets":[
                   {"id":"gemini-argon-wtu-weekly","window":"weekly",...}]}]}}}
-            One source, three pools, five gauges, keyed on bucket IDS
-            (ANTIGRAVITY_BUCKETS), never on the display names.
+            Re-observed 2026-11-28 on the hub (agy 1.5.14) and the dev PC (agy
+            1.5.18): Google folded Argon into the Gemini pool on 2026-11-23, so
+            the answer is TWO pools, four buckets; and an unused pool's reset is
+            now the 1970 epoch rather than "one window from now". One source,
+            two pools, four gauges, keyed on bucket IDS (ANTIGRAVITY_BUCKETS),
+            never on the display names.
 
 THE FOUR ACCEPTANCE PROPERTIES, each with the symbol that enforces it:
   1. never writes a vendor credential file  -> `open_for_write`
@@ -1178,33 +1182,43 @@ ANTIGRAVITY_WINDOWS = {"weekly": 7 * 24 * 3600, "5h": 5 * 3600}
 # these pools twice in 2026 -- so a missing id is a missing reading, never 0 %.
 #
 # THE PROVIDER IS IN THE GAUGE ID, one per POOL: `antigravity` (the Gemini
-# pool), `antigravity3p` (Claude and GPT), `antigravityargon`. The panel groups
-# rings by `/^ai-usage-([a-z0-9]+)(?:-|$)/`, and the pools never share a reset
-# (each week starts at its own first use), so each needs its own ring rather
-# than a band inside one. The 5-hour gauges ride on the wire, off the wall, as
-# Claude's session gauge does (Owner ruling 2026-09-12: a ring draws its
-# provider's longest window).
+# pool) and `antigravity3p` (Claude and GPT). The panel groups rings by
+# `/^ai-usage-([a-z0-9]+)(?:-|$)/`, and the pools never share a reset (each
+# week starts at its own first use), so each needs its own ring rather than a
+# band inside one. The 5-hour gauges ride on the wire, off the wall, as Claude's
+# session gauge does (Owner ruling 2026-09-12: a ring draws its provider's
+# longest window).
 #
-# WHICH ARE OPTIONAL (GaugeSpec.optional: posted only once the vendor has named
-# them). The Gemini pool and the Claude+GPT pool, both windows each, are what
-# the Owner's Pro plan reports and what Google's own answer says every group
-# carries ("models share a weekly limit and a 5-hour limit"): if one goes
-# missing that is news, so it must read unavailable rather than vanish. ARGON IS
-# OPTIONAL because its existence is the plan's: Google's own text in the same
-# answer is "For paid Pro plans, Argon quota is separate. Higher Argon quota
-# (included as part of the larger Gemini quota bucket) is available on Ultra
-# plans" -- on Ultra there is no Argon bucket at all, and a ring that read
-# "unavailable" every cycle forever would teach the household to ignore the
-# word. Once seen it keeps being posted, so an Argon pool that disappears from a
-# Pro plan still goes stale in plain sight.
+# BOTH POOLS ARE REQUIRED. They are what the Owner's Pro plan reports and what
+# Google's own answer says every group carries ("models share a weekly limit
+# and a 5-hour limit"): if one goes missing that is news, so it must read
+# unavailable rather than vanish. The `optional` column stays for a pool whose
+# existence is the plan's rather than the product's.
+#
+# ARGON'S POOL IS GONE, AND SO IS ITS ROW. Until 2026-11-23 a Pro plan carried a
+# third group, "Gemini 4 Argon", with one bucket `gemini-argon-wtu-weekly`,
+# posted as `ai-usage-antigravityargon-weekly` (optional: Google's own text
+# said Ultra folds Argon into the Gemini pool). On 2026-11-23, the day Gemini 4
+# Carbon reached Pro, Google did the same for Pro: the hub last read the Argon
+# bucket at 14:18 CST that day, and since then "Gemini Models" lists Argon among
+# its members. The model itself leaves on 2026-11-30 (antigravity.google/docs/
+# models). The row was removed rather than kept optional because "once seen,
+# keeps being posted" turned it into a ring that read unavailable every cycle
+# for a pool that no longer exists -- the exact habit-forming grey the optional
+# rule was written to avoid. A bucket with that id in some later answer is now
+# simply unknown and ignored, like any other id this table does not name.
 ANTIGRAVITY_BUCKETS = (
     ("gemini-5h", "5h", "ai-usage-antigravity-session", "Antigravity Gemini 5h", False),
     ("gemini-weekly", "weekly", "ai-usage-antigravity-weekly", "Antigravity Gemini weekly", False),
     ("3p-5h", "5h", "ai-usage-antigravity3p-session", "Antigravity Claude+GPT 5h", False),
     ("3p-weekly", "weekly", "ai-usage-antigravity3p-weekly", "Antigravity Claude+GPT weekly", False),
-    ("gemini-argon-wtu-weekly", "weekly", "ai-usage-antigravityargon-weekly",
-     "Antigravity Argon weekly", True),
 )
+# THE "NOT STARTED" SENTINEL. Since 2026-11-24 (the hub's last sliding-window
+# read of the unused Claude+GPT pool was 14:52 CST that day) agy reports a pool
+# with no window running as remaining_fraction exactly 1 and reset_time
+# 1970-01-01T00:00:00Z. Before that it reported the same state as "a full window
+# starting at the moment of asking". See `antigravity_reading`.
+ANTIGRAVITY_NOT_STARTED_RESET = 0
 
 
 def antigravity_reading(bucket, window, now, observed_at, where):
@@ -1228,8 +1242,22 @@ def antigravity_reading(bucket, window, now, observed_at, where):
     inverted here, once, and `build_gauge` inverts it back for the wire.
 
     A remaining figure may RISE without a reset (measured 2026-11-22) and an
-    unused pool's reset is "one window from now" on every read: both are
-    accepted as they come. Neither is an error, and neither is smoothed.
+    unused pool's reset was "one window from now" on every read until
+    2026-11-24: both are accepted as they come. Neither is an error, and
+    neither is smoothed.
+
+    AN UNUSED POOL NOW SAYS SO WITH THE 1970 EPOCH (ANTIGRAVITY_NOT_STARTED_RESET,
+    observed 2026-11-28 on agy 1.5.14 and 1.5.18). `check_window` rightly
+    refuses a reset in the past as a replay, which greyed a perfectly healthy,
+    untouched Claude+GPT ring for four days. The epoch is read as "no window is
+    running" ONLY together with remaining_fraction exactly 1, and becomes what
+    agy itself reported for that state until 2026-11-24: nothing consumed, in a
+    full window that starts at the moment of asking (`observed_at`, clamped to
+    `now` as everywhere it is used as a time). That is a restatement of the
+    vendor's own encoding, not an invented window: the number is measured, and
+    a pace line drawn from it reads "full and on pace", which is the truth. The
+    epoch with ANY quota spent is a contradiction (usage with no window
+    running), so it stays a refused bucket -- unavailable, never a guess.
 
     Implements: SR-197, LLR-1733
     """
@@ -1243,9 +1271,15 @@ def antigravity_reading(bucket, window, now, observed_at, where):
                             % (where, fraction))
     consumed = check_percent((1.0 - float(fraction)) * 100.0, where)
     reset = bucket.get("reset_time")
-    window_end, window_seconds = check_window(
-        None if reset is None else parse_iso8601_utc(reset, where),
-        ANTIGRAVITY_WINDOWS[window], now, where)
+    end = None if reset is None else parse_iso8601_utc(reset, where)
+    length = ANTIGRAVITY_WINDOWS[window]
+    if end == ANTIGRAVITY_NOT_STARTED_RESET:
+        if fraction != 1:
+            raise SourceFailure(
+                "%s: reset_time is the 1970 epoch (agy's 'not started') but %.4f of the "
+                "pool is already spent - a reading the feeder cannot place" % (where, 1.0 - fraction))
+        end = min(observed_at, now) + length
+    window_end, window_seconds = check_window(end, length, now, where)
     return Reading(consumed, window_end, window_seconds, observed_at=observed_at)
 
 
@@ -1258,7 +1292,8 @@ def parse_antigravity_usage(usage, now, observed_at):
       Outputs: one Reading per ANTIGRAVITY_BUCKETS row whose bucket is present
                and usable, and a list of what was not, worded for the journal.
                A REQUIRED bucket that is absent is listed; an OPTIONAL one that
-               is absent is not (Argon on an Ultra plan is ordinary).
+               is absent is not. A bucket id the table does not name (Argon's,
+               since 2026-11-23) is ignored.
       Raises:  SourceFailure when `groups` is not a list, or when NOT ONE row
                is usable -- an answer with nothing in it is not "all clear".
 
@@ -1396,7 +1431,7 @@ GAUGE_SPECS = (
     # emoji, whichever the panel builder bundles.
     GaugeSpec(GEMINI_GAUGE_KEY, gemini_label(()), "✨", "gemini"),
 ) + tuple(
-    # One source, three providers (one per pool): see ANTIGRAVITY_BUCKETS for the
+    # One source, two providers (one per pool): see ANTIGRAVITY_BUCKETS for the
     # ids, the labels and which are optional. Built from that table so the ids
     # the reader produces and the ids this feeder posts are one fact.
     GaugeSpec(key, label, ANTIGRAVITY_ICON, "antigravity", optional=optional)

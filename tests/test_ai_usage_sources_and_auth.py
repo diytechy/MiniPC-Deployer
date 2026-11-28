@@ -127,12 +127,13 @@ def test_claude2_gauges_group_under_their_own_provider_not_claude_sr067():
         providers.setdefault(spec.source, set()).add(match.group(1))
     # The readers' providers are all different: two accounts sharing `claude`
     # would merge into one ring on the panel. One provider per reader, except
-    # Antigravity, which posts one per POOL (SR-197): its three pools never share
+    # Antigravity, which posts one per POOL (SR-197): its two pools never share
     # a reset, so each needs a ring of its own rather than a band inside one.
+    # (Three until 2026-11-23, when Google folded Argon into the Gemini pool.)
     assert providers == {"codex": {"codex"}, "claude": {"claude"},
                          "claude2": {"claude2"}, "gemini": {"gemini"},
                          "opencode": {"opencode"},
-                         "antigravity": {"antigravity", "antigravity3p", "antigravityargon"}}
+                         "antigravity": {"antigravity", "antigravity3p"}}
     owners = [p for ps in providers.values() for p in ps]
     assert len(owners) == len(set(owners)), "a provider id is claimed by two sources"
 

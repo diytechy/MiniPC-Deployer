@@ -3,7 +3,7 @@
 Implements tests: TC-1215 (order/badges vs the real renderer), TC-1216
 (ownership), TC-1217 (idempotence, source untouched, atomic, inode),
 TC-1218 (disabled / dropped source), TC-1219 (secrets), TC-2244 (one
-`antigravity` source -> three slots, 2026-11-22).
+`antigravity` source -> three slots, 2026-11-22; two since 2026-11-28, TC-2247).
 Covers LLR-1121..LLR-1125, LLR-1734. Every contract is asserted against the OTHER side:
 the real normalizeGaugeRings and USAGE_PROVIDER_ORDER in OfficeWallNaglight.
 No FreeLLMAPI behaviour is asserted here (a later phase).
@@ -107,45 +107,47 @@ def test_tc1215_order_marks_badges_and_non_lossy_round_trip(tmp_path, sources, e
 
 
 # The Owner's rulings of 2026-11-22 (HomeHub docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md):
-# D1 Layout A (the three Antigravity rings where Gemini's stood), D2 (one Antigravity
-# mark on all three; Claude and OpenAI sub-marks under the Claude+GPT ring; "Ar" at the
-# Argon ring's lower right), D4 (claude2 out of the list, so Claude has no "1").
+# D1 Layout A (the Antigravity rings where Gemini's stood), D2 (one Antigravity mark on
+# each; Claude and OpenAI sub-marks under the Claude+GPT ring), D4 (claude2 out of the
+# list, so Claude has no "1"). The third, Argon, ring ("Ar" at its lower right) went
+# with Argon's pool on 2026-11-23 (TC-2247): its gauge is no longer posted, and a slot
+# for it would only ever have drawn a grey ring.
 ANTIGRAVITY_SLOTS = [
     {"provider": "antigravity", "mark": "antigravity"},
     {"provider": "antigravity3p", "mark": "antigravity", "subMarks": ["claude", "codex"]},
-    {"provider": "antigravityargon", "mark": "antigravity", "badge": "Ar", "badgePosition": "lower-right"},
 ]
-SIX_RINGS = ([{"provider": "claude", "mark": "claude"}, {"provider": "codex"}]
-             + ANTIGRAVITY_SLOTS + [{"provider": "opencode"}])
+FIVE_RINGS = ([{"provider": "claude", "mark": "claude"}, {"provider": "codex"}]
+              + ANTIGRAVITY_SLOTS + [{"provider": "opencode"}])
 
 
-def test_tc2244_one_antigravity_source_is_exactly_three_slots_in_layout_a(tmp_path):
+def test_tc2244_one_antigravity_source_is_exactly_two_slots_in_layout_a_tc2247(tmp_path):
     block = derived(tmp_path, "claude,codex,antigravity,opencode")
-    assert block["slots"] == SIX_RINGS
+    assert block["slots"] == FIVE_RINGS
+    assert "antigravityargon" not in json.dumps(block)
     assert block["unlisted"] == "hide" and block["derivedFrom"] == "AI_USAGE_SOURCES"
     result = normalise(block)
-    assert result["out"]["slots"] == SIX_RINGS, "normalizeGaugeRings dropped or changed a slot"
+    assert result["out"]["slots"] == FIVE_RINGS, "normalizeGaugeRings dropped or changed a slot"
     assert result["w"] == [], "renderer warned about the derived block"
 
 
 @pytest.mark.parametrize("sources", ["antigravity", "opencode,antigravity,codex,claude",
                                      "antigravity,antigravity", "claude,claude2,codex,antigravity,gemini,opencode"])
-def test_tc2244_the_three_follow_the_panels_order_wherever_the_source_is_listed(tmp_path, sources):
+def test_tc2244_the_pools_follow_the_panels_order_wherever_the_source_is_listed(tmp_path, sources):
     block = derived(tmp_path, sources)
     providers = [s["provider"] for s in block["slots"]]
     at = providers.index("antigravity")
-    assert block["slots"][at:at + 3] == ANTIGRAVITY_SLOTS
-    assert providers.count("antigravity3p") == 1
+    assert block["slots"][at:at + len(ANTIGRAVITY_SLOTS)] == ANTIGRAVITY_SLOTS
+    assert providers.count("antigravity3p") == 1 and "antigravityargon" not in providers
     if "gemini" in providers:
-        assert providers.index("antigravityargon") < providers.index("gemini")
+        assert providers.index("antigravity3p") < providers.index("gemini")
     if "claude2" in providers:      # the pair still carries its badges; Antigravity's slots are unchanged
         assert block["slots"][0] == {"provider": "claude", "mark": "claude", "badge": "1"}
     assert normalise(block)["w"] == []
 
 
 def test_tc2244_no_slot_names_a_provider_alias_as_a_mark():
-    """antigravity3p / antigravityargon are provider ids; the panel's RING_MARKS has only
-    `antigravity`, and a slot naming an alias as its mark would draw text instead."""
+    """antigravity3p is a provider id; the panel's RING_MARKS has only `antigravity`,
+    and a slot naming an alias as its mark would draw text instead."""
     for provider, slot in MODULE.PROVIDER_SLOT.items():
         assert slot["mark"] == "antigravity", provider
     assert set(MODULE.SOURCE_PROVIDERS["antigravity"]) == set(MODULE.PROVIDER_SLOT)

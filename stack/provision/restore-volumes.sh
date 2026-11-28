@@ -242,7 +242,16 @@ for entry in $TABLE; do
 
     # `create` normally gives the volume its Compose name and labels. The
     # MediaArr fallback applies those directly if the data bind is unavailable.
-    if ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
+    #
+    # ONLY A MISSING VOLUME GOES THROUGH COMPOSE. This step runs on every
+    # firstboot once the drive holds an archive, so on every deploy_stack
+    # re-run of a live hub too, and `compose create` RECREATES a container
+    # whose config changed: it stops the running one and does not start the
+    # replacement. A service its unit starts once (homehub-media-arr, the
+    # RustDesk listener) then stays down under a unit that still reads active.
+    # A volume that already exists needs nothing from compose; the checks
+    # below only need its mountpoint.
+    if [ "$pre_existed" = 0 ] && ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
         printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
         continue
     fi

@@ -12,6 +12,21 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-28 - MediaArr and Frigate recovery fixes on `media-arr-frigate-recovery-2026-11-28`. Not merged, not deployed.**
+- **Why:** a review of the 2026-11-27 hub batch, which is already live, found that these services could be left stopped, or retry forever, with nothing reporting it. The Owner approved the fixes.
+- **Restore:** `restore-volumes.sh` no longer passes an existing volume to `compose create` (R20). It runs on every firstboot once the drive holds an archive, and the first nightly archive of both configs landed at 03:00 today. Without the fix, every firstboot re-run after a HolyArrs or SABnzbd config change would recreate the container and leave it stopped under a unit that still read active. RustDesk has the same shape.
+- **HolyArrs and SABnzbd:** both now use `restart: unless-stopped`, so a crash, an OOM kill or a `systemctl restart docker` recovers. Every deliberate stop is a `docker stop`, which Docker leaves alone: the unit's ExecStop, its BindsTo stop, and the backup's quiesce. After a clean reboot only the unit starts them. Only an unclean shutdown can let Docker start them first, and `create_host_path: false` then fails the start if /srv/media is not mounted.
+- **Both units:** `WantedBy=multi-user.target srv-media.mount`, so the drive's return restarts what BindsTo stopped.
+- **Frigate:** restarts back off from 15 s to at most 300 s (`RestartSteps=5`) instead of every 15 s forever. It also runs MediaArr's ensure first, never fatally, so enabling Frigate while MediaArr is auto-sized is no longer refused on every start.
+- **Verification:**
+  - `restore-volumes.test.sh`: 48/48 in WSL. This is the first run of R18/R19. R20 fails with the fix reverted.
+  - `test_media_arr`, `test_frigate`, `test_deploy_stack`: 158 passed, 1 skipped.
+  - Four mutations (restart policy, mount WantedBy, fatal pre-check, no backoff): each one is caught.
+  - `validate_config.py` passes.
+  - `systemd-analyze verify` on the hub (systemd 255) reports only the fstab mount unit it cannot see, the same as the installed unit.
+- **Not proven:** none of this has run on the hub. Docker's restart behaviour is reasoned from its documented policy, not exercised. Neither the drive-return start, the backoff schedule nor the MediaArr pre-check has run.
+- **Deploy note:** ship `restore-volumes.sh` and the compose change in the same `deploy_stack` run. The new restart policy reaches the containers only when they are recreated, and firstboot's `systemctl start` is a no-op on the active oneshot. Run `systemctl restart homehub-media-arr.service` after the deploy (a brief interruption of both apps). Frigate picks up its unit changes at its next start.
+
 **2026-11-27 - Bounded Frigate NVR trial ready for review on `frigate-trial-2026-11-27`.**
 - **Gate:** G1. Added mount-gated `homehub-frigate.service` and `stack/frigate/homehub_frigate.py` (ext4 project 7108, `root:root` `0750`, POSIX ACLs stripped, mutual reservation with MediaArr 7107, RAM-only runtime `config.yml`, multi-relay `redact-run`, conditional `[ -c /dev/dri/renderD128 ]` override, `nvr.admin.<domain>` behind `admin-auth`).
 - **Pending:** Independent Hydrogen code review, local commit/merge, and Phase 0 live container verification of `ghcr.io/blakeblackshear/frigate:0.18.3`.

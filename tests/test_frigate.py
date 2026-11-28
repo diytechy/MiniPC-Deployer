@@ -377,8 +377,19 @@ def test_unit_firstboot_and_bake_guards(bash, tmp_path):
         "ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py guard",
         "redact-run -- /usr/bin/docker compose --project-directory /opt/homehub/stack --profile frigate up",
         "Restart=always",
+        "RestartSec=15",
+        "RestartSteps=5",
+        "RestartMaxDelaySec=300",
     ):
         assert directive in unit
+    assert "\nWantedBy=multi-user.target srv-media.mount\n" in unit
+    # MediaArr's ensure runs first and never fatally: it is what shrinks an
+    # auto-sized MediaArr to make room, and it is skipped when MediaArr is off.
+    media_pre = ("ExecStartPre=-/bin/sh -c '/usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py"
+                 " enabled && exec /usr/bin/python3 /opt/homehub/stack/media-arr/homehub_media_arr.py ensure'")
+    assert media_pre in unit
+    assert (unit.index(media_pre)
+            < unit.index("ExecStartPre=/usr/bin/python3 /opt/homehub/stack/frigate/homehub_frigate.py ensure"))
 
     installer = (STACK / "autoinstall" / "firstboot.sh").read_text(encoding="utf-8")
     assert (installer.index('homehub_media_arr.py" ensure')

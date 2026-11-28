@@ -222,8 +222,12 @@ The honest ledger of what has and has not been exercised is
 ### Starting HolyArrs and SABnzbd on MediaDrive (SR-012, SR-013)
 
 `MEDIA_ARR_ENABLED` controls both the systemd unit and offline image selection.
-The profile stays out of `COMPOSE_PROFILES` and both containers have Docker
-restarts disabled. MediaArr uses quota project 7107 after reserving unused Clips,
+The profile stays out of `COMPOSE_PROFILES`. Both containers use `restart:
+unless-stopped`, so Docker recovers a crash, an OOM kill or a daemon restart.
+Every deliberate stop is a `docker stop` that Docker leaves alone: the unit's
+ExecStop and its BindsTo stop, and the backup's quiesce. So after a clean
+reboot only the unit, behind its mount and quota checks, starts them. Both units
+are also wanted by `srv-media.mount`, so the drive's return restarts them. MediaArr uses quota project 7107 after reserving unused Clips,
 Training (7106), and active Frigate (7108) quota and a 2% free-space floor. Both tools share `/data`
 for same-filesystem moves. Caddy serves their LAN-gated admin sites and backups
 carry their config volumes. Restore can create those volumes while the drive

@@ -18,7 +18,8 @@ here.
   were merged into `claude_online` before the upgrade.
 - `msp430-amplifier-trigger` was not merged. It conflicts in 14 files with the
   LCUS-2 relay daemon, and SN-020 says the MSP430 implementation stays on its
-  own preservation branch. Whether to merge it anyway is the Owner's call.
+  own preservation branch. The Owner later ruled it stale: it is to be kept
+  as the tag `archive/msp430-amplifier-trigger` and the branch removed.
 
 ## What moved
 
@@ -147,7 +148,6 @@ here.
 - Accepting CMP-001 and the interface owners, far sides and channels above.
 - Accepting the SR, LLR and TC rows (all `Drafted`).
 - The README needs list, which summarises the needs in shorter words.
-- Whether `msp430-amplifier-trigger` stays on its own branch.
 - Whether to add `docs/kit-license`, which would put the Owner's name in this
   public repo.
 

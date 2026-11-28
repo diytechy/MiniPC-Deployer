@@ -2209,12 +2209,13 @@ brief supersedes its dated live-box state.
   repo delivered against a ratified brief (HOMELAB_RESTRUCTURE_PLAN.md); the
   requirement spine is intentionally **high-level** (proportionality doctrine).
 - **Round:** 1
-- **Open items:**
+- **Open items:** **moved to HomeHub on 2026-11-28** (the Owner's direction). HomeHub is
+  now the one list for every repo's open items: Owner decisions in
+  `docs/requirements/open-items.toml`, work in `docs/work/`, and the old ids mapped in
+  `docs/requirements/legacy-ids.toml`. Add new items there, not here. Each moved item
+  below is left as a pointer; resolved items stay as the record.
   - **Needs the Owner** _(ratification / manual steps — dial=HIGH)_:
-    - OI-1 — **Google OAuth client** must be created in Google Cloud (needs
-      the Owner's account); redirect URI to register:
-      `https://tracker.<domain>/oauth2/callback` →
-      [stack/.env.example](../stack/.env.example)
+    - OI-1 — **moved to HomeHub 2026-11-28** as work item WI-125.
     - OI-2 — **Reimage-over-LAN ladder — RESOLVED 2026-08-28, ticked here
       2026-08-30.** This entry said "nothing destructive is implemented until the
       Owner checks one". That is no longer true: Option E (the SSH rung) is BUILT
@@ -2224,14 +2225,8 @@ brief supersedes its dated live-box state.
       23:24:07, no stick written. PXE stays off the table.
       → [REMOTE_MANAGEMENT.md](../REMOTE_MANAGEMENT.md) Option E; HomeHub
       open-items §E6
-    - OI-3 — **Push** each commit (agents lack the SSH key) →
-      this repo
-    - OI-5 — **Run the V3 gate** (WI-10.18): enable Hyper-V (elevated,
-      machine-level, needs a reboot), create the VM, do the one-time GRUB
-      edit (light path), and confirm compose-up →
-      [vmtest/README.md](../vmtest/README.md). **The HUB half is DONE** — the
-      gate ran 2026-07-31 and again 2026-08-01 (see the audit entries; the
-      first one PASSED while running a three-week-stale tracker image).
+    - OI-3 — **already carried in HomeHub:** HomeHub D section (pushes and merges); a standing rule, not an item (2026-11-28).
+    - OI-5 — **already carried in HomeHub:** open-items.md C1, closed (2026-11-28).
     - OI-17 — ~~**Boot the WALL ISO**~~ **CLOSED 2026-08-05.** The A19 gate
       booted it and **the shell painted** — the narrow point this item stayed
       open on. See the 2026-08-05 audit entry. Original text follows.
@@ -2247,103 +2242,8 @@ brief supersedes its dated live-box state.
       `D:\vmtest-out-wall\wall-repacked.iso` and `Wall-VMTest` exists; the
       re-run needs **one elevated approval** →
       [vmtest/README.md §11](../vmtest/README.md).
-    - OI-19 — **The hub's site-staging late-command had the same `/cdrom`
-      bug — FIXED 2026-08-03, and NEVER INSTALLED FROM.** The defect:
-      `stack/autoinstall/user-data`'s site step read
-      `/cdrom/deploy-payload/site`, fell back to `/media/...`, and then
-      `[ -d "$S" ] || exit 0` — a **silent success**. On the LIGHT path neither
-      exists (that is the defect fixed for the payload copy the same day), so a
-      PRODUCTION hub would install **none** of its six real files: `.env`,
-      `backup.env`, `cifs.creds`, `samba-users.creds`, `smb.conf.fragment`,
-      `library-mounts.fstab`. Severity, precisely: `.env` is the only one with a
-      downstream check, and `firstboot.sh` step 1 only **WARNs** on
-      `REPLACE_WITH` before bringing the stack up anyway — on a headless box
-      that warning is in the journal and nowhere else. The other five have no
-      check at all, so the drives would not mount and Samba/backup would be
-      unconfigured; the box would come up looking exactly like a SIM build
-      while believing it is production. **Exposure, stated exactly:**
-      `Build-VentoyStick.ps1` — the only wired production path — calls
-      `build-repacked-iso.sh`, where `/cdrom` IS the combined ISO and does carry
-      `/deploy-payload`, so no stick ever built has been bitten. What was one
-      command away from it is the equally supported
-      `SITE_DIR=… bash vmtest/build-seed.sh`.
-      **The fix (see the audit entry):** the step no longer searches at all — it
-      reads `/target/opt/homehub/site`, the payload late-command 3 has already
-      copied, so there stays exactly ONE discovery mechanism (the `/cdrom`,
-      `/media`, `/media/*`, `/run/media/*`, then CIDATA-by-label search) and it
-      is the one that was fixed and exercised. Same shape as the wall image's
-      late-command 4a. It also **refuses** now: the tracked user-data carries
-      `BUILD_PROFILE=production` and `render_seed_tree` rewrites it to `sim` for
-      a vmtest image, so a production image whose payload lost `site/` fails the
-      install loudly instead of exiting 0.
-      **A SECOND HEAD, found by adversarial review 2026-08-03 and fixed the
-      same day:** the refusal only ever asked whether `site/` was a DIRECTORY.
-      A payload whose `site/` existed but held nothing that mattered — the
-      builder counted the mandatory `user-data.filled` as a staged site file,
-      so a `SITE_DIR` containing only that built a clean production ISO —
-      walked past it, logged six MISSING lines nobody reads on a headless box,
-      touched `.site-present` so `firstboot.sh`'s own "broken production stick"
-      branch stayed quiet, and exited 0. Byte for byte the outcome above, by a
-      different road. Measured, not reasoned: the build succeeded and 4b
-      returned 0. Now the FILES are checked, in both places — the builder
-      refuses to stage, and a missing `required` file makes 4b exit 1.
-      **PROVEN — behavioural, still never installed:** `vmtest/test-hub-seed.sh`
-      (**28 checks, 0 failed, 0 skipped**, as root in WSL2) builds real sim and
-      production seeds and then RUNS the late-commands extracted from the
-      user-data each build produced — step 3 (find and copy the payload)
-      followed by 4b, against a real payload under a real `/media` entry, a
-      real loop-mounted CIDATA seed ISO, and a forced `cp` failure. Until
-      2026-08-03 the case advertised as "the light path" hand-created
-      `/target/opt/homehub/site` and never ran step 3 at all.
-      **NOT PROVEN: nothing has been installed from any of it.** Subiquity has
-      never run these late-commands, `curtin` has never placed `/target` for
-      them, and no ISO was built or booted here. OI-19 is FIXED-BUT-UNVERIFIED,
-      not closed; it closes on a hub install.
-      **NEEDS THE OWNER (one ruling now, one decision to ratify):**
-      (a) **DECIDED IN THE REFUSE DIRECTION, 2026-08-03, pending ratification:**
-      a production build whose `site/` arrives but is missing a `required` file
-      now HALTS the install (it was LOUD-BUT-NOT-FATAL). Same call the
-      missing-directory branch and the wall image already make. The lever to
-      reverse it is moving a file from `required` to `optional` in 4b's own
-      table. (b) `drive-identity.conf` is now installed with the other six: the
-      builder and `Build-VentoyStick.ps1` both stage it and **nothing ever
-      installed it**, so the drive-identity file has never reached a box. Both
-      are recorded as **A10** in the Assumptions log below.
-    - OI-20 — **`config.json` now has a path onto the hub — and its MODE needs
-      a ruling** (2026-08-03, new): Personal's `Materialize-Deploy.ps1` emits
-      `out\homehub\config.json` (the kiosk shell's runtime config: `FEED_TOKEN`,
-      a Kuma push token, the Subsonic password). It is a **hub** artifact — the
-      shell fetches `./config.json` relative to its own origin, and that origin
-      is Caddy's kiosk site, document root `/opt/homehub/stack/wall-shell/`.
-      This repo now stages it (`render_seed_tree`) and installs it
-      (`firstboot.sh` step 3e, **after** step 3d's untar). **The ruling owed:**
-      it is installed **0600 root:root**, the most restrictive mode that
-      actually serves — measured, not assumed: the pinned `caddy:2.11.4-alpine`
-      declares no `USER`, `docker-compose.yml` sets no `user:`, so the container
-      is uid 0 and reads the read-only bind mount as root. It was NOT widened to
-      0644. What the Owner should rule on is the **posture**, not the digits: a
-      file carrying live credentials is now **served over HTTP** — behind the
-      kiosk site's `remote_ip {$PANEL_IP}/32` matcher, so not open to the LAN,
-      but that is an allow-list, not a secret store.
-      **The silent-degradation half is now closed (2026-08-03, adversarial
-      review):** nothing verified that caddy could actually READ the file. Its
-      healthcheck probes the admin API, which is up whenever the process is, so
-      a `user:`, a `USER` in a newer image or daemon userns-remap would leave
-      caddy `healthy` while the site 403/404s and `loadConfig` — which never
-      throws — falls back to defaults. (`:ro`/`read_only:` are NOT the risk:
-      they restrict writes, and this is a read.) `firstboot.sh` **step 4b** now
-      asserts the read **as the container** (`docker exec` inherits the
-      service's user) whenever the production source exists, and a failure makes
-      the whole unit exit non-zero so `systemctl status homehub-firstboot` is
-      RED. **UNPROVEN: step 4b has never run** — no hub, no compose bring-up.
-      **The stick half is now guarded from this side too:** a production build
-      with no `site/config.json` is REFUSED by `render_seed_tree`. Personal's
-      `Build-VentoyStick.ps1` still assembles `out\site\` from a hardcoded
-      `$wanted` list; the two halves are deliberately independent — supplying
-      the file and refusing to build without it are different failures with
-      different owners. **Consequence to expect:** until Personal's half lands,
-      a `Build-VentoyStick.ps1` run whose `out\` tree has no `config.json` now
-      FAILS instead of quietly producing a stick without one.
+    - OI-19 — **moved to HomeHub 2026-11-28** as work item WI-134.
+    - OI-20 — **moved to HomeHub 2026-11-28** as Owner decision OI-37 (placeholder WI-135).
     - OI-21 — ~~**`/opt/homehub` installed WORLD-WRITABLE**~~ **CLOSED
       2026-08-05:** measured on two freshly installed boxes — 0 group- or
       world-writable paths under `/opt/homehub` (was 230) and `/opt/wall-panel`
@@ -2399,106 +2299,9 @@ brief supersedes its dated live-box state.
       OI-19, OI-20, OI-21 and the hostname fix — all five are code-complete and
       INSTALL-UNVERIFIED, and an install is the only thing that can speak to
       any of them.**
-    - OI-18 — **RULED (b) 2026-08-03, BUILT THE SAME DAY, and HARDENED 2026-08-04
-      after an adversarial review refuted its headline claim;
-      INSTALL-UNVERIFIED — NOTHING HAS EVER BEEN MOUNTED.** The panel has **two**
-      media sources on **two** hosts (storage-map §3 rows 1-2, §3b, §4d) and one
-      credential cannot authenticate on both, so no set of values made a
-      production panel work. The Owner ruled **exit (b) — two UNC/credential
-      pairs** (exit (a), consolidating behind one host, would have re-opened
-      HOMELAB_TOPOLOGY.md decision 2). What now exists:
-      - `wall-sync.sh` carries a **flow map** (`flow_spec()`) with two flows:
-        music from HOMEHUB via `MEDIA_MUSIC_SHARE_UNC` + the `Music` subdir
-        **under** the mount, frame video from Mini-serv via
-        `MEDIA_FRAME_SHARE_UNC` at the **share root**.
-      - **THE KNOB-CONTAINMENT PROPERTY IS NOW A MECHANISM, NOT A COMMENT.** The
-        2026-08-04 review found FIVE ways round it: `wall.env` exported every
-        identifier it contained (so `FLOWS=music` dropped the frame flow),
-        `MEDIA_CIFS_EXTRA` could re-point the subtree/host/credential, a
-        symlinked cache leaf redirected `rsync --delete`, the bench override
-        could copy both credential files into the kiosk-readable cache, and a
-        frame UNC with a path tail could widen the mirror. There is now an
-        eight-key **allowlist** with the internals `readonly` after the load, a
-        validated SMB-dialect **enum**, symlink refusal on the destination,
-        `//host/share`-only UNCs, and the bench hook as a **command-line mode**
-        (`--bench-source`, refused under systemd, fixtures under
-        `/var/lib/wall-sync/bench`).
-      - **Two failure policies, and a probe with THREE answers.** Music: a
-        refused mount FAILS the unit. Frame: 445 is probed first, and the script
-        now distinguishes **OFFLINE** (nothing answered at all, or no route —
-        the designed "asleep" state, skipped calmly) from **INDETERMINATE** (name
-        will not resolve, this panel has no default route, or the box answered
-        with a REFUSAL — skipped too, but reported as unknown, never as asleep).
-        A box that *answers* and then refuses the mount is **fatal**. No magic
-        packet is ever sent for this flow.
-      - **Two cadences, two units.** `wall-sync.service` keeps boot + resume +
-        on-demand and syncs BOTH flows, with a **per-flow time budget** so a
-        wedged music mount can no longer eat the unit's timeout and leave the
-        frame flow unrun; `wall-sync-frame.{service,timer}` runs `--only frame`
-        **every minute** (`OnUnitInactiveSec`, so a slow run cannot re-fire on
-        top of itself). Per-flow `flock`, held through the manifest and the
-        stamp.
-      - **Two credential files**: `/etc/wall-panel/cifs-{music,frame}.creds`,
-        `0600 root:root` — now **enforced**, not merely claimed — installed by
-        wall late-command 4a, which also **deletes the payload copies** (they
-        were builder-owned, and the ordinary builder uid is the panel user's).
-        The inline `MEDIA_CIFS_USER`/`_PASS` fallback is **retired**.
-      - **THE `share` USERNAME COLLISION IS GUARDED, NOT JUST OBEYED.** RULED
-        2026-08-04: the HOMEHUB music account is ALSO called `share` — two
-        accounts, two hosts, two passwords. `wall-sync.sh` refuses two UNCs on
-        one host and two flows sharing one credentials file, and no wording
-        anywhere says "the `share` account" without naming its host.
-      - A **staleness ladder** that measures and reports (a stamp at the cache
-        root, `WALL_FRAME_STALE_WARN_HOURS`, default 24) but deliberately
-        **never escalates a skip into a failed unit** (ruled 2026-08-04:
-        reporting-only, and never to the tracker).
-      - Personal's half: store key `PanelMusicCifsCredential`, two UNCs in
-        `config.wall.psd1`, and `Materialize-Deploy.ps1 -Image wall` emitting
-        **four files for the first time in the project's life**.
-      - **Coverage: `vmtest/test-wall-builder.sh` is 26 cases -> 85**, runs from
-        an isolated sandbox checkout (it used to rewrite tracked files), and has
-        a static gate that never skips. Proven: with `wall-sync.sh` present but
-        unparseable, the previous suite exited **0**; this one exits 1. All 22
-        stubs of the new guards turned exactly their intended case(s) red.
-      **STILL FOR THE OWNER:** (a) the HOMEHUB music account is ruled to be
-      `share`, but its §2 status — a real §2 identity needing a §2 row and a
-      `Samba<Name>Password` key, or a panel-only account made by hand at the box
-      — is **unruled**; (b) **is Mini-serv's NIC set to wake on a magic packet
-      only, or on any traffic pattern?** The code sends no magic packet, but a
-      wake-on-any-pattern adapter could be woken by the every-minute probe, which
-      §4d does not want; (c) ratify the new same-host refusal (it is stricter
-      than OI-18 said in words). **Nothing here has been mounted** — "emits
-      successfully" is not "mounts successfully", and the reachability tests use
-      `127.0.0.1`/`192.0.2.1`, which prove the decision, not the mount.
-    - OI-7 — **Tier-2 catalog ratifications (2026-07-10):** ~~(a) confirm the
-      tier-2-NOT-baked ISO boundary (profiles excluded from the payload unless
-      `EXTRA_PROFILES` at export) as the standing Q10.9 B+ interpretation;~~
-      **(a) is CLOSED, and answered the other way, 2026-08-07.** Running it
-      settled it: that interpretation is incompatible with Q10.9 B+ itself. A
-      hub whose `.env` enabled five profiles shipped with 9 of the 15 images it
-      needed, so first boot went to the registry — and because `compose up -d`
-      is all-or-nothing, one unreachable **optional** image took the whole core
-      stack down with it. `export-images.sh` now derives the bake set from
-      `COMPOSE_PROFILES` in the `.env` it is bundling: what is enabled is baked,
-      and an unresolvable tag is a refused build. The boundary is the profile
-      switch, not the bake. (b) decide where `MEDIA_ROOT` physically lives (must
-      NOT be the WI-10.10 backup drives); (c) the oauth2-proxy **security pin
-      bump** v7.6.0→v7.15.2 needs a V1 sim re-run + re-export before any real
-      flash → [stack/README.md §9](../stack/README.md)
-    - OI-10 — **Disk encryption decision (2026-07-11):** the AWOW's disk is
-      UNENCRYPTED — physical theft/disposal exposes `.env` secrets + the
-      finance volumes. Proposed: autoinstall LUKS (Subiquity supports
-      `storage: layout: {name: lvm, password: …}`) + unattended unlock via
-      TPM2 enroll at first boot. **THE BIOS QUESTION IS ANSWERED — 2026-07-26:
-      Intel PTT is PRESENT AND ENABLED** (vendor INTC, firmware 402.0), so
-      LUKS+TPM2 is on the table and this entry should stop asking. Still
-      unimplemented: the disk is plain LVM, no `crypt` device anywhere. Ratified
-      in principle; tracked as HomeHub open-items §E5. The fallback if PTT had
-      been absent was dropbear-initramfs (SSH unlock over LAN — fits
-      headless); it is not needed. Touches the autoinstall `storage:` layout = the
-      REMOTE_MANAGEMENT **hard line**: not implemented until the Owner ratifies.
-      Companion decision: LUKS on the backup drives too (finance snapshots
-      land there in plaintext otherwise).
+    - OI-18 — **moved to HomeHub 2026-11-28** as work item WI-133.
+    - OI-7 — **moved to HomeHub 2026-11-28** as Owner decision OI-36 (placeholder WI-127).
+    - OI-10 — **already carried in HomeHub:** open-items.md E5 (2026-11-28).
     - OI-8 — **Backup gap — RESOLVED in-repo 2026-07-10 (SN-010/SR-013,
       Owner-ratified single-table design):** `BACKUP_SOURCES` now accepts
       `volume:VOL[@CONTAINER]` and `path:/dir` specs; sim-proven
@@ -2506,54 +2309,9 @@ brief supersedes its dated live-box state.
       GREEN). **Remaining for the Owner:** uncomment the volume lines in the real
       `/etc/homehub-backup/backup.env` (+ add `actual tracker` to `OFFSITE_SETS`)
       when configuring the box — they ship commented in `backup.env.example`.
-    - OI-11 — **Offsite leg — the Owner CORRECTED the model on 2026-07-29: the
-      backup service has NO offsite step in the target state.** The IceDrive
-      client (SN-012/SR-015 opt-in desktop session) is pointed **directly at
-      chosen library paths in its own GUI** and syncs them itself; the service
-      stages, copies and prunes nothing for it. `OFFSITE_ENABLED=false` is now
-      the documented target state (`backup.env.example`), the step-5 code is
-      kept working as legacy, and the pipeline instead **ingests** network
-      shares into the library so there is one current copy for the client to
-      sync (see the 2026-07-29 ingest entry). **Mini-serv leaves the offsite
-      path entirely** (unchanged from the 2026-07-25 ratification).
-      **What this makes MOOT:** the "local-path target" build half done earlier
-      on 2026-07-29 (`OFFSITE_PATH`) — it stays in the tree as harmless legacy,
-      needs no sim leg, and there is no `OFFSITE_PATH` for the Owner to set;
-      likewise the old OI-11(a) "a local-target sim leg is owed".
-      **Still outstanding for the Owner:** stand the IceDrive client up on-box
-      per `stack/remote-ui/README.md` and create its sync pairs against the
-      library paths named in `Personal\deploy\storage-map.md` §4e — never one
-      holding raw finance data. **Two consequences to accept:** the client is a
-      GUI app, so **sync is down after every reboot until a session is opened**
-      (SR-015), and with no offsite step the backup's NagLight report **cannot
-      see** a stale cloud copy at all — a green backup says nothing about
-      IceDrive.
-    - OI-14 — **Ingest + exclusions need the Owner's real values
-      (2026-07-29, OWNER):** the ratified INGEST step is inert until
-      `INGEST_SOURCES` in the real `/etc/homehub-backup/backup.env` names the real
-      share and the real library destination, and the `BACKUP_SOURCES` `path:`
-      entry points at that library folder — the repo ships the fictional
-      `mini-serv` / `/srv/library/NonDocs/MiniServ` placeholders only (SN-007).
-      The **authoritative** library paths come from
-      `Personal\deploy\storage-map.md`, not from the example. Same for
-      exclusions: `BACKUP_EXCLUDE="*.bak"` ships as the Owner's stated default,
-      but the **named very-large folders** he wants skipped are per-set
-      (`name.exclude=` lines) and only he knows their names. Note the mirror
-      contract before filling it in: `rsync -a --delete` means a file deleted on
-      the share is deleted from the library copy on the next run (history lives
-      in the dated run snapshots, `BACKUP_KEEP`).
-    - OI-13 — **Wake-on-LAN needs the real values + the Windows-side
-      settings (2026-07-29, OWNER):** the backup now wakes the sleeping game box
-      before pulling and fails the run loudly on a wake timeout, but it is OFF
-      until `BACKUP_WAKE_MAC` is filled in (with `BACKUP_WAKE_HOST` /
-      `BACKUP_WAKE_TIMEOUT`) in the real `/etc/homehub-backup/backup.env` — the
-      repo ships placeholders only (SN-007). On the **Windows** side: enable
-      "Wake on Magic Packet" + "Allow this device to wake the computer" on the
-      WIRED adapter and turn **Fast Startup OFF** (hybrid shutdown leaves the
-      NIC unable to wake). Worth verifying at the same time whether the AWOW's
-      `/dev/udp` broadcast is accepted or whether `apt-get install wakeonlan` is
-      needed for the fallback — bash cannot set `SO_BROADCAST`, and the WSL
-      kernel used for this session's testing REFUSED it.
+    - OI-11 — **moved to HomeHub 2026-11-28** as work item WI-129.
+    - OI-14 — **moved to HomeHub 2026-11-28** as work item WI-131.
+    - OI-13 — **already carried in HomeHub:** open-items.md C4 (2026-11-28).
     - OI-12 — **RATIFIED 2026-07-29 (the Owner) — the wall-panel image lane is
       GO**, in the belt-and-braces variant he chose: the kiosk auth site on a
       **LAN-bound alternate port the router never forwards, PLUS the `/32`
@@ -2580,6 +2338,7 @@ brief supersedes its dated live-box state.
       `Personal\homelab\deploy\FieldSchema.psd1` (see the audit entry for the
       exact snippet and two cross-repo consequences), and the whole of
       `stack/autoinstall/wall/WALL-BURN-IN.md`.
+      **The part still owed moved to HomeHub 2026-11-28** as work item WI-130.
     - OI-15 — **RESOLVED 2026-07-29 (the Owner), and BUILT the same evening.**
       The ruling: *panel media is an AWOW network share; the **panel PULLS** —
       once after boot and on demand via a dedicated SSH-invocable command — with
@@ -2598,6 +2357,7 @@ brief supersedes its dated live-box state.
       below for what ran for real. **Still owed by the OTHER side** (not this
       repo): the Electron host actually mapping `/media/*` onto the cache dir —
       OfficeWallNaglight's half of the same ruling.
+      **The part still owed moved to HomeHub 2026-11-28** as work item WI-132.
     - OI-16 — **RESOLVED 2026-07-29 (evening, the Owner): option (a) — the
       wall-sync also fires on RESUME from suspend.** The panel suspends nightly
       (`SLEEP_MODE=suspend`) and resumes without booting, so boot-only sync went
@@ -2615,8 +2375,7 @@ brief supersedes its dated live-box state.
       Zero new knobs. See the audit entry below; the real suspend→wake firing is
       hardware-only (WALL-BURN-IN.md §8).
   - **In flight** _(driver; no approval needed)_:
-    - OI-4 — layering WI-10.2/10.11/10.12 onto the migrated base →
-      [stack/docker-compose.yml](../stack/docker-compose.yml)
+    - OI-4 — **moved to HomeHub 2026-11-28** as work item WI-126.
     - OI-9 — **RESOLVED 2026-07-29.** (Found 2026-07-10 during the SR-013 red
       run: a `die` — e.g. a cifs mount failure — exited 1 WITHOUT posting
       `ok=false`, so only ERR-trap failures fed the tracker.) `die` now calls a
@@ -2629,7 +2388,8 @@ brief supersedes its dated live-box state.
       committed sim legs (they exercise ERR-trap failures, not `die`).
 - **Assumptions (unattended):** see the Assumptions log below.
 - **Next action:** the Owner reviews + pushes; **for the newly-built wall lane
-  (OI-12): fills in `WALL_HOST`/`PANEL_IP`/`PANEL_USER_SUB`/`WIFI_*`, gives the
+
+      **The part still owed moved to HomeHub 2026-11-28** as work item WI-128.  (OI-12): fills in `WALL_HOST`/`PANEL_IP`/`PANEL_USER_SUB`/`WIFI_*`, gives the
   panel a DHCP reservation on its hardware MAC, confirms the router forwards
   :80/:443 and NOTHING else, registers the two wall templates in
   `Personal\homelab\deploy\FieldSchema.psd1`, and works

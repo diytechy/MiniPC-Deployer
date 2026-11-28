@@ -4,6 +4,7 @@ Verifies: SR-060..SR-064, LLR-1040..LLR-1044, TC-1100..TC-1104.
 These checks prove authored wiring, never running-image or restore behavior.
 """
 from pathlib import Path
+import tomllib
 import re
 
 import pytest
@@ -105,8 +106,8 @@ def test_finance_defaults_and_separate_user_sr063():
     assert settings["ACTUAL_URL"] == "http://actual:5006"
     # SR-063 must not still promise unchanged Actual dependencies: SR-099 made
     # Actual optional, and no template can satisfy both rows.
-    row = next(line for line in (ROOT / "docs/requirements/system-requirements.csv")
-               .read_text(encoding="utf-8").splitlines() if line.startswith("SR-063,"))
+    with open(ROOT / "docs/requirements/system-requirements.toml", "rb") as handle:
+        row = " ".join(str(v) for v in tomllib.load(handle)["requirement"]["SR-063"].values())
     assert "dependencies unchanged" not in row
     assert "set by SR-099" in row
 

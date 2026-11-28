@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-28 - `claude_online` integrates every branch and carries the ai-template `ae0d328` upgrade. Ready for a pull request to `main`; nothing deployed.**
+- **Why:** the Owner wants every branch pulled into one `claude_online` branch so everything deploys together, with the latest ai-template applied.
+- **Merged:** `media-arr-frigate-recovery-2026-11-28` and `antigravity-pools-2026-11-28` (the entries below that say "not merged" now refer to this branch). `msp430-amplifier-trigger` is not merged: it conflicts in 14 files with the LCUS-2 relay daemon, and SN-020 keeps the MSP430 implementation on its own preservation branch. That choice awaits the Owner.
+- **Kit upgrade:** registries moved from CSV/Markdown to TOML, `docs/gate` gave way to the derived `docs/stage` (`DevStg-Reqs`: every SR, LLR, TC and interface is `Drafted` until the Owner accepts it), and the runtime flows moved to [runtime-flows.md](runtime-flows.md). The full account, with what awaits the Owner, is in [the upgrade record](reviews/ai-template-upgrade-2026-11-28.md).
+- **Open items:** this repo's open items and planned work are in HomeHub's work ledger.
+
 **2026-11-28 - MediaArr and Frigate recovery fixes on `media-arr-frigate-recovery-2026-11-28`. Not merged, not deployed.**
 - **Why:** a review of the 2026-11-27 hub batch, which is already live, found that these services could be left stopped, or retry forever, with nothing reporting it. The Owner approved the fixes.
 - **Restore:** `restore-volumes.sh` no longer passes an existing volume to `compose create` (R20). It runs on every firstboot once the drive holds an archive, and the first nightly archive of both configs landed at 03:00 today. Without the fix, every firstboot re-run after a HolyArrs or SABnzbd config change would recreate the container and leave it stopped under a unit that still read active. RustDesk has the same shape.

@@ -1,0 +1,64 @@
+# docs/decisions/<run>.toml — ONE delegated run's DECISIONS RECORD: the calls
+# the run made on the operator's behalf that deserve the operator's second look.
+# The doctrine (what to record, what goes to the operator instead, what an
+# overturned entry costs) is the process options' "Delegated decisions record"
+# layer, whose routing table is the one home for which calls go here; the
+# `[authority] decision_recording` dial in docs/process.toml decides whether a
+# run owes one.
+#
+# WHAT GOES HERE: a reading of scope, and a design choice no spine row states.
+# NOT HERE: a choice a spine row states, whether the run wrote, amended or
+# found the row (the row is its record); the conduct of the run, such as who
+# reviewed and in which round, commit grouping or order, a re-stamp whose own
+# ledger carries its reason, or working around a tool or environment failure
+# (the commit and the log fragment carry it). A review finding's outcome
+# counts by what it changes. Any other call stays out unless low confidence or
+# a reviewer's dissent promotes it.
+#
+# ONE FILE PER RUN, named by the lane's branch (a `/` becomes `-`; nothing else
+# is rewritten). A branch name carrying `#` has no record and, under a recording
+# dial, is refused at the merge until it is renamed. Names that differ only by
+# `/` and `-` (`a/b` and `a-b`) share one file. A supervisor's sitting names its
+# own file the same way: one run, one file.
+#
+# THIS FILE IS THE EXAMPLE. An entry numbered -000 is never judged, so it may
+# stay here as a reference; a real record numbers its entries D-001, D-002, ...
+#
+# EVERY ENTRY CARRIES THESE KEYS, all as text:
+#   decided            what was decided
+#   alternative        the option passed over
+#   reversal_cost      what undoing it would cost
+#   why_not_escalated  why it did not go to the operator through the exits
+#   review             EMPTY until the operator writes a note; an overrule
+#                      states the direction instead here.
+# AND ONE KEY THE OPERATOR SETS (the writer never does):
+#   operator           absent until the operator has read the entry: the entry
+#                      is NOT YET SEEN. The operator reads not-yet-seen
+#                      entries in the record files themselves, this file's
+#                      high_risk entries first, and then sets, in place,
+#                        operator = "confirmed"   the direction stands, or
+#                        operator = "overruled"   it does not; the `review` note
+#                                              says what instead, and the SAME
+#                                              commit files or amends a queued
+#                                              or active work item citing this
+#                                              entry as
+#                                              docs/decisions/<run>.toml#D-NNN
+#                                              (the commit is refused without
+#                                              it; amending the queued row the
+#                                              decision is scoped to is enough).
+#                      Any other value reads as not yet seen AND is a format
+#                      finding. The old `reviewed` key is retired: an entry
+#                      still carrying it reads as not yet seen, whatever
+#                      `operator` says; run scripts/migrate_decisions.py to
+#                      rewrite it.
+# An entry may carry further keys of the writer's own; they are not judged.
+
+# The entries the writer judges deserve the operator's eyes first; empty when none.
+high_risk = ["D-000"]
+
+[decision.D-000]
+decided = "What was decided, in one sentence a stranger can check against the diff."
+alternative = "The option passed over, stated so the operator could choose it instead."
+reversal_cost = "What undoing it would cost: a commit, an amendment and re-acceptance, a migration."
+why_not_escalated = "Why this was the run's call and not the operator's: the routing rule it fell under."
+review = ""

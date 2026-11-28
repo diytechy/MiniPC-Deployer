@@ -1702,7 +1702,7 @@ def test_a_planted_token_is_redacted_before_it_is_written_tc1301(tmp_path):
 
 
 def test_redact_covers_the_privacy_scanners_secrets_floor_tc1301():
-    samples = ["-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+    samples = ["-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",  # privacy-ok: fake samples for the redaction test
                "github_pat_" + "a" * 30, "xoxb-" + "1" * 12, "AKIA" + "A" * 16, "sk-" + "b" * 30,
                "eyJabcdefghij.eyJabcdefghij.abcdefghijkl"]  # fmt: skip
     for s in samples:

@@ -34,8 +34,8 @@ _spec.loader.exec_module(gl)
 
 NOW = 1_800_000_000
 DAY = 86400
-CANARY_ACCESS = "sk-ant-oat01-CANARY-ACCESS-0123456789"
-CANARY_REFRESH = "sk-ant-ort01-CANARY-REFRESH-0123456789"
+CANARY_ACCESS = "sk-ant-oat01-CANARY-ACCESS-0123456789"  # privacy-ok: a fake canary the leak tests look for
+CANARY_REFRESH = "sk-ant-ort01-CANARY-REFRESH-0123456789"  # privacy-ok: a fake canary the leak tests look for
 CANARY_KEY = "oc-key-CANARY-0123456789abcdef"
 CANARY_CODE = "PASTED-CODE-CANARY-777#state"
 ALL_CANARIES = (CANARY_ACCESS, CANARY_REFRESH, CANARY_KEY, CANARY_CODE)

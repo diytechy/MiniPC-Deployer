@@ -1,0 +1,497 @@
+# docs/process.toml — HOW ITEMS ARE PROCESSED. Hand-edited, machine-read.
+#
+# One home for every POLICY DIAL (SN-028). Before this file the dials lived in
+# ~10 one-word files under docs/ (docs/gate-policy, docs/push-policy, …). That
+# idiom was never a ruling — it accreted, and the one constraint that really
+# held it in place was the git hooks' pure-sh parse (repo-review M-42,
+# 2026-07-21: a Python-less box must still FAIL CLOSED on a declared privacy
+# policy). A one-word-per-file format is the only thing a `head -n 1` parse can
+# read; the old 3.8 floor's lack of `tomllib` did the rest.
+#
+# Both reasons are spent. The floor is 3.11 (`tomllib` is stdlib), and the
+# git hooks read this file through the same one TOML parse the Python checkers
+# use (`check_privacy.py --hook-policy`), so no reader follows its text. Any
+# valid TOML reads as the parser reads it — a dotted key, an inline table and a
+# multi-line string included — and a file that does not parse is refused,
+# never read as a default. tests/test_process_config.py drives the shipped
+# hooks and the checkers over a table of valid forms, so every reader gives
+# the parser's answer. One reading is stricter than the parser's: a
+# `privacy_check` or `privacy_review` held anywhere but directly under
+# [policies] reads the gate on and the reviewer required, whatever its value.
+#
+# WHAT IS IN SCOPE: every dial that answers "how is work PROCESSED" — gate
+# authority, the operator-acceptance level, push authority, the reviewer count,
+# the privacy and secrets gates, guardrails, the blackout window — and, since
+# the 2026-08-11 overturn below, every dial that answers "is this CHECK on".
+# What stays outside, and why:
+#
+#   1. `docs/stack.ini` — the PRODUCT TOOLCHAIN, not a process dial. It is
+#      adopter-owned across re-syncs (ADOPTING.md "Preserve always"), has five
+#      Python consumers and a working format. Folding it in here would put an
+#      adopter-owned file under a kit-owned template.
+#   2. PRESENCE-AS-SEMANTICS files stay files: `docs/work/pause` (delete-to-
+#      resume IS the contract) and `docs/agents-enabled` (presence = consent to
+#      managed routing). A key in a shared file cannot express deletion-as-an-
+#      act, nor survive as a one-line reviewed diff.
+#   3. `docs/stage` — a GENERATED CACHE (derive_stage.py), not configuration.
+#   (There used to be a fourth exception here — the six CHECK-ENABLEMENT
+#   toggles stay one-word files, WI-423. It is OVERTURNED, operator 2026-08-11:
+#   "creating files to toggle something off is also very confusing … far
+#   better to tie those into process.toml and key them all to on / true."
+#   They are now the [checks] section at the bottom of this file. The ruling
+#   answers the objection rather than ignoring it: shipping six visible keys
+#   IS the point, because absence-as-declaration is unreadable — a repo that
+#   declares nothing looks identical to one that never heard of the layer.
+#   The cost the old text priced is real and is PAID, not hidden: the hooks
+#   never read these six, so folding them widens no hook's read, and each
+#   independently-copyable checker grows its own small
+#   `tomllib` read (F5 — no shared `_kitcommon.py`, operator 2026-07-12). Every
+#   checker also keeps reading its legacy one-word file as a MIGRATION-WINDOW
+#   fallback, the way check_privacy.py reads `docs/privacy-check` — see the
+#   [checks] header for the expiry.)
+#
+# MIGRATION: a repo that still carries the legacy one-word files is converted
+# automatically by, from your kept kit checkout,
+# `python project-trajectory/scripts/bootstrap.py --migrate-config --dest .`
+# (bootstrap and the downstream re-sync run it for you). Running with BOTH
+# sources live is REFUSED, not silently resolved — a mixed config is exactly
+# the state where two readers disagree about the same policy.
+
+[authority]
+# THE GATE-AUTHORITY DIAL. This section used to open with a three-value enum
+# (`gate_policy = "attended" | "single-approve" | "autonomous"`). SN-029 RETIRED
+# it and this file no longer ships the key, because shipping both was itself
+# the bug: the template's `operator_accepts_through` shadowed whatever
+# word `bootstrap --gate-policy` had written, so a repo that chose `autonomous`
+# scaffolded as fully attended with no diagnostic anywhere.
+#
+# The three words map onto the dials below (`bootstrap.py`'s
+# `GATE_POLICY_DIALS` is the one home: `--gate-policy` writes them, and
+# `--migrate-config` folds a legacy `docs/gate-policy` file into them):
+#
+#   attended       operator_accepts_through = "DevStg-Release",
+#                  keep_nondependent = false
+#   single-approve  = "DevStg-Below", keep_nondependent = true,
+#                  final_review = "always"
+#   autonomous     = "DevStg-Below", keep_nondependent = true,
+#                  final_review = "off"
+#
+# Note what that makes visible: the enum's words were never one axis. Each
+# bundled a tier hold, a drain policy and an end-of-run hold, which is exactly
+# why four separate tables had to re-interpret the same word.
+# THE HIGHEST STAGE RUNG An OPERATOR STILL ACCEPTS, cumulatively ("through" this
+# rung). The dispatcher compares the rung a row is IN against this value: AT OR
+# BELOW it, work SURFACES for the operator; above it, the loop dispatches and an
+# LLM verdict carries acceptance authority. It is the exact mirror of the rule
+# that selects checks — a check runs at or ABOVE its `from-stage`, an operator
+# accepts at or BELOW this dial.
+#
+# The value is one of the eight ladder rungs (process.md §4), or `DevStg-Below`
+# for "nothing is operator-held; the loop accepts every rung itself":
+#
+#   DevStg-Below      nothing is operator-held
+#   DevStg-Needs      the operator accepts stakeholder needs
+#   DevStg-Boundary   ... and the system frame
+#   DevStg-Reqs       ... and the requirements
+#   DevStg-Arch       ... and the partition
+#   DevStg-LLReqs     ... and the design expectations
+#   DevStg-Tests      ... and the test cases
+#   DevStg-Impl       ... and the implementation
+#   DevStg-Release    everything (the most conservative setting)
+#
+# WHO THE OPERATOR MAY BE on a held rung (a person, and which sessions may
+# take the act for them) is stated once, with its enforcer, in process.md
+# §4 "A held rung's acceptance is the operator's act". Read it there.
+#
+# IT WAS A 0-4 ORDINAL UNTIL WI-493 (OI-21 shape (ii)). A repo that still
+# carries the number is READ, TRANSLATED AND WARNED — not refused — and,
+# from your kept kit checkout,
+# `python project-trajectory/scripts/bootstrap.py --migrate-config --dest .`
+# rewrites it. The old
+# notches map 0 -> DevStg-Below, 1 -> DevStg-Boundary, 2 -> DevStg-Arch,
+# 3 -> DevStg-LLReqs, 4 -> DevStg-Release, which holds exactly the rungs each
+# level held before.
+operator_accepts_through = "DevStg-Release"
+# The separate "always show me the full breakdown at the end" hold, split out
+# because it is flipped far more often than the level itself.
+#   "always" — the loop stops for a final operator read even when the level would
+#              have let it close
+#   "off"    — no final hold
+final_review = "always"
+# Keep NON-DEPENDENT work running while an acceptance is queued? This is an
+# ORTHOGONAL policy an ordinal cannot express (it was the old `single-approve`
+# level's distinguishing behaviour). false = a queued acceptance drains the
+# station and stops the run; true = other lanes keep going around it.
+keep_nondependent = false
+# How a CLEAN (`complete/`) lane close is adjudicated. `partial` and
+# `cancelled` closes are ALWAYS adjudicated — they carry a claim about what was
+# not delivered. A passing close already passed its required checks and the review
+# rounds, so adjudicating every one of them prices a strong-tier session onto
+# work two gates already judged.
+#   "off"    — never (the review rounds are the judgement)
+#   "sample" — spot-check at `complete_sample_rate`
+#   "always" — adjudicate every clean close too
+complete_review = "sample"
+complete_sample_rate = 4
+# Whether an ADJUDICATE lane's verdict gets its own review round — and, in the
+# same breath, whether the merge slot demands one from it. The adjudicator is
+# ALREADY the cross-family judge by routing (the loop's ADJUDICATE arm excludes
+# the builder's family), so a further round is a second fresh session, holding
+# less context, judging the one session that held the whole chain. It earns its
+# strong-tier cost where the verdict CREATES WORK OR MOVES SCOPE, and not
+# otherwise.
+#   "never"        — no round after ADJUDICATE; the gate never asks an
+#                    adjudication lane for a verdict
+#   "when-minting" — a round is scheduled, and demanded, when the verdict drafts
+#                    ANY successor at `spine` or `high-risk`, or when the brief
+#                    is `consolidate`. An amendment that only recommends a flip,
+#                    an evidence-gap drafting ordinary fix rows, a clean-close spot
+#                    check: no round.
+#   "always"       — every adjudication gets one
+adjudication_review = "when-minting"
+# Whether a DELEGATED run owes the operator a record of the calls it made on the
+# operator's behalf — one TOML file per run under docs/decisions/, one entry per
+# decision, each saying what was decided, the alternative, the reversal cost and
+# why it was not escalated, with a `review` cell the operator fills in place. The
+# format and the routing doctrine are process-options.md "Delegated decisions
+# record". The dial allocates the operator's reading; it never moves what must go
+# to the operator through the process's exits — those bind at every setting.
+#   "off"            — no record is owed (the shipped value)
+#   "record"         — a delegated run's close owes its record: the merge slot
+#                      refuses a lane that closed its work without one, and
+#                      reports a malformed entry without refusing
+#   "escalate-first" — as "record", and sessions prefer the exits over
+#                      deciding: delegate less, ask more
+# An undeclared key reads "off"; a value outside the three is refused.
+decision_recording = "off"
+
+[policies]
+# Who may publish (`git push`) this repo — was docs/push-policy.
+#   "operator"        the default: the operator pushes, or a session they
+#                     delegated the push to; never the loop, and never an agent
+#                     merely asked mid-session
+#   "agent-iteration" an agent may push only the scrubbed llm/<branch>
+#   "agent"           full delegation, still gated by the sync ritual
+push = "operator"
+# How many independent fresh-context review verdicts a completed work item gets
+# before the integrator accepts it — was docs/review-policy. 0 | 1 | 2.
+review_rounds = 1
+# Run the PII / identity-leak gate — was docs/privacy-check. The always-on
+# secrets floor below is separate and runs regardless.
+privacy_check = false
+# The always-on secrets floor (key/token shapes in the staged diff, message and
+# outgoing range) — was docs/secrets-scan, where ABSENCE read as on.
+secrets_scan = true
+# The unwired-privacy-reviewer posture at the push boundary — was
+# docs/privacy-review. Exactly "warn-unwired" opts the unwired case down to
+# warn-and-proceed; any other value — including a typo — reads as require.
+privacy_review = "require"
+# Vendored-core guardrail injection — was docs/guardrails-policy.
+#   "off" | "all" | "all except <sub> …" | "<sub> …"
+guardrails = "off"
+# The blackout window, UTC, HH:MM-HH:MM — was docs/blackout. A window starts on
+# each weekday (Mon–Fri); one that wraps past midnight belongs to its start day,
+# so Friday's runs into Saturday and none starts on Sunday. Inside it, on every
+# route: no work item is claimed (the live dispatcher included), and no new
+# session starts but a wrap-up adjudication of an active claim; an in-flight
+# session finishes, the loop waits the window out and resumes, and a Claude
+# Code coordinator is told to bring each lane to its pause point, write its
+# handoff and end, with no relaunch. An empty value, or `start == end` as
+# shipped below, DISABLES it.
+#
+# SHIPPED DISABLED, SHAPE KEPT (operator ruling 2026-08-11). This used to ship
+# `"12:00-19:00"` — the kit author's own operating window — and every adopter
+# inherited a business-hours blackout in a timezone they did not choose. The
+# asymmetry decided it: a shipped-EMPTY dial an adopter forgets costs some
+# odd-hours activity, while a shipped-POPULATED dial an adopter does not notice
+# costs seven hours a day of a loop that looks broken. It cost exactly that
+# once — it silently stopped ten of the kit's own tests for seven hours of
+# every weekday until WI-428 caught it. `"12:00-12:00"` is inert at every hour
+# of every day while still showing you what a window looks like, so filling it
+# in is an edit rather than a lookup.
+#
+# WHAT TO PUT HERE. Pick the hours your own team wants the machine quiet, in
+# UTC. If you want a starting point: the kit's author observes heavier
+# contention roughly 12:00–19:00 UTC (= 08:00–15:00 US Eastern, 05:00–12:00 US
+# Pacific) and runs that window. That is one person's operating observation,
+# offered as such — it is NOT a measurement of any vendor's load, and nothing
+# here should be read as one. Your own contention is the thing worth measuring.
+#
+# The window is half-open `[start, end)`: `12:00-19:00` blocks 12:00 through
+# 18:59 and releases at 19:00. A start after its end wraps past midnight.
+blackout = "12:00-12:00"
+# The integration branch (trunk) by name: the branch every lane is cut from
+# and lands on. Every reader that needs the trunk reads this line, in any
+# worktree; nothing guesses it from the branch a checkout is on. Absent,
+# empty, not a string, or naming no local branch, each of those readers
+# refuses and names this line. bootstrap.py writes it from the branch it
+# scaffolds on.
+trunk = "main"
+
+[checks]
+# Closed WIs between observation judgements; case MinWorkItems may raise it.
+observation_min_work_items = 10
+# IS THIS CHECK ON. Six dials that used to be one-word files under docs/ and
+# that no scaffold ever wrote, so ABSENCE was the declaration — which is what
+# the operator overturned WI-423 over (2026-08-11): a repo that has decided
+# nothing and a repo that never heard of the layer looked identical, and the
+# only way to switch a check off was to CREATE a file. They are keys now, and
+# every one of them ships VISIBLE so the decision is readable at a glance.
+#
+# WHAT THE OVERTURN DID NOT DO: change a default. Four of these are on, two are
+# opt-in and stay opt-in — "key them all to on / true" makes the DECLARATION
+# explicit, it does not arm a gate nobody asked for. A default reversed inside
+# a re-homing is a prior ruling overturned without its own review.
+#
+# WHO READS THEM, and the cost that buys: `check_trajectory.py` (the first
+# three), `gen_okf.py`, `subagent_gate.py`, `agent_loop.py`. The first three of
+# those import nothing of the coordinator layer — F5 (operator 2026-07-12, no
+# shared `_kitcommon.py`) keeps every kit script independently copy-able — so
+# each carries its OWN small `tomllib` read of this section. That duplication
+# is deliberate and BOUNDED BY A TEST: `tests/test_rule_sync.py` drives the
+# copies against one table of file shapes and fails if they disagree (D-7, the
+# anti-drift tool of record).
+#
+# LEGACY FALLBACK AND ITS EXPIRY. A checker that finds no key here still reads
+# its old one-word file (`docs/trajectory-check`, …), exactly as
+# `check_privacy.py` still reads `docs/privacy-check`. That is SN-028's ONE
+# dual-read window, not a second clock: `bootstrap.py --migrate-config` folds
+# every legacy file in and DELETES it, bootstrap runs it on every scaffold
+# pass, and running with both homes live is refused rather than resolved by
+# precedence. So an adopter's window is exactly one re-sync long, and it closes
+# for everyone when SN-028's does.
+# The work-item registry validator + its dashboard (check_trajectory.py,
+# gen_trajectory.py). `false` short-circuits both before any validation. On by
+# default and VACUOUS by default — a fresh scaffold's placeholder-only registry
+# validates and renders nothing — so leaving it true costs a non-adopter zero.
+trajectory_check = true
+# The architecture-connectivity coverage warns (WI-056): every arch-map module
+# is a declared IF-### endpoint, each Active seam is cited by a TC. All
+# warn-first — they never change an exit code — and vacuous on a ≤1-module
+# inventory. `false` silences the layer.
+interfaces_check = true
+# The How-SW top-view right-sizing bound and the knowledge⇒component coupling
+# (WI-073 / WI-153). WARN at the plain run, ERROR under `--strict` (DevStg-Tests+);
+# trivially passed below the 10-item bound. `false` silences both.
+components_check = true
+# The OKF knowledge-bundle export (gen_okf.py) and its freshness gate.
+# `false` silences the layer; a placeholder-only registry emits nothing anyway.
+okf_export = true
+# OPT-IN, and shipped at its current default. The coordinator console's
+# in-place one-line-per-workstream status render — `true` is the same request
+# as `agent_loop.py --live-status`, and either way it applies only when stdout
+# is a TTY with VT (a pipe or CI log keeps the append-only scroll). Off means
+# the scroll, which is what every repo gets today.
+live_status = false
+# OPT-IN, and shipped at its current default. The subagent-spawn gate
+# (subagent_gate.py, a Claude `PreToolUse` hook) — bounded fan-out for an
+# unattended run. NOT a boolean, because it was never one:
+#   "off"   allow every spawn (the default; the hook is a no-op)
+#   "ask"   defer each spawn to acceptance
+#   "deny"  refuse every spawn
+# `ask`/`deny` is a real restriction on what an agent may do, so it stays a
+# thing an adopter TURNS ON. Shipping it visibly at "off" is what the overturn
+# asked for — the dial is now readable without arming it.
+subagent_gate = "off"
+# REVERSE BACK-LINK COVERAGE, as a NUMBER rather than a yes/no (OI-42 ruled
+# (b)+(e), 2026-08-20). The minimum PERCENTAGE of your live LLR rows that must
+# be named by a literal `Implements:` declaration somewhere under
+# `docs/stack.ini` `[paths] src`. `0` is the off position — the number is
+# reported on every run and nothing is gated — and it is what ships.
+#
+# WHY IT SHIPS AT 0 AND NOT AT THE TARGET. The convention this measures is
+# stated in `process.md` and `AGENTS.template.md`, and the kit's own scripts
+# followed it at 2 of 781 public symbols when it was measured: 0.6% of live LLR
+# rows. Shipping the minimum at the 50% target would fire on the FIRST RUN in the
+# kit's own repo and in every fresh scaffold, failing a minimum its own author
+# misses by roughly 80x — which trains readers to silence the warning rather
+# than to write the tags. So the measurement ships and the minimum does not.
+#
+# 50 IS THE RECORDED TARGET, and the ONLY sanctioned way to reach it is to
+# write the declarations and then raise this number to a level the tree already
+# clears. The number goes up because the tags landed; never because the minimum
+# came down. WHERE THE STEP RUNS, stated exactly (corrected 2026-08-20): the
+# `backlink-coverage` step exists from DevStg-Tests on and NOT below it, so a
+# plain run does not warn — it does not run the step at all. From DevStg-Tests
+# the step reports, and `--strict-backlinks` (which `check.py` adds at that rung
+# and above) turns a below-minimum reading into a failure. Born here, so unlike
+# those six it has no legacy one-word file and cannot be double-declared.
+#
+# READ THE NUMBER WITH ITS ONE CAVEAT: the scan reads comment TEXT and applies no
+# position restriction, so a spine id inside a string literal or a negated
+# example counts as a carrier. Because the denominator is your live LLR count,
+# that error can only RAISE the score — false passes, never false failures — so
+# a number near your minimum deserves a look at what is carrying it.
+backlink_coverage_min = 0
+# THE TEST-FIRST ORDER'S DECLARED START (SR-217), a commit id. The `test-first`
+# step (`check_test_first.py`, warn-only, at every rung) reports each
+# requirement accepted AFTER this commit that has a test case accepted after its
+# implementation first landed on trunk, which is the first commit adding a
+# back-link line naming the requirement or one of its design rows. Both events
+# are read from the committed history, never from a cell.
+#
+# WHY A START, AND WHY IT SHIPS EMPTY. A project adopting the rule has history
+# written before it, and judging that history would report every requirement
+# whose code came first under a rule nobody had agreed yet. Declare the commit
+# the rule starts after (typically the parent of the commit that accepts your
+# first requirements under it), and only requirements accepted after it are
+# judged. `""` declares no start and the whole history is judged, which is
+# right for a project that has kept the order since its first commit.
+#
+# The start scopes only WHICH REQUIREMENTS are judged: test-case acceptances are
+# read over the whole history, so a test case accepted after the code landed is
+# late even when both came before the start.
+#
+# A start the history cannot honour is reported UNREADABLE, never passed: a
+# commit that no longer exists, one that never stood on trunk's first-parent
+# line, a shallow clone, or a start before the TOML registries (registries
+# still under the older carrier are unreadable too). An acceptance the TOML
+# history cannot date exactly still settles the order when it falls at or
+# before the landing (a requirement's own, at or before the start); otherwise
+# it is reported as an order that cannot be read.
+test_first_since = ""
+# THE ASSUMPTION GATE (SR-205, SR-206, SR-212), off by default. Its four
+# built-in check steps (`check_assumption_gate.py`) ask of every requirement the
+# argument that carries it to its needs: at DevStg-Boundary, accepted, active
+# assumptions reaching its stakeholders, or a `coincident` waiver
+# (`assumption-gate`), and for an interface-form requirement, each crossing it
+# names coincident or bridged by a cited assumption landing on it
+# (`crossing-allocation`); at DevStg-Arch, a boundary interface reaching it, each
+# reaching one coincident or bridged (`interface-allocation`); at DevStg-Release,
+# current evidence or an accepted risk for every assumption relied on
+# (`assumption-evidence`). `false` (or the key absent, or this file unreadable)
+# prints the same findings as advisories and fails nothing, so you can see what
+# `true` would fail before turning it on. It is a cost worth opting into once
+# your requirements cite assumptions; the derived stage never reads it.
+assumption_gate = false
+
+[adjudicator]
+# ADJUDICATOR SESSION RETENTION (opt-in, ships OFF). An adjudication is one
+# bounded headless process, exactly as without it; with the dial on, that
+# process is launched in its runner's RESUME form against a session an earlier
+# adjudication minted, so the judge arrives already holding the spine and the
+# items it judged instead of reloading them for every small work item. It is a
+# retained transcript a bounded process replays, never a daemon, a long-lived
+# process or an open stdin: an unattended run still cannot wedge on a prompt.
+# Resuming, reading occupancy, draining and resetting, and the keep-warm ping
+# are all ordinary calls through the session service, recorded like any other.
+#
+# Percent of the model's context window at which the retained session is
+# drained and then reset. 0 = OFF: every adjudication is a fresh session and
+# the whole layer is inert (no session id minted, no resume flag, no store
+# written). Occupancy is the latest request's prompt over the window. A session
+# at or past the dial DRAINS: it keeps being resumed for the items it is still
+# judging, and is retired at the next adjudication of an item it has not
+# judged, so a review, rework and re-review round trip is never cut mid-way. A
+# change to the agent guides, this file or the adjudication templates drains it
+# too, and an errored, error-reporting or timed-out session is retired at once.
+# A draining session is also triggered by a changed loaded skill or a runner
+# version change, and a session whose call fails to launch retires at once.
+# The codex family clamps a dial above 85 to 85 (its own compaction is the
+# backstop); claude and opencode keep their provider compaction above the dial.
+# A retained session runs under its entry's account home, as every launch
+# does (docs/agents.toml [account.<ID>], outside every checkout); an unqualified
+# entry under the person's own login. Provision a login account's home first.
+context_reset_pct = 0            # e.g. 55
+# Retain the session across these adjudication classes only (Brief cell values).
+retain_for = ["disposition", "amendment", "evidence-gap"]
+# ANTHROPIC only: minutes between keep-warm pings of an idle retained session
+# while lanes are active, so its hour-long prompt cache is not rewritten; 0 =
+# off. A ping is a real one-turn call (resumed, --max-turns 1, recorded in the
+# session log like any other) that runs off the dispatcher's thread, never while
+# another call holds the session, and never inside the blackout window: a
+# session last used before a window's end is retired at the first keep call
+# after it. Other families' caches live minutes and are never pinged.
+keepwarm_minutes = 0             # e.g. 50
+# Reset before re-judging an item the retained session already judged. Default
+# false: continuity across a worker round trip on the SAME item is the layer's
+# purpose; true restores the strict posture at the cost of that continuity.
+reset_on_same_artifact = false
+
+[reviewer]
+# LOOP REVIEWER SESSION RETENTION (opt-in, ships OFF). With the dial on, the
+# loop's review role resumes its session within one lane's iteration: a NARROW
+# round (after a CHANGES-REQUESTED round, over the rework alone) resumes the
+# session that reviewed that lane's previous narrow round, through the same
+# keep operation, store and lease as [adjudicator] retention, each session
+# under its entry's account home (provision a login account's first). Each kept session is keyed
+# by its scope (the lane, its claim base, the review phase and the stage), so
+# no other lane, re-claim or phase ever resumes it, and it is never pinged to
+# keep warm. Drawing the lane's gating (full-lane) round retires that lane's
+# iteration session.
+#
+# Percent of the context window at which a retained review session is retired
+# before its next round. 0 = OFF: every review round is a fresh session and
+# nothing below applies. Other values read as for [adjudicator], and any value
+# that is not an int in 0..100 reads 0.
+context_reset_pct = 0            # e.g. 55
+# The final reviewer: the gating round, the full lane from the claim base to
+# the tip, which a merge is judged on. "fresh" (the default) runs it as a
+# fresh session every time. "persisted" keeps one independent final reviewer
+# per lane and phase under its own scope while the dial above is on, so it
+# reviews the lane again knowing its earlier full review. It never resumes an
+# iteration reviewer's session. The coordinator records such a round's scope
+# as `final` in its session log, and in this mode the merge gate also accepts
+# a `final` round from a resumed session; a full-lane round from any other
+# retained session, and a narrow round, never clear it. Any other value, and
+# "persisted" while the dial above is 0, reads "fresh".
+final_reviewer = "fresh"
+
+[coordinator]
+# COORDINATOR CONTEXT GUARD (opt-in, ships OFF). An interactive Claude Code
+# coordinator session that runs many lanes grows its context until compaction
+# degrades it. With the guard on, one coordinator session holds a lease (under
+# the primary checkout's untracked out/coordinator/); its own transcript is
+# measured on its tool, prompt and stop events, and the first reading at or
+# above the threshold LATCHES drain mode: the work-item claim refuses, and the
+# session is told to stop starting lanes, bring in-flight rows to a safe point,
+# write its handoff and request a relaunch, which runs at its session end. The
+# latch never clears on a lower reading; only the relaunched successor's lease
+# take or the operator's recorded clear clears it, and no lease ever passes
+# because time went by. Claude Code only; the procedure is the session-protocol
+# skill's.
+#
+# Percent of the context window at which drain mode latches. 0 = OFF: claims
+# behave exactly as without the guard, no lease is read or required, and its
+# hooks do nothing, except inside an armed blackout window ([policies]
+# blackout), which the claim and the hooks act on at any value here.
+context_guard_pct = 0            # e.g. 50
+# The coordinator model's context window, in tokens. Occupancy is the newest
+# assistant reply's input plus cache-read plus cache-creation tokens over this
+# number. Claude Code exposes no percentage of its own, so declare the window
+# of the model the coordinator runs (200000 is the standard window; a 1M-context
+# model declares 1000000).
+context_window_tokens = 200000
+
+[required-checks]
+# WHAT A CHANGE MUST PASS, AND WHEN. Each value names a check suite, and
+# docs/stack.ini [check-suites] holds that suite's command: this file says
+# which suite is required, the stack file says how this stack runs it.
+#
+#   commit   every commit a lane builds. `integrate.py record-checks` runs the named
+#            suite on the staged work, then the row's derived review tests,
+#            and records that they passed in the commit. Required, with no default:
+#            an absent table or key, a value that is not a name, or a name
+#            docs/stack.ini does not declare makes `record-checks` refuse.
+#
+# A landing is not a setting: the merge slot runs the full gate
+# (`check.py --tier all`) on the refreshed tree whatever this table says.
+commit = "smoke"
+
+[build]
+# THE COMMIT-CHECK FAILURE CAP. A managed loop draws a review only over a tip
+# whose required commit checks were recorded as passed; a failed run draws no
+# review and hands the failure's tail to the next build instead. Each failure
+# is recorded in the lane's committed session log, keyed by the build commit
+# it refused, so the count survives a resume, and a verified passed-checks record
+# resets it. At this many consecutive failures the worker stops with its own
+# exit code, and the dispatcher closes the lane partial through its existing
+# failed-build arm.
+#
+# A positive integer. An absent [build] table or key reads the shipped 3. Any
+# other value (0, a negative, a bool, a string, a float) is refused at the
+# loop's preflight and before a lane is claimed, naming its line. There is no
+# "off": an unbounded cap would rebuild a failing tip forever, since a failed
+# build still commits and the stall guard never trips. The key's earlier name,
+# `red_rounds_max`, is refused where it is still declared, never read.
+stop_lane_after_consecutive_commit_check_failures = 3

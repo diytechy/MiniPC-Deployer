@@ -122,7 +122,7 @@ pkill -f "sleep $NAP" 2>/dev/null
 printf '#!/usr/bin/env bash\nsleep %s &\nwait\n' "$NAP" >"$TMP/bin/docker"
 cat >"$TMP/bin/journalctl" <<'EOF'
 #!/usr/bin/env bash
-yes "Oct 22 flood[1]: a line that repeats for ever ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+yes "Oct 22 flood[1]: a line that repeats for ever ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8 privacy-ok (a fake token for the redaction test)"
 EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/journalctl"
 out="$(cd "$MON" && PATH="$TMP/bin:$PATH" python3 - "$TMP/ev" <<'EOF'

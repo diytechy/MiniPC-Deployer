@@ -482,10 +482,16 @@ class TestNoDangerousFlags:
         which can never be an argv token, while a real flag always continues
         into a name.
 
-        Three files are excluded because each must write a REAL flag name to do
+        Four files are excluded because each must write a REAL flag name to do
         its job: this file and the shell suite build a bad row to prove it is
         refused, and the README quotes both ai-template flags to explain which
-        ones must never be copied. Nothing in those three is executed.
+        ones must never be copied. Nothing in those three is executed. The
+        fourth is ai-template's own scripts/agent_common.py (vendored by the
+        2026-11-28 kit upgrade): one help message there prints the flag as an
+        example for an operator wiring the kit's agent loop by hand. It is a
+        string, never an argv token, and this repo does not run that loop. Its
+        agent-resume launchers, which carry the flag in a commented slot, were
+        deliberately left out of the upgrade.
         """
         try:
             out = subprocess.run(
@@ -500,6 +506,7 @@ class TestNoDangerousFlags:
             "tests/test_ai_cli_service.py",
             "ai-cli-guards.test.sh",
             "stack/ai-cli/README.md",
+            "scripts/agent_common.py:",
         )
         hits = [
             line

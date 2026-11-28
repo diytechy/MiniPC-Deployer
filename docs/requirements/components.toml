@@ -1,0 +1,17 @@
+# Component registry (CMP-###). Proposed on 2026-11-28 during the ai-template
+# upgrade to ae0d328, whose interface rule needs each endpoint to be a
+# component or a declared external party (never a file path). One component
+# for the whole product is the smallest honest partition until the owner
+# splits it; the row is a Drafted proposal awaiting the owner.
+
+[component.CMP-001]
+name = "MiniPC-Deployer"
+category = "software"
+status = "Drafted"
+candidates = ["one-component"]
+objective = "minimize components"
+constraints = ["none"]
+scores = ["one-component=1"]
+selected = "one-component"
+ruling = "Agent proposal on 2026-11-28 during the ai-template upgrade; awaits the owner's acceptance"
+notes = "The whole repo as one component: the compose stack and its Caddy front, the autoinstall images (hub, wall panel, kids kiosk), the provisioning and deploy scripts, and the services under stack/."

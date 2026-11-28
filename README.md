@@ -22,11 +22,66 @@ LAN.
 Household objectives served: OBJ-01, OBJ-02, OBJ-03, OBJ-04, OBJ-05, OBJ-06,
 OBJ-09, OBJ-10, OBJ-11, OBJ-12 (drafted 2026-11-28, awaiting the Owner's
 review). They are defined once, in HomeHub's objective registry
-(`docs/requirements/objectives.toml`), which links back to this section.
+(`docs/requirements/objectives.toml`), which links back to this section. Open
+items and planned work for this repo are kept in HomeHub's work ledger.
 
 > **Public-facing repo (Q10.6):** only `*.example` templates are tracked. No real
 > secret, password, hash, email, or LAN detail is ever committed. Copy each
 > `*.example` to its real name and fill it in locally.
+
+## What it must do
+
+The Owner's needs, in short words. Each line cites the need it summarises; the
+full statements, with their dates and rulings, are in
+[docs/requirements/stakeholder-needs.toml](docs/requirements/stakeholder-needs.toml).
+
+The hub box:
+
+- Flash a USB and the core stack comes up unattended; a reboot or crash self-heals (SN-001).
+- Be the LAN's DNS and reverse proxy, with valid TLS at home and away, plus ad-blocking (SN-002).
+- Gate the multi-user tracker behind Google sign-in for allow-listed accounts only (SN-003).
+- Put the Owner's admin tools behind one admin sign-in (SN-004).
+- Stay fully manageable over the LAN, up to a reimage, with no physical visit (SN-005).
+- Offer LAN-only observability: uptime checks, log viewing, local push notifications (SN-006).
+- Commit no real secret, address or personal detail: placeholders only (SN-007).
+- Name the tier that proved every validation claim (SN-008).
+- Survive a dead system disk with the box's own service state intact (SN-010).
+- Run the daily Finance-Auditor pipeline, enableable on its own (SN-011).
+- Feed NagLight one combined file-share and backup health item (SN-014).
+- Reach the hub and the LAN from anywhere with nothing new published to the internet (SN-042).
+- Give every LLM consumer one endpoint, with provider keys held in one place (SN-043).
+- Use the dev PC's GPU for local inference, waking it on request and letting it sleep after (SN-044).
+- Recover by itself from a crash, wedge or memory thrash, least drastic step first (SN-046).
+- Package or pull everything an enabled service needs, and name only what remains (SN-047).
+- Monitor itself: liveness with evidence capture, temperatures, low disk, long-running jobs (SN-048).
+- Record the door camera continuously on bounded scratch space while still serving the wall panel (SN-050).
+- Serve a curated, finite list of children's videos for OtterTube on the home network only (SN-051).
+- Hold automatic patching while an uninterruptible job runs, and let the operator declare such a period (SN-052).
+- Know whether someone is in the living room and tell MINI-SERV, keeping no picture or sound (SN-055).
+- Be ready to hear the living room for the voice assistant, short of the Owner's ruling (SN-056).
+- Let one camera-page login watch every camera from a phone, at home or on the tailnet (SN-057).
+
+The office wall panel (a second image from the same pipeline):
+
+- Show the NagLight colour, a music player and a photo frame, sleep overnight, and be reimaged rather than repaired (SN-013).
+- Drive the display from occupancy as well as the clock (SN-015).
+- Keep one panel-local Bluetooth and audio control boundary and one private visualizer source (SN-017).
+- Show a five-second door preview only while present and lit, never waking a dark panel (SN-018).
+- Act as a Bluetooth speaker that a phone or laptop pairs with once (SN-019).
+- Drive the amplifier with the LCUS-2 relay board only (SN-020).
+- Mute the microphone whenever output Mute is selected, and log temperatures and load (SN-021).
+- Leave an honest health signal after a volume request (SN-022).
+- Keep weekly SSD trim without failing on ordinary USB disks (SN-023).
+- Make H.265 playback diagnosable from the image and the shell together (SN-024).
+- Recover the S/PDIF forwarder when its source goes away for a while (SN-025).
+- Recover audio and amplifier control after the USB adapter or relay re-enumerates (SN-026).
+- Deploy with the USB audio adapter or relay unplugged, while real failures stay visible (SN-027).
+- Visualize the merged output bus, and offer ProjectM live PCM only while it is on screen (SN-041).
+- Never shut down on a single power-button press (SN-049).
+
+The kids' kiosk:
+
+- Turn the spare mini-PC into an OtterTube touch kiosk from one USB stick (SN-053).
 
 ## The stack
 

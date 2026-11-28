@@ -1,0 +1,209 @@
+#!/bin/sh
+# Pre-push hook — the privacy-review backstop for privacy-checked repos.
+#
+# Component: CMP-007
+#
+# Contracts: IF-135 — the seam this hook declares (process.md §8; row of record
+# in docs/requirements/interfaces.toml).
+# Contract IF-135: git invokes this hook before a push with the remote name and
+#     URL on argv and the outgoing ref pairs on stdin; exit 0 releases the push
+#     and any nonzero exit refuses it, naming the offending range on stderr.
+#     `git push --no-verify` skips the invocation, so the refusal binds only a
+#     session that routes through git's own floor.
+#
+# Publication is where a privacy leak becomes harmful and effectively
+# unrecallable (mirrors, caches), so an privacy-checked repo gets one last look at
+# the FULL outgoing history — diffs *and* commit messages of every commit in
+# the range, so a leak added in one commit and removed in a later one is still
+# caught (it ships in history even though the final tree is clean).
+#
+# This hook is an OPTIONAL BACKSTOP, stated honestly: hooks are per-clone and
+# tool-circumventable, so the *primary* home of the LLM privacy review is the
+# iteration-branch sync ritual's scrub step (process-options.md "Agent
+# iteration branch & sync"). This backstop still catches direct-to-dev-branch
+# edits in clones that ran setup. `git push --no-verify` remains git's own
+# escape hatch for an operator — by design, we do not pretend otherwise.
+#
+# Two layers per outgoing ref:
+#   1. Deterministic lint: scripts/check_privacy.py --range over the outgoing
+#      range (patterned paths/usernames/emails/keys; findings block).
+#   2. LLM subagent review via the REVIEW_CMD slot (the AGENT_CMD family):
+#      REVIEW_CMD (env var, or `git config privacy.reviewcmd` per clone) is a
+#      command invoked as `$REVIEW_CMD <dump-file>`, where the dump holds a
+#      tight brief + `git log -p` of the outgoing range. Contract: hunt PII /
+#      identity / private data; append the verdict to docs/log.md per
+#      process.md §5 extended with `Model:` + `Role: PRIVACY-REVIEW`; print
+#      APPROVE (and exit 0) or BLOCK + findings (nonzero). The hook requires
+#      exit 0 AND an APPROVE (with no BLOCK) in the output, so an agent CLI
+#      that exits 0 while reporting BLOCK still blocks.
+#
+# When the policy demands review but no reviewer is wired, the push FAILS
+# CLOSED (Q12 ruling): a missing tool is never a pass at the one boundary that
+# matters. A privacy-check-off repo skips the review (the secrets floor still
+# guards its outgoing range): zero cost otherwise.
+# Declared opt-down (WI-1.30, refining Q12): a repo adopted with the intent to
+# wire the reviewer later may set [policies] privacy_review = "warn-unwired"
+# in docs/process.toml (the legacy one-word file still answers during the
+# migration window; read by the probe's one parse) — then an UNWIRED reviewer
+# warns and the push proceeds on the deterministic layer alone. A recorded,
+# reviewable decision, never a silent default: absent or any other value
+# = require (fail closed). It only softens the unwired case — deterministic
+# findings still block, a wired reviewer's BLOCK still blocks, and a missing
+# Python still fails closed (then the deterministic layer can't run either).
+#
+# Enable:  git config core.hooksPath .githooks   (setup.sh / setup.ps1 do this)
+# Disable: git config --unset core.hooksPath
+set -e
+
+# Authoritative repo root (works when this shipped hook is DELEGATED from a
+# wrapper elsewhere), with the .githooks/../ fallback — same as pre-commit.
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+# The ONE interpreter every scan below runs on, resolved once, here, by the
+# probe all three kit hooks share (hooks/kit-python.sh, shipped beside this
+# hook; WI-880). With no Python 3.11+ it refuses, naming dev-setup's install.
+# Then the probe's kit_policy resolves the kit scripts dir (SCRIPTS_DIR) and
+# makes the hooks' one policy read: one parse of the declared policy, after
+# the interpreter check. A mixed config (both policy homes live) or a policy
+# file that cannot be read or parsed refuses the push there; otherwise it sets
+# KIT_PRIVACY (on|off) and, with the gate on, KIT_REVIEW (require|warn-unwired).
+# A hook that cannot find the kit scripts refuses the push rather than skip
+# the scans (WI-926), privacy on or off.
+. "$(dirname "$0")/kit-python.sh"
+kit_python pre-push push || exit 1
+kit_policy pre-push push || exit 1
+
+if [ "$KIT_PRIVACY" = off ]; then
+  # Privacy check off: the identity review below does not apply. But the
+  # always-on SECRETS FLOOR (docs/secrets-scan; default on — Thread 44) still guards the
+  # outgoing history against key/token shapes, the security net every repo
+  # gets. A missing interpreter already refused above (WI-880), and a
+  # missing scripts dir with it; `docs/secrets-scan: off` disables it
+  # in-script.
+  zero=0000000000000000000000000000000000000000
+  status=0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    remote_sha=$(printf '%s' "$remote_sha" | tr -d '\r')
+    [ -z "$local_sha" ] && continue
+    [ "$local_sha" = "$zero" ] && continue
+    if [ "$remote_sha" = "$zero" ]; then
+      range="$local_sha"
+    else
+      range="$remote_sha..$local_sha"
+    fi
+    # < /dev/null: this runs inside the while-read over the hook's OWN stdin
+    # (the ref lines); a child that reads stdin would eat the remaining refs
+    # and silently skip scanning them on a multi-ref push (L-14).
+    if ! "$PY" "$SCRIPTS_DIR/check_privacy.py" --root "$REPO_ROOT" --range "$range" < /dev/null; then
+      echo "pre-push: secrets floor found key/token shapes in the outgoing" >&2
+      echo "  range $local_ref ($range). Rewrite LOCAL history before it" >&2
+      echo "  publishes, or set secrets_scan = false in docs/process.toml" >&2
+  echo "  [policies] for a deliberate" >&2
+      echo "  fixture (process-options.md \"Commit identity & privacy\")." >&2
+      status=1
+    fi
+  done
+  exit $status
+fi
+
+# The reviewer slot: env REVIEW_CMD wins; else per-clone git config.
+reviewer="${REVIEW_CMD:-}"
+if [ -z "$reviewer" ]; then
+  reviewer=$(git config --get privacy.reviewcmd || true)
+fi
+
+# The declared unwired-reviewer posture, from the probe's one read:
+# exactly `warn-unwired` under [policies] privacy_review (or, during the
+# migration window, the legacy one-word file) opts the unwired case down to
+# warn-and-proceed; any other value, a typo included, reads as require. NOTE
+# the variable name is historical: this is the unwired-REVIEWER posture, NOT
+# the reviewer-count dial, which no hook has ever read.
+review_policy="$KIT_REVIEW"
+
+# stdin: one line per ref being pushed: <local ref> <local sha> <remote ref> <remote sha>
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # git sends LF-terminated lines; tolerate a stray CR from odd transports —
+  # it lands on the last field and would corrupt the rev range.
+  remote_sha=$(printf '%s' "$remote_sha" | tr -d '\r')
+  [ -z "$local_sha" ] && continue
+  [ "$local_sha" = "$zero" ] && continue    # deleting a remote ref: nothing outgoing
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha"                      # new remote branch: all of it is outgoing
+  else
+    range="$remote_sha..$local_sha"
+  fi
+
+  # Layer 1 — deterministic lint over the outgoing history (diffs + messages).
+  # < /dev/null: inside the while-read over the hook's own stdin, a
+  # stdin-reading child would eat the remaining ref lines (L-14).
+  if ! "$PY" "$SCRIPTS_DIR/check_privacy.py" --root "$REPO_ROOT" --range "$range" < /dev/null; then
+    echo "pre-push: privacy lint found patterned leaks in the outgoing range" >&2
+    echo "  $local_ref ($range). Rewrite LOCAL history before it publishes —" >&2
+    echo "  see process-options.md \"Commit identity & privacy\" (remediation)." >&2
+    status=1
+    continue
+  fi
+
+  # Layer 2 — LLM subagent review over the same range. Unwired: fail closed,
+  # unless the repo tracked the warn-unwired opt-down (header comment).
+  if [ -z "$reviewer" ]; then
+    if [ "$review_policy" = "warn-unwired" ]; then
+      echo "pre-push: WARNING — privacy-check is enabled but no LLM privacy" >&2
+      echo "  reviewer is wired; [policies] privacy_review is 'warn-unwired', so" >&2
+      echo "  only the deterministic lint guarded $local_ref ($range)." >&2
+      echo "  Wire one:  export REVIEW_CMD='<agent cmd>'   (or per clone:" >&2
+      echo "             git config privacy.reviewcmd '<agent cmd>')" >&2
+      continue
+    fi
+    echo "pre-push: the privacy gate is on, which" >&2
+    echo "  requires a privacy review of the outgoing history, but no reviewer" >&2
+    echo "  is wired. FAILING CLOSED (a missing reviewer is never a pass)." >&2
+    echo "  Wire one:  export REVIEW_CMD='<agent cmd>'   (or per clone:" >&2
+    echo "             git config privacy.reviewcmd '<agent cmd>')" >&2
+    echo "  It is invoked as: \$REVIEW_CMD <dump-file>; print APPROVE or BLOCK." >&2
+    echo "  Not set up yet, deliberately? Track the recorded opt-down instead:" >&2
+    echo "    set privacy_review = \"warn-unwired\" in docs/process.toml" >&2
+    echo "    [policies]                            (deterministic lint" >&2
+    echo "  still blocks findings; a wired reviewer's BLOCK still blocks)." >&2
+    status=1
+    continue
+  fi
+
+  dump=$(mktemp "${TMPDIR:-/tmp}/privacy-review.XXXXXX") || { status=1; continue; }
+  {
+    echo "PRIVACY REVIEW REQUEST (pre-push; process-options.md 'Commit identity & privacy')"
+    echo "This repo's privacy gate is: enabled"
+    echo "Below is the FULL outgoing history for $local_ref ($range): every commit's"
+    echo "message and diff. Hunt for personally identifiable or private information:"
+    echo "real names, machine-local paths/usernames/hostnames, off-policy emails,"
+    echo "credentials, bio details — in messages AND diffs (a leak removed by a later"
+    echo "commit still ships in history). Append your verdict to docs/log.md per"
+    echo "process.md section 5 with 'Model: <model id>' and 'Role: PRIVACY-REVIEW', then"
+    echo "print exactly APPROVE, or BLOCK followed by file/commit findings."
+    echo "----------------------------------------------------------------------"
+    git -C "$REPO_ROOT" log --no-color -p "$range" --
+  } > "$dump"
+
+  # Word-splitting of $reviewer is intended: it is a command template.
+  # < /dev/null: an agent CLI that reads stdin would otherwise consume the
+  # remaining ref lines of a multi-ref push from the hook's stdin (L-14).
+  # shellcheck disable=SC2086
+  if out=$($reviewer "$dump" < /dev/null 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out"
+  case "$out" in
+    *BLOCK*) rc=1 ;;                        # an agent CLI may exit 0 while blocking
+    *APPROVE*) ;;
+    *) echo "pre-push: reviewer produced no APPROVE verdict — failing closed." >&2
+       rc=1 ;;
+  esac
+  if [ "$rc" -ne 0 ]; then
+    echo "pre-push: privacy review BLOCKED $local_ref ($range); dump kept at $dump" >&2
+    status=1
+  else
+    rm -f "$dump"
+  fi
+done
+
+exit $status

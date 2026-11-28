@@ -106,3 +106,12 @@ stack/ottertube/updates/*
 # payload unpacked into it.
 stack/macgames/site/*
 !stack/macgames/site/README.md
+
+# ai-template ae0d328 additions (2026-11-28 upgrade)
+.claude/settings.local.json
+.DS_Store
+out/run-logs/
+out/agent-loop.lock
+out/integrate.lock
+out/subagent-gate.log
+out/sessions/

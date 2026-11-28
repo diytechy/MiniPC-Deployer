@@ -4,6 +4,8 @@
 > and what is still unfinished out of the archived handoffs is [FOLLOWUPS.md](../HomeHub/FOLLOWUPS.md).
 > Read both first. Archived handoffs and dated plans are evidence, not
 > instructions. All standing operating rules below remain in force.
+> Open items and planned work for this repo are kept in HomeHub's work ledger
+> (`docs/requirements/open-items.toml` there), not in this repo.
 
 
 **What this file does:** the standing brief for any agent or human working in
@@ -52,7 +54,7 @@ Project facts live in `docs/`; this file points at them. `CLAUDE.md` and
 - **Sibling/linked projects:** NagLight, Finance-Auditor (both private),
   OfficeWallNaglight (the panel app), HomeHub (deploy config, secret
   materialisation, the pathing SSOT, the cross-repo trackers) — contracts in
-  [docs/interfaces.md](docs/interfaces.md) + `docs/requirements/interfaces.csv`.
+  [docs/interfaces.md](docs/interfaces.md) + `docs/requirements/interfaces.toml`.
 
 ---
 
@@ -60,7 +62,7 @@ Project facts live in `docs/`; this file points at them. `CLAUDE.md` and
 
 This repo follows a **gated, requirement-traced process** — read
 [docs/process.md](docs/process.md) once; it is the source of truth for roles,
-gates, and the ID scheme. The short version an agent needs every session:
+stages, and the ID scheme. The short version an agent needs every session:
 
 - **One driver wears role "hats" in sequence** (Stakeholder → UX/Docs → System
   Engineer → Software Engineer → Test Engineer). Spawn subagents deliberately
@@ -68,16 +70,22 @@ gates, and the ID scheme. The short version an agent needs every session:
   mechanical subtasks down a tier; give bulk content a fresh-context peer.
 - **Everything traces:** `SN → SR → LLR → TC`. Intent lives once, as an id;
   children link to it. The matrix is generated (`scripts/trace.py`) and must
-  report **0 orphans** before a gate.
-- **Write the test first (TDD).** A requirement's G2 test case is a *failing*
+  report **0 orphans** before a stage advances.
+- **Write the test first (TDD).** A requirement's test case is a *failing*
   test before the code that satisfies it: red → green → refactor. This is *how*
-  G3 code gets written — within the traceability spine, not instead of it.
-- **Gates G1→G2→G3→(G-Release)→G-Final each pause for human approval.** Never
-  advance a gate yourself; record it in [docs/status.md](docs/status.md).
+  code gets written — within the traceability spine, not instead of it.
+- **Nothing is accepted without the Owner.** Since the 2026-11-28 ai-template
+  upgrade the repo moves through the kit's stages (`DevStg-Needs` →
+  `DevStg-Boundary` → `DevStg-Reqs` → … → `DevStg-Release`). `docs/stage` is
+  derived from the registries' `Drafted`/`Accepted` states by
+  `scripts/derive_stage.py`, never hand-set, and only the Owner flips a row to
+  `Accepted`. Record decisions in [docs/status.md](docs/status.md).
 - **The check harness is the bar:** `python scripts/check.py` (launchers:
-  `scripts/check.{sh,ps1}`) runs format, lint, tests, coverage, traceability
-  and flow checks at the repo's active gate (`docs/gate`);
-  `--tier smoke` is the fast subset. Never report a result you didn't run —
+  `scripts/check.{sh,ps1}`) runs every step declared at or below the repo's
+  stage (`docs/stage`). This repo's own steps (config-validate, unit-tests,
+  if-index) are declared in [docs/stack.ini](docs/stack.ini) and run at every
+  stage; it has no format, lint or coverage gate. `--tier smoke` is the fast
+  subset. Never report a result you didn't run —
   paste the real output.
 - **The shell suites are the second half of that bar:** `bash
   stack/run-hermetic-tests.sh`, in WSL `Ubuntu` on a Windows host. It
@@ -89,13 +97,13 @@ gates, and the ID scheme. The short version an agent needs every session:
   `SKIP ... needs an unprivileged tester`, which is a run that proved less.
 - **Behavior is reviewed as diagrams, not rows:** runtime flows (especially
   anything concurrent/non-blocking) are authored Mermaid sequence diagrams in
-  [docs/architecture.md](docs/architecture.md) "Runtime flows", written with
+  [docs/runtime-flows.md](docs/runtime-flows.md), written with
   the LLRs and kept current with them (`scripts/check_flows.py` enforces;
   process.md §3).
-- **Releases (if this project ships versioned):** G-Release runs the `release`
+- **Releases (if this project ships versioned):** `DevStg-Release` runs the `release`
   tier plus the generated human checklist (`scripts/gen_release_checklist.py`).
 - **No generated code map here.** This is a config repo, so the kit's
-  arch-map step is dropped (note in `scripts/check.py`; header of
+  arch-map step is dropped (`[arch-map] mode = files` in `docs/stack.ini`; header of
   [docs/architecture.md](docs/architecture.md)) and `scripts/gen_arch_map.py`
   is only the kit copy. architecture.md is hand-written: **read it to find
   where a capability lives before searching the tree**, and keep it current.
@@ -108,7 +116,7 @@ gates, and the ID scheme. The short version an agent needs every session:
 - **Diagrams are Mermaid fenced blocks in the docs.** Never edit between
   `GENERATED` markers; never commit exported diagram images.
 - **Start each session** with the *Current State* header of
-  [docs/status.md](docs/status.md); end each turn by updating it (active gate,
+  [docs/status.md](docs/status.md); end each turn by updating it (stage,
   what changed, next action awaiting approval). **Commit early and often** — a
   small, green commit per logical step; readable change only exists once
   committed. End sessions with a clean tree.
@@ -193,7 +201,7 @@ Direct and concrete; explain the *why* before the *how*.
 - **Ask, don't assume.** Unclear intent, architecture, or requirement → ask
   before writing code. Running unattended: pick the most reasonable
   interpretation, proceed, and **record it** under *Assumptions* in
-  [docs/status.md](docs/status.md) to confirm or revert at the next gate.
+  [docs/status.md](docs/status.md) to confirm or revert at the next acceptance.
   Raise a **conflict or ambiguity** between requirements as a finding — never
   silently resolve it (process.md §4 "Consistency review"). How *eagerly* to
   ask is the project's **decision dial** (process.md §6): high-risk domains

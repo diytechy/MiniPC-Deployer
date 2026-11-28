@@ -5,9 +5,11 @@
 # Sensible default; the more specific rules below win (last match applies).
 * text=auto eol=lf
 
-# The pre-commit hook is an extensionless sh script — LF required on every
+# The git hooks are extensionless sh scripts — LF required on every
 # platform (a CRLF shebang breaks `#!/bin/sh`).
 .githooks/pre-commit text eol=lf
+.githooks/commit-msg text eol=lf
+.githooks/pre-push text eol=lf
 
 # Shell + macOS double-clickable launchers are sh scripts — same LF requirement.
 *.sh text eol=lf
@@ -17,6 +19,10 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# Generated composites are committed for availability, not change control:
+# suppress their diffs from review and code stats.
+docs/okf/** linguist-generated=true -diff
 
 # sim/mini-serv-sim binary fixtures — never line-ending-normalise these (they are
 # real zip jars / opaque blobs; CRLF rewriting would corrupt them).

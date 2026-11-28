@@ -262,14 +262,16 @@ HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`; the Owner's rulings in it
               {"name":"Gemini Models","buckets":[
                 {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.782,"reset_time":"2026-11-28T23:17:27Z"},
                 {"id":"gemini-5h","window":"5h","remaining_fraction":0.947,"reset_time":"2026-11-22T21:50:05Z"}]},
-              {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly",...},{"id":"3p-5h",...}]},
-              {"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","window":"weekly",...}]}]}}}
+              {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
 
-**Observed**, not read from documentation: on the dev PC and on the hub,
-2026-11-22, agy 1.5.14 (`tests/fixtures/antigravity/usage-ok-2026-11-22.json`
-is that answer). The read costs **0 tokens**. One source, three pools, five
-gauges, keyed on the bucket **ids** (never the group or bucket names, which are
-prose, and two of which are the same words):
+**Observed**, not read from documentation: first on the dev PC and the hub on
+2026-11-22, agy 1.5.14 (`tests/fixtures/antigravity/usage-ok-2026-11-22.json`),
+then again on 2026-11-28 on the hub (1.5.14) and the dev PC (1.5.18,
+`usage-ok-2026-11-28.json`, the shape above). The read costs **0 tokens**. One
+source, two pools, four gauges, keyed on the bucket **ids** (never the group or
+bucket names, which are prose, and two of which are the same words):
 
 | Gauge id | Bucket id | Label | Drawn |
 |---|---|---|---|
@@ -277,31 +279,44 @@ prose, and two of which are the same words):
 | `ai-usage-antigravity-session` | `gemini-5h` | Antigravity Gemini 5h | no, on the wire (as Claude's session) |
 | `ai-usage-antigravity3p-weekly` | `3p-weekly` | Antigravity Claude+GPT weekly | yes: the Claude+GPT ring |
 | `ai-usage-antigravity3p-session` | `3p-5h` | Antigravity Claude+GPT 5h | no |
-| `ai-usage-antigravityargon-weekly` | `gemini-argon-wtu-weekly` | Antigravity Argon weekly | yes: the Argon ring (**optional**) |
 
 Value posted = remaining = `remaining_fraction × 100` (the feeder holds consumed
 = `(1 − remaining_fraction) × 100`, like every source, and inverts once at the
 wire). The window ends at `reset_time` and is 7 days (`weekly`) or 5 hours
 (`5h`); a bucket whose `window` is not the one its id implies is refused, as is
-a fraction that is not a number in 0..1. Icon `🪐` on all five: no panel brand
+a fraction that is not a number in 0..1. Icon `🪐` on all four: no panel brand
 mark is keyed on it, so each ring's mark comes from its provider id and the
 derived `gaugeRings` slot.
 
-**Three providers, not one.** Each pool has its own week (an unused pool's week
-has not started, so its reset is "one window from now" on every read), so the
-pools never share a reset and the panel could never draw them as bands of one
-ring (`sharesTrack`). The provider ids are `antigravity`, `antigravity3p` and
-`antigravityargon`; the panel's rings are derived from them
-(`stack/panel-access/install-renderer-config.py`, SR-081): all three carry the
-Antigravity mark, the Claude+GPT ring adds very small Claude and OpenAI marks
-below it, and the Argon ring adds "Ar" at its lower right (D2).
+**Two providers, not one.** Each pool has its own week (an unused pool's week
+has not started), so the pools never share a reset and the panel could never
+draw them as bands of one ring (`sharesTrack`). The provider ids are
+`antigravity` and `antigravity3p`; the panel's rings are derived from them
+(`stack/panel-access/install-renderer-config.py`, SR-081): both carry the
+Antigravity mark, and the Claude+GPT ring adds very small Claude and OpenAI
+marks below it (D2). Both pools are required: a missing one is news.
 
-**Argon is optional** (`GaugeSpec.optional`): Google's own text in the same
-answer says Argon has a separate quota on Pro plans and is folded into the
-Gemini pool on Ultra, so on Ultra there is no Argon bucket at all. Never seen,
-it is not posted; once seen, it keeps being posted, so a pool that disappears
-goes stale in plain sight. The Gemini and Claude+GPT gauges are required: a
-missing one is news.
+**An unused pool reports the 1970 epoch** (since 2026-11-24; before that it
+reported "one window from now" on every read). `reset_time`
+`1970-01-01T00:00:00Z` together with `remaining_fraction` exactly 1 is read as
+"no window is running": nothing consumed, in a full window that starts at the
+collector's `observed_at` (clamped to now) -- exactly what agy itself said for
+that state until 2026-11-24, so the ring reads full and on pace. The epoch with
+any quota spent is a contradiction and is refused (unavailable). Any other
+reset in the past is still a replay and still refused. Before this rule the
+untouched Claude+GPT ring read unavailable, grey, from 2026-11-24 14:52 CST.
+
+**Argon is gone (2026-11-23).** There was a third pool, "Gemini 4 Argon"
+(`gemini-argon-wtu-weekly` -> `ai-usage-antigravityargon-weekly`, optional, with
+"Ar" at its ring's lower right). On 2026-11-23, the day Gemini 4 Carbon reached
+Pro, Google folded Argon into the Gemini pool for Pro as it already had for
+Ultra: the hub read the Argon bucket for the last time at 14:18 CST that day,
+and "Gemini Models" now lists Argon among its members. The model itself leaves
+on 2026-11-30. Its row, its ring slot and its gauge-login entry were removed on
+2026-11-28 (the optional rule had kept posting it, so its ring sat grey). An
+Argon bucket in a later answer is an unknown id and is ignored. NagLight has no
+way to delete a gauge, so the last Argon gauge stays in its store; the derived
+`gaugeRings` (`unlisted: "hide"`) is what keeps it off the wall.
 
 **A missing or refused bucket is a missing reading, never 0 % and never 100 %.**
 That gauge goes down the ordinary unavailable path (its last real reading at
@@ -375,7 +390,7 @@ one missed run is not news, three are.
 | a login, no collector file | a plain failure: the collector has not run |
 | `outcome: auth` (and not stale) | `AuthFailure`, **counted once per collector run, never per read**: the rings go grey only after **3 consecutive distinct `auth` runs spanning at least 900 s** (`OBSERVED_AUTH_CONFIRM_*`; four runs, about 15 minutes, at the five-minute cadence), and stay grey until a real reading. Any distinct `ok` or `error` run in between starts the count again; re-reading a run already counted changes nothing (the last counted stamp, `observed_last`, is kept in the schedule, so a restart does not recount it) |
 | `outcome: error`, a malformed file, schema ≠ 1, a stamp in the future, older than 960 s | a plain failure: the last real readings at their own stamps, ageing out on NagLight's horizon |
-| `outcome: ok` | the five gauges above, **stamped with the collector's `observed_at`**, never the feeder's clock |
+| `outcome: ok` | the four gauges above, **stamped with the collector's `observed_at`**, never the feeder's clock |
 
 The feeder never runs agy and never opens the login file: it only asks whether
 something is at its path (lstat). The stamp is the one behaviour this source
@@ -403,12 +418,13 @@ collector read it, and restamping it would fabricate freshness.
   `homehub-ai-usage.service` plus the `~/.gemini` write path) ran
   `agy -p /usage`: `SUCCESS`, 0 tokens, nothing on stderr, and the token file
   was REWRITTEN (mtime 13:48:45). So the write grant is used, and is enough.
-* **Argon is a separate pool, measured**: two one-word Argon calls moved only
-  `gemini-argon-wtu-weekly` (−1.0133 % each); `gemini-weekly` and `gemini-5h`
-  did not change in any digit.
+* **Argon was a separate pool, measured** (until 2026-11-23, above): two
+  one-word Argon calls moved only `gemini-argon-wtu-weekly` (−1.0133 % each);
+  `gemini-weekly` and `gemini-5h` did not change in any digit.
 * **A remaining figure can rise without a reset** (Gemini weekly 78.2 % → 78.9 %
-  with no use), and an unused pool's reset slides forward on every read. Neither
-  is an error and neither is smoothed: a ring can step backwards.
+  with no use). It is not an error and is not smoothed: a ring can step
+  backwards. (An unused pool's reset slid forward on every read until
+  2026-11-24; it is now the 1970 epoch, above.)
 
 ### The dead-login signature
 
@@ -446,12 +462,15 @@ collector read it, and restamping it would fabricate freshness.
   other run resetting it), and `gauge_login status` reports it `unavailable`
   until the rule confirms it.
 * **That the Claude+GPT pool is separate** rests on Google's own grouping and
-  bucket names; unlike Argon it was not probed with a live call.
+  bucket names (and Google's models page shows the two meters as two groups); it
+  was not probed with a live call.
+* **What the 1970 epoch means** is inferred, not documented: it appears only on
+  the untouched pool, always with `remaining_fraction` 1, and replaced the
+  sliding "one window from now" that encoded the same state. What agy reports
+  the moment that pool is first used is not yet observed.
 * **Why remaining figures rise mid-week** is not established.
 * **The bucket ids** are not a documented API; a change shows as a grey ring
   (and an INFO line), never as a wrong number.
-* **On an Ultra plan** Argon folds into the Gemini pool and its ring would not
-  be drawn (optional, never seen).
 * **Google publishes no statement on running agy unattended.** Here it is used
   only for `/usage`, which spends no tokens.
 * **`agy --version` printing `1.5.14`** (the provisioner's install check) is from

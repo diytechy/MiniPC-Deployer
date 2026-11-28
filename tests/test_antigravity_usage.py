@@ -6,6 +6,9 @@ Every assertion is made against the OTHER side of a contract where there is one:
   * agy's real answers, captured 2026-11-22 (tests/fixtures/antigravity/):
       usage-ok-2026-11-22.json         a signed-in `agy -p /usage --output-format json`
                                        (agy 1.5.14, the Owner's Pro plan; no account data)
+      usage-ok-2026-11-28.json         the same command six days later (agy 1.5.18, dev PC):
+                                       Argon folded into the Gemini pool, and the unused
+                                       Claude+GPT pool's reset is the 1970 epoch
       usage-noauth-2026-11-22.stdout.json / .stderr.txt
                                        the same command with no login: exit 1 after
                                        agy's own 60 s wait. In the stderr copy the
@@ -16,7 +19,7 @@ Every assertion is made against the OTHER side of a contract where there is one:
   * the wire body NagLight receives, through the real `run_cycle` and reader;
   * the shipped unit and timer files, and the real setup-ai-usage.sh.
 
-Verifies: TC-2240..TC-2243, TC-2245 (SR-197; LLR-1730..LLR-1733, LLR-1735)
+Verifies: TC-2240..TC-2243, TC-2245, TC-2247 (SR-197; LLR-1730..LLR-1733, LLR-1735)
 """
 
 import calendar
@@ -91,8 +94,10 @@ def _utc(text):
 OBSERVED = _utc("2026-11-22T18:03:10Z")
 NOW = OBSERVED + 60
 IDS = {"gemini-5h": "ai-usage-antigravity-session", "gemini-weekly": "ai-usage-antigravity-weekly",
-       "3p-5h": "ai-usage-antigravity3p-session", "3p-weekly": "ai-usage-antigravity3p-weekly",
-       "gemini-argon-wtu-weekly": "ai-usage-antigravityargon-weekly"}
+       "3p-5h": "ai-usage-antigravity3p-session", "3p-weekly": "ai-usage-antigravity3p-weekly"}
+# Argon's pool ended 2026-11-23 (folded into the Gemini pool). The 11-22 answer still
+# carries its group, which is now an id the reader does not name, so it is ignored.
+ARGON_BUCKET, ARGON_GAUGE = "gemini-argon-wtu-weekly", "ai-usage-antigravityargon-weekly"
 CREDENTIAL = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 
@@ -458,7 +463,7 @@ def test_the_collector_is_lf_stdlib_only_and_says_what_it_implements_tc2240():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# TC-2242 / TC-2243 - the feeder's reader and the five gauges (LLR-1732, LLR-1733)
+# TC-2242 / TC-2243 - the feeder's reader and the four gauges (LLR-1732, LLR-1733)
 # ═══════════════════════════════════════════════════════════════════════════
 
 class Hub(object):
@@ -507,7 +512,7 @@ class Hub(object):
         return env, rec, posted, failures
 
 
-def test_the_observed_answer_becomes_five_gauges_keyed_on_bucket_ids_tc2243():
+def test_the_observed_answer_becomes_four_gauges_keyed_on_bucket_ids_tc2243():
     readings, problems = feeder.parse_antigravity_usage(USAGE, NOW, OBSERVED)
     assert problems == []
     assert sorted(readings) == sorted(IDS.values())
@@ -521,7 +526,7 @@ def test_the_observed_answer_becomes_five_gauges_keyed_on_bucket_ids_tc2243():
     assert readings["ai-usage-antigravity-weekly"].window_seconds == 7 * 24 * 3600
     assert readings["ai-usage-antigravity-session"].window_end == _utc("2026-11-22T21:50:05Z")
     assert readings["ai-usage-antigravity-session"].window_seconds == 5 * 3600
-    assert readings["ai-usage-antigravityargon-weekly"].percent == 0.0
+    assert ARGON_GAUGE not in readings, "Argon's bucket is unknown now: ignored, not posted"
 
 
 def test_ids_decide_not_names_or_group_order_tc2243():
@@ -536,8 +541,7 @@ def test_ids_decide_not_names_or_group_order_tc2243():
     base, _ = feeder.parse_antigravity_usage(USAGE, NOW, OBSERVED)
     assert {k: r.percent for k, r in readings.items()} == {k: r.percent for k, r in base.items()}
     # ...and each id lands on ITS gauge: give every bucket a distinct fraction.
-    distinct = {"gemini-5h": 0.9, "gemini-weekly": 0.8, "3p-5h": 0.7, "3p-weekly": 0.6,
-                "gemini-argon-wtu-weekly": 0.5}
+    distinct = {"gemini-5h": 0.9, "gemini-weekly": 0.8, "3p-5h": 0.7, "3p-weekly": 0.6}
 
     def mark(by_id, groups):
         for bucket_id, value in distinct.items():
@@ -558,7 +562,7 @@ def test_a_refused_bucket_is_a_missing_reading_and_only_that_one_tc2243(field, v
         by_id["gemini-weekly"][field] = value
     readings, problems = feeder.parse_antigravity_usage(usage_with(edit), NOW, OBSERVED)
     assert "ai-usage-antigravity-weekly" not in readings
-    assert len(readings) == 4 and len(problems) == 1 and "gemini-weekly" in problems[0]
+    assert len(readings) == 3 and len(problems) == 1 and "gemini-weekly" in problems[0]
 
 
 def test_a_bucket_named_twice_is_refused_tc2243():
@@ -568,18 +572,18 @@ def test_a_bucket_named_twice_is_refused_tc2243():
     assert "ai-usage-antigravity-weekly" not in readings and "twice" in problems[0]
 
 
-def test_an_absent_optional_argon_bucket_is_not_a_problem_but_a_required_one_is_tc2243():
-    readings, problems = feeder.parse_antigravity_usage(usage_with(drop("gemini-argon-wtu-weekly")),
-                                                         NOW, OBSERVED)
+def test_argons_bucket_present_or_absent_is_no_problem_but_a_required_one_is_tc2243():
+    readings, problems = feeder.parse_antigravity_usage(usage_with(drop(ARGON_BUCKET)), NOW, OBSERVED)
     assert len(readings) == 4 and problems == []
     readings, problems = feeder.parse_antigravity_usage(usage_with(drop("3p-weekly")), NOW, OBSERVED)
     assert "ai-usage-antigravity3p-weekly" not in readings and "3p-weekly" in problems[0]
 
 
-def test_optional_is_argon_and_only_argon_tc2243():
+def test_the_two_pools_are_required_and_argon_is_not_a_gauge_tc2243():
     specs = [s for s in feeder.GAUGE_SPECS if s.source == "antigravity"]
     assert sorted(s.key for s in specs) == sorted(IDS.values())
-    assert [s.key for s in specs if s.optional] == ["ai-usage-antigravityargon-weekly"]
+    assert [s.key for s in specs if s.optional] == []
+    assert ARGON_GAUGE not in {s.key for s in feeder.GAUGE_SPECS}
     for spec in specs:
         assert spec.icon == "\U0001FA90" and len(spec.label) <= feeder.RUNE_LIMIT
         assert spec.label.startswith("Antigravity ")
@@ -592,7 +596,7 @@ def test_an_answer_with_no_usable_bucket_is_a_failure_not_all_clear_tc2243():
         feeder.parse_antigravity_usage({"groups": "x"}, NOW, OBSERVED)
 
 
-def test_a_full_cycle_posts_the_five_gauges_at_the_collectors_stamp_tc2243(tmp_path, monkeypatch):
+def test_a_full_cycle_posts_the_four_gauges_at_the_collectors_stamp_tc2243(tmp_path, monkeypatch):
     hub = Hub(tmp_path, monkeypatch)
     hub.collected()
     env, rec, posted, failures = hub.cycle()
@@ -637,18 +641,105 @@ def test_a_missing_bucket_posts_unavailable_never_a_fresh_0_or_100_tc2243(tmp_pa
     assert rec.by_id()["ai-usage-antigravity-session"]["observed_at"] == feeder.rfc3339_utc(OBSERVED + 300)
 
 
-def test_argon_never_seen_is_not_posted_and_once_seen_keeps_being_posted_tc2243(tmp_path, monkeypatch):
+def test_argon_is_never_posted_even_when_its_bucket_or_its_old_state_is_there_tc2247(tmp_path, monkeypatch):
+    """The 11-22 answer still names Argon's bucket; a hub upgraded from the five-gauge
+    build still has Argon's entry in its state file. Neither brings the gauge back."""
     hub = Hub(tmp_path, monkeypatch)
-    hub.collected(usage=usage_with(drop("gemini-argon-wtu-weekly")))
-    _env, rec, _p, failures = hub.cycle()
-    assert "ai-usage-antigravityargon-weekly" not in rec.by_id() and failures == []
+    hub.collected()
+    hub.cycle()
+    # An entry of exactly the shape the feeder itself stores, under Argon's key.
+    state = hub.state / "usage-state.json"
+    stored = json.loads(state.read_text(encoding="utf-8"))
+    stored[ARGON_GAUGE] = dict(stored["ai-usage-antigravity-weekly"])
+    state.write_text(json.dumps(stored), encoding="utf-8")
     hub.collected(observed_at=OBSERVED + 120)
-    _env, rec, _p, _f = hub.cycle(now=NOW + 120)
-    assert "observed_at" in rec.by_id()["ai-usage-antigravityargon-weekly"]
-    hub.collected(usage=usage_with(drop("gemini-argon-wtu-weekly")), observed_at=OBSERVED + 240)
-    _env, rec, posted, _f = hub.cycle(now=NOW + 240)
-    assert "ai-usage-antigravityargon-weekly" in rec.by_id(), "a pool that disappears goes stale in plain sight"
-    assert dict((k, fresh) for k, fresh, _ok in posted)["ai-usage-antigravityargon-weekly"] is False
+    _env, rec, _p, failures = hub.cycle(now=NOW + 120)
+    assert ARGON_GAUGE not in rec.by_id() and failures == []
+    assert sorted(rec.by_id()) == sorted(IDS.values())
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TC-2247 - the pools as of 2026-11-28: Argon folded into the Gemini pool, and
+# the 1970 epoch as agy's "no window running" (LLR-1733)
+# ═══════════════════════════════════════════════════════════════════════════
+
+USAGE_1128 = json.loads((FIX / "usage-ok-2026-11-28.json").read_text(encoding="utf-8"))["command"]["data"]
+# Read at about 17:15 UTC: the answer's own "fully refresh in 3 hours, 12 minutes"
+# against gemini-5h's reset of 20:27:07Z.
+OBSERVED_1128 = _utc("2026-11-28T17:15:00Z")
+NOW_1128 = OBSERVED_1128 + 60
+EPOCH = "1970-01-01T00:00:00Z"
+
+
+def usage_1128_with(edit):
+    usage = json.loads(json.dumps(USAGE_1128))
+    edit({b["id"]: b for g in usage["groups"] for b in g["buckets"]}, usage["groups"])
+    return usage
+
+
+def test_the_11_28_answer_is_two_pools_with_argon_inside_the_gemini_one_tc2247():
+    """The vendor fact this build rests on, held against the captured answer."""
+    groups = {g["name"]: g for g in USAGE_1128["groups"]}
+    assert sorted(groups) == ["Claude and GPT models", "Gemini Models"]
+    assert "Gemini 4 Argon" in groups["Gemini Models"]["description"]
+    ids = sorted(b["id"] for g in USAGE_1128["groups"] for b in g["buckets"])
+    assert ids == sorted(IDS) and ARGON_BUCKET not in ids
+    assert {b["reset_time"] for b in groups["Claude and GPT models"]["buckets"]} == {EPOCH}
+    assert {b["remaining_fraction"] for b in groups["Claude and GPT models"]["buckets"]} == {1}
+
+
+def test_an_unused_pool_reads_full_in_a_window_starting_at_the_stamp_tc2247():
+    readings, problems = feeder.parse_antigravity_usage(USAGE_1128, NOW_1128, OBSERVED_1128)
+    assert problems == [] and sorted(readings) == sorted(IDS.values())
+    for key, length in (("ai-usage-antigravity3p-weekly", 7 * 24 * 3600),
+                        ("ai-usage-antigravity3p-session", 5 * 3600)):
+        assert readings[key].percent == 0.0
+        assert readings[key].window_end == OBSERVED_1128 + length and readings[key].window_seconds == length
+        assert readings[key].observed_at == OBSERVED_1128
+    # The used pool keeps the vendor's own reset, untouched by the rule.
+    assert readings["ai-usage-antigravity-weekly"].window_end == _utc("2026-12-03T17:03:42Z")
+    assert readings["ai-usage-antigravity-session"].window_end == _utc("2026-11-28T20:27:07Z")
+
+
+def test_the_not_started_window_never_starts_after_now_tc2247():
+    """A stamp up to the skew ahead of now is accepted as an identity, never as a time."""
+    ahead = NOW_1128 + 30
+    readings, problems = feeder.parse_antigravity_usage(USAGE_1128, NOW_1128, ahead)
+    assert problems == []
+    assert readings["ai-usage-antigravity3p-weekly"].window_end == NOW_1128 + 7 * 24 * 3600
+    assert readings["ai-usage-antigravity3p-weekly"].observed_at == ahead
+
+
+@pytest.mark.parametrize("fraction", [0.99, 0.0, 0.5])
+def test_the_epoch_with_quota_spent_is_refused_not_guessed_tc2247(fraction):
+    def spend(by_id, groups):
+        by_id["3p-weekly"]["remaining_fraction"] = fraction
+    readings, problems = feeder.parse_antigravity_usage(usage_1128_with(spend), NOW_1128, OBSERVED_1128)
+    assert "ai-usage-antigravity3p-weekly" not in readings and len(readings) == 3
+    assert len(problems) == 1 and "3p-weekly" in problems[0] and "1970" in problems[0]
+
+
+def test_any_other_past_reset_is_still_a_replay_tc2247():
+    """Only the epoch itself means "not started"; a real date in the past stays refused."""
+    def stale(by_id, groups):
+        by_id["3p-weekly"]["reset_time"] = "1970-01-01T00:00:01Z"
+        by_id["3p-5h"]["reset_time"] = "2026-11-28T00:00:00Z"
+    readings, problems = feeder.parse_antigravity_usage(usage_1128_with(stale), NOW_1128, OBSERVED_1128)
+    assert sorted(readings) == ["ai-usage-antigravity-session", "ai-usage-antigravity-weekly"]
+    assert len(problems) == 2 and all("already past" in p for p in problems), problems
+
+
+def test_a_full_cycle_posts_the_unused_pool_live_and_full_tc2247(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, monkeypatch)
+    hub.collected(usage=USAGE_1128, observed_at=OBSERVED_1128)
+    env, rec, posted, failures = hub.cycle(now=NOW_1128)
+    assert failures == [] and not env.get("_notes")
+    assert all(fresh and ok for _key, fresh, ok in posted)
+    body = rec.by_id()["ai-usage-antigravity3p-weekly"]
+    assert body["value"] == 100.0 and body["observed_at"] == feeder.rfc3339_utc(OBSERVED_1128)
+    assert body["window"] == {"start": feeder.rfc3339_utc(OBSERVED_1128),
+                              "end": feeder.rfc3339_utc(OBSERVED_1128 + 7 * 24 * 3600), "kind": "weekly"}
+    assert rec.by_id()["ai-usage-antigravity3p-session"]["window"]["kind"] == "daily"
 
 
 def test_never_signed_in_is_login_owed_and_quiet_tc2242(tmp_path, monkeypatch):
@@ -842,7 +933,7 @@ def test_auth_from_the_collector_greys_the_rings_once_confirmed_tc2242(tmp_path,
     assert "CONFIRMED" not in lines[0] and "CONFIRMED" in lines[-1]
     # Confirmed: every gauge of the source carries the never-measured body.
     rec = log[-1][2]
-    assert len(rec.bodies) == 5 and all("observed_at" not in b for b in rec.bodies), rec.bodies
+    assert len(rec.bodies) == 4 and all("observed_at" not in b for b in rec.bodies), rec.bodies
     # What the journal says is the collector's fixed wording, and nothing agy printed.
     assert any("agy reports the sign-in is not valid (%s)" % collector.DETAILS["auth-answer"] in f
                for f in said), said
@@ -907,7 +998,7 @@ def test_the_freshness_bound_reads_a_file_at_its_edge_and_refuses_one_second_pas
     hub = Hub(tmp_path, monkeypatch)
     hub.collected()
     _env, rec, posted, failures = hub.cycle(now=edge)
-    assert failures == [] and len(rec.bodies) == 5 and all(fresh for _k, fresh, _ok in posted)
+    assert failures == [] and len(rec.bodies) == 4 and all(fresh for _k, fresh, _ok in posted)
     hub2 = Hub(tmp_path / "b", monkeypatch)
     hub2.collected()
     _env, rec, posted, failures = hub2.cycle(now=edge + 1)
@@ -940,7 +1031,7 @@ def test_the_feeder_never_runs_agy_and_never_opens_the_login_tc2242(tmp_path, mo
     real_open = open
     monkeypatch.setattr("builtins.open", lambda p, *a, **k: (opened.append(str(p)), real_open(p, *a, **k))[1])
     readings = feeder.read_antigravity(hub.env(_now=NOW))
-    assert len(readings) == 5
+    assert len(readings) == 4
     assert not [p for p in opened if "antigravity-oauth-token" in p], opened
 
 

@@ -24,9 +24,9 @@ exits, it does not skip).
 | `claude2` | `ai-usage-claude2-session`, `-weekly`, `-weekly-fable` | `AI_USAGE_CLAUDE2_CREDENTIALS` | **yes** |
 | `gemini` | `ai-usage-gemini-daily` | `AI_USAGE_GEMINI_CREDENTIALS` | **yes** |
 | `opencode` | `ai-usage-opencode-weekly`, `-monthly` | `AI_USAGE_OPENCODE_AUTH` | in the default |
-| `antigravity` | `ai-usage-antigravity-weekly`, `-session` (the Gemini pool); `ai-usage-antigravity3p-weekly`, `-session` (Claude and GPT); `ai-usage-antigravityargon-weekly` (Argon, optional) | none: the feeder reads `/var/lib/homehub-ai-antigravity/usage.json`, written by `homehub-antigravity-usage.service`, which runs `agy` with the login agy keeps in `~/.gemini/antigravity-cli/` | **yes** |
+| `antigravity` | `ai-usage-antigravity-weekly`, `-session` (the Gemini pool); `ai-usage-antigravity3p-weekly`, `-session` (Claude and GPT). Argon's `ai-usage-antigravityargon-weekly` ended with its pool on 2026-11-23 | none: the feeder reads `/var/lib/homehub-ai-antigravity/usage.json`, written by `homehub-antigravity-usage.service`, which runs `agy` with the login agy keeps in `~/.gemini/antigravity-cli/` | **yes** |
 
-The absent-knob default is `codex,claude,opencode`. The six-ring set the wall is
+The absent-knob default is `codex,claude,opencode`. The ring set the wall is
 built for since 2026-11-22 (Owner rulings D1-D5, HomeHub
 `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`) is:
 
@@ -34,9 +34,10 @@ built for since 2026-11-22 (Owner rulings D1-D5, HomeHub
 AI_USAGE_SOURCES=claude,codex,antigravity,opencode
 ```
 
-The one source `antigravity` is three rings, one per Antigravity pool, in the
+The one source `antigravity` is two rings, one per Antigravity pool, in the
 place Gemini's ring had: Claude, Codex / Antigravity Gemini, Antigravity
-Claude+GPT / Antigravity Argon, OpenCode. Before that the set was
+Claude+GPT / OpenCode. It was three until 2026-11-28: Google folded the Argon
+pool into the Gemini pool on 2026-11-23, and its ring was retired. Before that the set was
 `claude,claude2,codex,gemini,opencode`; `gemini` reads a quota Google stopped
 serving to Google AI Pro and Ultra on 2026-06-18, and is switched off (D5) and
 kept for a week before it is deleted.

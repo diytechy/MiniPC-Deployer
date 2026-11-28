@@ -28,26 +28,30 @@ SPEC.loader.exec_module(MODULE)
 # Mirrors USAGE_PROVIDER_ORDER in OfficeWallNaglight js/views/gauges.js; the
 # tests read that file and compare, so drift fails there rather than here.
 # The three Antigravity providers stand where Gemini's ring stood (Owner ruling
-# 2026-11-22, D1 "Layout A"; the panel's WSN-128).
+# 2026-11-22, D1 "Layout A"; the panel's WSN-128). `antigravityargon` stays in
+# the ORDER because the panel's list still names it; no source derives it any
+# more (below), so with `unlisted: "hide"` it is never drawn.
 PROVIDER_ORDER = ("claude", "claude2", "codex", "grok", "antigravity", "antigravity3p",
                   "antigravityargon", "gemini", "opencode", "freellmapi")
 SHIPPED_DEFAULT = {"slots": [], "unlisted": "append"}
 MARKER = "derivedFrom"
 
-# ONE SOURCE, THREE RINGS. The feeder's `antigravity` source posts one provider per
-# Antigravity pool (ai_usage_feeder.py ANTIGRAVITY_BUCKETS): the Gemini pool, the
-# Claude-and-GPT pool, and Argon. Every other source is its own single provider.
-SOURCE_PROVIDERS = {"antigravity": ("antigravity", "antigravity3p", "antigravityargon")}
-# What tells the three apart on the glass (Owner ruling 2026-11-22, D2: "not
-# letters"): all three carry the Antigravity mark; the Claude+GPT ring adds very
-# small Claude and OpenAI marks below it, Claude to the left; the Argon ring adds
-# "Ar" at its lower right. `antigravity3p` / `antigravityargon` are provider ids,
-# NOT mark names, so every slot names the mark itself. The keys are the panel's
-# own (`subMarks`, `badgePosition`: OfficeWallNaglight WSN-129, normalizeGaugeRings).
+# ONE SOURCE, TWO RINGS. The feeder's `antigravity` source posts one provider per
+# Antigravity pool (ai_usage_feeder.py ANTIGRAVITY_BUCKETS): the Gemini pool and
+# the Claude-and-GPT pool. Every other source is its own single provider.
+# It was three until 2026-11-28: Argon's pool was folded into the Gemini pool on
+# 2026-11-23 and its feeder row removed, so its slot would only ever have drawn a
+# grey ring. The NagLight store keeps the last Argon gauge (NagLight has no
+# delete); `unlisted: "hide"` is what keeps it off the wall.
+SOURCE_PROVIDERS = {"antigravity": ("antigravity", "antigravity3p")}
+# What tells the two apart on the glass (Owner ruling 2026-11-22, D2: "not
+# letters"): both carry the Antigravity mark; the Claude+GPT ring adds very small
+# Claude and OpenAI marks below it, Claude to the left. `antigravity3p` is a
+# provider id, NOT a mark name, so every slot names the mark itself. The keys are
+# the panel's own (`subMarks`: OfficeWallNaglight WSN-129, normalizeGaugeRings).
 PROVIDER_SLOT = {
     "antigravity": {"mark": "antigravity"},
     "antigravity3p": {"mark": "antigravity", "subMarks": ["claude", "codex"]},
-    "antigravityargon": {"mark": "antigravity", "badge": "Ar", "badgePosition": "lower-right"},
 }
 
 

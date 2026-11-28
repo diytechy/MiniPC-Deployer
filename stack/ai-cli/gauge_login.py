@@ -78,11 +78,11 @@ GAUGES = {
     "claude": ["ai-usage-claude-session", "ai-usage-claude-weekly", "ai-usage-claude-weekly-fable"],
     "claude2": ["ai-usage-claude2-session", "ai-usage-claude2-weekly", "ai-usage-claude2-weekly-fable"],
     "codex": ["ai-usage-codex"],
-    # ONE source, THREE providers (one per pool), so these ids do not share the
+    # ONE source, TWO providers (one per pool), so these ids do not share the
     # source's prefix: `key_belongs` matches them by this list, not by prefix.
+    # Argon's pool, and its gauge, ended 2026-11-23 (ANTIGRAVITY_BUCKETS).
     "antigravity": ["ai-usage-antigravity-session", "ai-usage-antigravity-weekly",
-                    "ai-usage-antigravity3p-session", "ai-usage-antigravity3p-weekly",
-                    "ai-usage-antigravityargon-weekly"],
+                    "ai-usage-antigravity3p-session", "ai-usage-antigravity3p-weekly"],
     "gemini": ["ai-usage-gemini-daily"],
     "opencode": ["ai-usage-opencode-weekly", "ai-usage-opencode-monthly"],
     "google-health": ["weight", "weight-waist", "heart"],
@@ -322,7 +322,7 @@ def gemini_auth_type(ctx):
 
 def key_belongs(name, key):
     # A source whose gauge ids are not all `ai-usage-<source>-...` is matched by its list:
-    # google-health's are bare names, and antigravity's carry three providers.
+    # google-health's are bare names, and antigravity's carry two providers.
     if name in ("google-health", "antigravity"):
         return key in GAUGES[name]
     return key == "ai-usage-" + name or key.startswith("ai-usage-%s-" % name)

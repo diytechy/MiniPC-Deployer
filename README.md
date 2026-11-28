@@ -11,6 +11,19 @@ management. This repo holds **configuration only** (compose, Caddy, autoinstall,
 provisioning); the application code lives in its own repos (NagLight,
 Finance-Auditor, …).
 
+<a id="vision"></a>
+## Objective
+
+**PROJECT-VISION:** The household's always-on core box rebuilds unattended from
+this repo's configuration, and keeps the hub's services (DNS, TLS, sign-in, the
+tracker, finances, backups and observability) running and manageable over the
+LAN.
+
+Household objectives served: OBJ-01, OBJ-02, OBJ-03, OBJ-04, OBJ-05, OBJ-06,
+OBJ-09, OBJ-10, OBJ-11, OBJ-12 (drafted 2026-11-28, awaiting the Owner's
+review). They are defined once, in HomeHub's objective registry
+(`docs/requirements/objectives.toml`), which links back to this section.
+
 > **Public-facing repo (Q10.6):** only `*.example` templates are tracked. No real
 > secret, password, hash, email, or LAN detail is ever committed. Copy each
 > `*.example` to its real name and fill it in locally.

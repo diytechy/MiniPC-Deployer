@@ -2312,52 +2312,10 @@ brief supersedes its dated live-box state.
     - OI-11 — **moved to HomeHub 2026-11-28** as work item WI-129.
     - OI-14 — **moved to HomeHub 2026-11-28** as work item WI-131.
     - OI-13 — **already carried in HomeHub:** open-items.md C4 (2026-11-28).
-    - OI-12 — **RATIFIED 2026-07-29 (the Owner) — the wall-panel image lane is
-      GO**, in the belt-and-braces variant he chose: the kiosk auth site on a
-      **LAN-bound alternate port the router never forwards, PLUS the `/32`
-      allow-list** (not either one alone). Proposed 2026-07-25; brief:
-      `Personal\homelab\OFFICEWALL_BOOTSTRAP.md`. **BUILT 2026-07-29** — see the
-      audit entry below. The D-W0 split holds: the *image* is now a second target
-      in this repo (`stack/autoinstall/wall/`), the panel's *shell app* stays in
-      `OfficeWallNaglight` and is consumed as a built artifact (IF-005), so the
-      "no product source" constraint is intact. What landed, against the three
-      things this item said would:
-      (a) the kiosk site — DONE (SR-016), and the forged-header strip + the 403
-      default are **sim-proven** (`validate-sim.sh` checks 7-8). The **off-LAN**
-      403 from a real WAN vantage remains the documented hardware test;
-      (b) the graphical autoinstall variant + its own spine rows — DONE
-      (SR-017, SN-013 per OI-12b: lighter gates, the panel is disposable);
-      (c) `navidrome` is **no longer a gate** — D-W8's rider has the panel playing
-      from its local synced copy, so streaming is optional, and `MEDIA_ROOT`'s
-      ratification (2026-07-29) closed OI-7(b) anyway. The Caddyfile ships the
-      `/music` proxy commented.
-      **Still needing the Owner:** the values (`WALL_HOST`, `PANEL_IP`,
-      `PANEL_USER_SUB`, `WIFI_*` — all T1/T3, placeholders only in this repo per
-      SN-007), the panel's **DHCP reservation on its hardware MAC**, the
-      `EXTRA_SUBDOMAINS` label, registering the wall templates in
-      `Personal\homelab\deploy\FieldSchema.psd1` (see the audit entry for the
-      exact snippet and two cross-repo consequences), and the whole of
-      `stack/autoinstall/wall/WALL-BURN-IN.md`.
-      **The part still owed moved to HomeHub 2026-11-28** as work item WI-130.
-    - OI-15 — **RESOLVED 2026-07-29 (the Owner), and BUILT the same evening.**
-      The ruling: *panel media is an AWOW network share; the **panel PULLS** —
-      once after boot and on demand via a dedicated SSH-invocable command — with
-      **MIRROR semantics** (`--delete`: content removed from the LAN source
-      disappears from the panel cache); `/media/*` is then served **panel-locally**
-      by the shell's Electron host.* So the question the item asked ("which origin
-      serves `/media/*`?") is answered *panel-side*, and this repo owes the pull,
-      not a route: the `TODO(OI-15)` stub is gone from `stack/caddy/Caddyfile`,
-      replaced by a one-line statement that the kiosk site serves no `/media`
-      route. Built here: `stack/autoinstall/wall/wall-sync.{sh,service}` (cifs
-      mount → `rsync -a --delete` of ONLY `Music/` + `FrameVideos/` →unmount) plus
-      `wall-media-manifest.py`, which emits the shell's two contracts
-      (`music/index.json`, `frame/playlist.json`) into the cache as the sync's
-      post-step. The dedicated command is `sudo systemctl start
-      wall-sync.service`; there is deliberately **no timer**. See the audit entry
-      below for what ran for real. **Still owed by the OTHER side** (not this
-      repo): the Electron host actually mapping `/media/*` onto the cache dir —
-      OfficeWallNaglight's half of the same ruling.
-      **The part still owed moved to HomeHub 2026-11-28** as work item WI-132.
+    - OI-12 — **moved to HomeHub 2026-11-28** as work item WI-130 (its ruling and build
+      history are in this file's git history before 2026-11-28).
+    - OI-15 — **moved to HomeHub 2026-11-28** as work item WI-132, which closed the same
+      day: OfficeWallNaglight serves `/media` from the cache (1e7c67d).
     - OI-16 — **RESOLVED 2026-07-29 (evening, the Owner): option (a) — the
       wall-sync also fires on RESUME from suspend.** The panel suspends nightly
       (`SLEEP_MODE=suspend`) and resumes without booting, so boot-only sync went
@@ -2376,20 +2334,11 @@ brief supersedes its dated live-box state.
       hardware-only (WALL-BURN-IN.md §8).
   - **In flight** _(driver; no approval needed)_:
     - OI-4 — **moved to HomeHub 2026-11-28** as work item WI-126.
-    - OI-9 — **RESOLVED 2026-07-29.** (Found 2026-07-10 during the SR-013 red
-      run: a `die` — e.g. a cifs mount failure — exited 1 WITHOUT posting
-      `ok=false`, so only ERR-trap failures fed the tracker.) `die` now calls a
-      registered reporter (`DIE_REPORTER`) before exiting; `backup.sh` registers
-      `report_failure`, the single idempotent failure path shared with the ERR
-      trap. A failing report is swallowed into a WARNING so it can never mask
-      the original error, and an unset `DIE_REPORTER` (restore.sh,
-      backup-standby.sh) is a clean no-op. Verified for real on four die paths
-      — see the 2026-07-29 audit entry. Still owed: an assertion inside the
-      committed sim legs (they exercise ERR-trap failures, not `die`).
+    - OI-9 — **moved to HomeHub 2026-11-28** as work item WI-128 (the `die` sim assertion
+      still owed).
 - **Assumptions (unattended):** see the Assumptions log below.
 - **Next action:** the Owner reviews + pushes; **for the newly-built wall lane
-
-      **The part still owed moved to HomeHub 2026-11-28** as work item WI-128.  (OI-12): fills in `WALL_HOST`/`PANEL_IP`/`PANEL_USER_SUB`/`WIFI_*`, gives the
+  (OI-12): fills in `WALL_HOST`/`PANEL_IP`/`PANEL_USER_SUB`/`WIFI_*`, gives the
   panel a DHCP reservation on its hardware MAC, confirms the router forwards
   :80/:443 and NOTHING else, registers the two wall templates in
   `Personal\homelab\deploy\FieldSchema.psd1`, and works

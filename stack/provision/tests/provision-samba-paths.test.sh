@@ -19,6 +19,8 @@ mkdir -p "$TMP/library" "$TMP/backup-drive"
 cat >"$TMP/fragment" <<EOF
 [Media]
    path = $TMP/library/NonDocs/Media
+[PictureSorter]
+   path = $TMP/library/Private/PictureSorter
 [Backup]
    path = $TMP/backup-drive
 [Clips]
@@ -31,7 +33,10 @@ log() { echo \"\$*\"; }
 $LOOP" >"$TMP/out" 2>&1 || fail "the loop failed: $(cat "$TMP/out")"
 
 [ -d "$TMP/library/NonDocs/Media" ] || fail 'a missing path on the library was not created'
+[ -d "$TMP/library/Private/PictureSorter/To Sort" ] || fail 'PictureSorter To Sort subfolder was not created'
+[ -d "$TMP/library/Private/PictureSorter/Needs Edits" ] || fail 'PictureSorter Needs Edits subfolder was not created'
+[ -d "$TMP/library/Private/PictureSorter/Backups" ] || fail 'PictureSorter Backups subfolder was not created'
 [ ! -e "$TMP/media" ] || fail 'a share path off the library was created'
 grep -q "share path $TMP/media/Clips does not exist and is not on the library" "$TMP/out" \
     || fail 'the missing path was not reported'
-echo 'PASS: provision-samba creates share paths on the library only'
+echo 'PASS: provision-samba creates share paths and PictureSorter workspace folders on the library only'

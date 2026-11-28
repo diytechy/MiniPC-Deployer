@@ -1520,7 +1520,11 @@ services:
       # error anywhere. Two directories, two inodes, one of them a decoy.
       # storage-map §3 row 2, BACKUP_SOURCES and the panel's sync-music all say
       # `Music`; this was the only line that disagreed.
-      - ${MEDIA_ROOT}/Music:/music:ro
+      # Mounted at /music/Library (not /music) so provision-compose-overrides.sh
+      # can independently bind /srv/media/MediaArr/Music at /music/Downloads:ro
+      # inside the container's own /music root without creating a mountpoint
+      # inside read-only /srv/library/NonDocs/Media/Music.
+      - ${MEDIA_ROOT}/Music:/music/Library:ro
     ports:
       # LAN until NAVIDROME_BIND_IP=127.0.0.1 (Phase B); then music.<domain>
       # only — re-point the Subsonic clients first.

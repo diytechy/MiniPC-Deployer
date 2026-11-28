@@ -11,10 +11,12 @@
 #   renderD128) are therefore emitted conditionally here.
 #
 #   The override also independently adds Jellyfin's read-only MediaArr Videos
-#   bind when MediaArr is enabled and Videos exists on the mounted media drive.
+#   bind (/media-dl) and Navidrome's read-only MediaArr Music bind
+#   (/music/Downloads) when MediaArr is enabled and each folder exists on the
+#   mounted media drive.
 #
-# Each rerun drops any entries whose prerequisites disappeared. When neither
-# Jellyfin nor Frigate needs an override, remove the generated file entirely.
+# Each rerun drops any entries whose prerequisites disappeared. When none of
+# Jellyfin, Navidrome, or Frigate needs an override, remove the generated file entirely.
 #
 # Only ever writes a file it owns: the generated header is checked before an
 # existing override is touched, so a hand-written override is never clobbered.
@@ -33,6 +35,7 @@ MEDIA_MOUNT="${MEDIA_MOUNT:-/srv/media}"
 MEDIA_ARR_ENABLED="${MEDIA_ARR_ENABLED-$(env_file_value "$STACK_DIR/.env" MEDIA_ARR_ENABLED)}"
 MEDIA_ARR_DIR="${MEDIA_ARR_DIR-$(env_file_value "$STACK_DIR/.env" MEDIA_ARR_DIR)}"
 MEDIA_ARR_VIDEOS_DIR="${MEDIA_ARR_VIDEOS_DIR:-${MEDIA_ARR_DIR:-/srv/media/MediaArr}/Videos}"
+MEDIA_ARR_MUSIC_DIR="${MEDIA_ARR_MUSIC_DIR:-${MEDIA_ARR_DIR:-/srv/media/MediaArr}/Music}"
 FRIGATE_ENABLED="${FRIGATE_ENABLED-$(env_file_value "$STACK_DIR/.env" FRIGATE_ENABLED)}"
 MOUNTPOINT_CMD="${MOUNTPOINT_CMD:-mountpoint}"
 
@@ -46,21 +49,23 @@ fi
 
 has_render=false
 has_videos=false
+has_music=false
 has_frigate_render=false
 if [ -d "$RENDER_NODE" ]; then has_render=true; fi
-if [ "$MEDIA_ARR_ENABLED" = true ] && "$MOUNTPOINT_CMD" -q "$MEDIA_MOUNT" && [ -d "$MEDIA_ARR_VIDEOS_DIR" ]; then
-    has_videos=true
+if [ "$MEDIA_ARR_ENABLED" = true ] && "$MOUNTPOINT_CMD" -q "$MEDIA_MOUNT"; then
+    if [ -d "$MEDIA_ARR_VIDEOS_DIR" ]; then has_videos=true; fi
+    if [ -d "$MEDIA_ARR_MUSIC_DIR" ]; then has_music=true; fi
 fi
 if [ "$FRIGATE_ENABLED" = true ] && [ -c "$FRIGATE_RENDER_NODE" ]; then
     has_frigate_render=true
 fi
 
-if ! $has_render && ! $has_videos && ! $has_frigate_render; then
+if ! $has_render && ! $has_videos && ! $has_music && ! $has_frigate_render; then
     if [ -e "$OVERRIDE" ]; then
         rm -f "$OVERRIDE"
-        log "removed stale compose override; no conditional Jellyfin or Frigate fragments needed."
+        log "removed stale compose override; no conditional Jellyfin, Navidrome, or Frigate fragments needed."
     else
-        log "no conditional Jellyfin or Frigate fragments needed."
+        log "no conditional Jellyfin, Navidrome, or Frigate fragments needed."
     fi
     exit 0
 fi
@@ -89,9 +94,21 @@ EOF
 EOF
         fi
     fi
+    if $has_music; then
+        cat <<EOF
+  navidrome:
+    volumes:
+      - type: bind
+        source: '${MEDIA_ARR_MUSIC_DIR//\'/\'\'}'
+        target: /music/Downloads
+        read_only: true
+        bind:
+          create_host_path: false
+EOF
+    fi
     if $has_frigate_render; then
         printf '  frigate:\n    devices:\n      - %s:%s\n' "$FRIGATE_RENDER_NODE" "$FRIGATE_RENDER_NODE"
     fi
 } > "$OVERRIDE"
 
-log "wrote $OVERRIDE (jellyfin iGPU=$has_render, mounted Videos=$has_videos, frigate render=$has_frigate_render)"
+log "wrote $OVERRIDE (jellyfin iGPU=$has_render, mounted Videos=$has_videos, mounted Music=$has_music, frigate render=$has_frigate_render)"

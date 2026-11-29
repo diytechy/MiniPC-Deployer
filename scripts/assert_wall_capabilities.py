@@ -97,6 +97,9 @@ ALLOWED_SITE_FILES = {
     "js/gauge-order.js",
     "js/gauge-ring-geometry.js",
     "js/gauge-snapshot.mjs",
+    # The AI usage meters wall's racetrack and corner badge (OfficeWallNaglight
+    # WSN-133, 2026-11-28), imported by js/views/gauges.js.
+    "js/gauge-track.js",
     "js/heartbeat.js",
     "js/idle.js",
     "js/input-trace.js",
@@ -155,6 +158,9 @@ ALLOWED_SITE_FILES = {
     "vendor/brand/Grok_Logomark_Light.svg",
     "vendor/brand/OAI_OpenAI-Blossom_White.svg",
     "vendor/brand/PROVENANCE.md",
+    # The Antigravity ring's mark (OfficeWallNaglight WSN-128); the wall draws
+    # the Antigravity ring since 2026-11-28 and the panel already ships it.
+    "vendor/brand/antigravity-logo.png",
     "vendor/brand/claude-favicon.svg",
     "vendor/brand/freellmapi-favicon.svg",
     "vendor/brand/gemini-sparkle.svg",

@@ -6,6 +6,8 @@
   "yolov8n_256.onnx": {"sha256": "d5279c2fd8881a4ce75171e416216f66897a85e652bd77b1037dd1b1540dce67", "bytes": 12709937, "input": 256, "classes": 80},
   "yolov8n_320.onnx": {"sha256": "d6f8906b328e29dd62efd2bd671020d0fa8c725c9b34bdf3b8ab938ed0a3f246", "bytes": 12725061, "input": 320, "classes": 80},
   "yolov8n_448.onnx": {"sha256": "15604abdb2d4c9a6602cd46ce6fa8168a9964376c3cfa2daaa0e9bb2317625a5", "bytes": 12765387, "input": 448, "classes": 80},
-  "yolov8n_640.onnx": {"sha256": "7a3a4e3f982d7485483580097d0abb4ade155b1542ad796ef2d48ed9daa63f34", "bytes": 12851143, "input": 640, "classes": 80}
+  "yolov8n_640.onnx": {"sha256": "7a3a4e3f982d7485483580097d0abb4ade155b1542ad796ef2d48ed9daa63f34", "bytes": 12851143, "input": 640, "classes": 80},
+  "det_500m.onnx": {"sha256": "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a", "bytes": 2524817, "input": 640, "classes": 1, "optional": true},
+  "w600k_r50.onnx": {"sha256": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43", "bytes": 174383860, "input": 112, "optional": true}
  }
 }

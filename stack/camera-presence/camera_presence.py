@@ -73,7 +73,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -86,6 +87,9 @@ import door_relay  # noqa: E402
 import camera_relay  # noqa: E402
 import event_feed as feed  # noqa: E402
 import holds  # noqa: E402
+import household_gallery  # noqa: E402
+import stature  # noqa: E402
+import treadmill  # noqa: E402
 
 STATE_DIR = "/var/lib/homehub-presence"
 MANIFEST_FILE = os.path.join(HERE, "models.manifest.json")
@@ -102,6 +106,11 @@ WHOLE_FRAME = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
 COUCH_W = 960                         # the couch crop's width, as the offline build read it
 COUCH_MAX_AGE_SEC = 4.5               # a couch keyframe older than this is no data (the offline replay's rule)
 COUCH_RESTART_SEC = 15.0              # a couch decoder that ended is started again after this
+MAIN_W, MAIN_H = 1920, 1080          # shared main decode, preserving face detail at the deck
+DECK_SAMPLE_GAP_SEC = 10.0           # do not confirm using evidence across a keyframe outage
+KEYFRAME_STALL_SEC = 15.0            # e.g. continued RTSP packets but no complete IDR
+DECK_FACE_MODELS = ("det_500m.onnx", "w600k_r50.onnx")
+DECK_BODY_MODEL = "yolov8n_256.onnx"  # the treadmill replay's input
 MIN_CROP = 0.1                        # the couch crop's least width and height, fractions of the frame
 NO_CAP = 1e9                          # COUCH_MAX_SEC 0: the couch check holds without a cap
 
@@ -111,6 +120,8 @@ class Invalid(ValueError):
 
 
 def knob(camera: str, suffix: str) -> str:
+    if suffix.startswith(("TREADMILL_", "GALLERY_")):
+        return "CAMERA_%s_%s" % (camera.upper(), suffix)
     return "CAMERA_%s_PRESENCE_%s" % (camera.upper(), suffix)
 
 
@@ -287,6 +298,54 @@ class PresenceSettings:
         # view at the same aspect (this camera's 1920x1080 and 768x432, both
         # 16:9 of one sensor), as the offline build assumed (review 2026-11-13).
         self.couch_crop = parse_crop(text("COUCH_CROP"), k("COUCH_CROP")) if text("COUCH_CROP") else None
+        self.treadmill_crop = None
+        self.treadmill_config = None
+        deck_keys = ("TREADMILL_CROP", "TREADMILL_DECK_X", "TREADMILL_DECK_Y", "TREADMILL_HEIGHT")
+        deck_enabled = mc.knob_bool(env, k("TREADMILL"), camera == "livingroom")
+        if deck_enabled and any(text(key) for key in deck_keys):
+            self.treadmill_crop = parse_crop(text("TREADMILL_CROP"), k("TREADMILL_CROP"))
+
+            def bounds(suffix):
+                raw = text(suffix)
+                if not re.fullmatch(r"[0-9]*\.?[0-9]+,[0-9]*\.?[0-9]+", raw):
+                    raise Invalid("%s must be a pair of frame fractions" % k(suffix))
+                lo, hi = map(float, raw.split(","))
+                if not 0 <= lo < hi <= 1:
+                    raise Invalid("%s must be an ascending range in 0..1" % k(suffix))
+                return lo, hi
+
+            deck_x, deck_y = bounds("TREADMILL_DECK_X"), bounds("TREADMILL_DECK_Y")
+            height = bounds("TREADMILL_HEIGHT")
+            x0, y0, x1, y1 = self.treadmill_crop
+            if not (x0 < deck_x[0] < deck_x[1] < x1 and y0 < deck_y[0] < deck_y[1] < y1):
+                raise Invalid("%s must enclose the deck anchors" % k("TREADMILL_CROP"))
+            self.treadmill_config = treadmill.TreadmillConfig(deck_x=deck_x, deck_y=deck_y, height=height)
+        self.treadmill_presence = self.treadmill_config is not None
+        self.treadmill_wakes = self.treadmill_presence and mc.knob_bool(env, k("TREADMILL_WAKES"), False)
+        self.household_faces_dir = env.get("HOUSEHOLD_FACES_DIR", "").strip() or household_gallery.DEFAULT_DIR
+        self.household_faces_poll_sec = mc.knob_int(env, "HOUSEHOLD_FACES_POLL_SEC", 300, 1, 3600)
+        operator = text("TREADMILL_OPERATOR_ID")
+        self.treadmill_operator_key = "p_" + operator if re.fullmatch(r"[1-9][0-9]*", operator) else None
+        self.treadmill_identity = self.treadmill_presence and mc.knob_bool(env, k("TREADMILL_IDENTITY"), True)
+        self.treadmill_naglight = self.treadmill_identity and mc.knob_bool(env, k("TREADMILL_NAGLIGHT"), False)
+        self.treadmill_self_enrol = mc.knob_bool(env, k("GALLERY_SELF_ENROL"), False)
+        self.treadmill_heights = {}
+        self.treadmill_cm_per_fraction = None
+        self.treadmill_tolerance_cm = 8
+        if self.treadmill_presence:
+            try:
+                self.treadmill_heights = stature.configured_heights(text("TREADMILL_STATURE"))
+            except ValueError as exc:
+                raise Invalid("%s: %s" % (k("TREADMILL_STATURE"), exc)) from exc
+            self.treadmill_cm_per_fraction = number("TREADMILL_CM_PER_FRACTION", None, 100, 1500)
+            self.treadmill_tolerance_cm = number("TREADMILL_STATURE_TOLERANCE_CM", 8, 1, 40)
+            estimates = stature.StatureFilter(self.treadmill_heights, self.treadmill_cm_per_fraction,
+                                              self.treadmill_tolerance_cm)
+            floor = estimates.minimum_fraction
+            if floor is not None:
+                if not 0 < max(0.14, floor) < self.treadmill_config.height[1]:
+                    raise Invalid("%s does not fit the deck stature calibration" % k("TREADMILL_HEIGHT"))
+                self.treadmill_config.height = (max(0.14, floor), self.treadmill_config.height[1])
         self.couch_conf = number("COUCH_CONF", 0.25, 0.01, 0.99)
         self.couch_after_sec = number("COUCH_AFTER_SEC", 6, 0, 600)
         self.couch_max_bottom = number("COUCH_MAX_BOTTOM", 0.97, 0.5, 1)
@@ -528,6 +587,7 @@ class PresenceState:
         self.engage_start_utc = None  # type: Optional[float]
         self.engage_since = None   # type: Optional[float]
         self.last_engage = None    # type: Optional[float]
+        self.deck_engage = False
 
     def confidence(self, mono: float) -> float:
         while self.scores and mono - self.scores[0][0] > self.s.hold_sec:
@@ -563,8 +623,8 @@ class PresenceState:
             self.present, self.since = False, utc
             self.window.clear()
             events.append(self.presence_record(mono))
-        if self.s.zones.engage is not None:
-            in_engage = any(self.s.zones.engaged(d[2]) for d in counted)
+        if self.s.zones.engage is not None or self.s.treadmill_wakes:
+            in_engage = self.deck_engage or any(self.s.zones.engaged(d[2]) for d in counted)
             if in_engage:
                 if self.engage_start is None or (self.last_engage is not None
                                                  and mono - self.last_engage >= self.s.hold_sec):
@@ -573,7 +633,8 @@ class PresenceState:
             if not self.engaged and in_engage and mono - self.engage_start >= self.s.engage_sec:
                 self.engaged, self.engage_since = True, self.engage_start_utc
                 events.append(self.engage_record())
-            elif self.engaged and (not self.present or mono - self.last_engage >= self.s.hold_sec):
+            elif self.engaged and ((not self.present and not self.s.treadmill_wakes)
+                                   or mono - self.last_engage >= self.s.hold_sec):
                 self.engaged, self.engage_since = False, utc
                 self.engage_start = None
                 events.append(self.engage_record())
@@ -590,7 +651,7 @@ class PresenceState:
 
     def snapshot(self, mono: float) -> List[Dict[str, object]]:
         out = [self.presence_record(mono)]
-        if self.s.zones.engage is not None:
+        if self.s.zones.engage is not None or self.s.treadmill_wakes:
             out.append(self.engage_record())
         return out
 
@@ -643,6 +704,40 @@ class Pacer:
         return True
 
 
+class DeckSample(NamedTuple):
+    """A genuinely new main keyframe's sequence and its on-deck confidence."""
+
+    sequence: int
+    score: float
+
+
+class DeckOccupancy:
+    """Two of three distinct main keyframes confirm. Only actual hits refresh the hold."""
+
+    def __init__(self, hold_sec):
+        self.hold_sec = hold_sec
+        self.window = collections.deque(maxlen=3)
+        self.last_sequence = self.last_sample = self.last_hit = None
+        self.occupied = False
+        self.score = 0.0
+
+    def update(self, mono, sample):
+        """A positive score is a hit, zero is a miss, and None is no new keyframe."""
+        if self.occupied and mono - self.last_hit >= self.hold_sec:
+            self.occupied = False
+            self.window.clear()
+        if sample is None:
+            return
+        if self.last_sample is not None and (mono - self.last_sample > DECK_SAMPLE_GAP_SEC
+                                             or sample.sequence != self.last_sequence + 1):
+            self.window.clear()
+        self.last_sample, self.last_sequence = mono, sample.sequence
+        self.window.append(sample.score > 0)
+        if sample.score > 0:
+            self.last_hit, self.score = mono, sample.score
+            self.occupied = self.occupied or sum(self.window) >= 2
+
+
 class RoomJudge:
     """One sample's decision with the 2026-11-12 settings, pure (no model, no
     I/O): the dark-frame skip, the whole-frame motion gate, and the presence
@@ -654,6 +749,9 @@ class RoomJudge:
         self.s = s
         self.state = PresenceState(s)
         self.held = holds.HeldPresence(self.state, s.hold_config())
+        self.deck = DeckOccupancy(s.hold_sec) if s.treadmill_presence else None
+        self.since = None
+        self.reported_zones = (False, False)
 
     def dark(self, bright: float) -> bool:
         """A frame to skip, not to read as "nobody": the camera's black frames
@@ -668,11 +766,46 @@ class RoomJudge:
     def wants_couch(self, mono: float) -> bool:
         return self.s.couch_crop is not None and self.held.wants_couch(mono)
 
+    def observe_deck(self, mono, sample):
+        """Sample main keyframes independently of the sub-stream room cadence."""
+        if self.deck is not None:
+            self.deck.update(mono, sample)
+
     def update(self, mono: float, utc: float, detections: List[Detection], room_motion: float,
-               whole_motion: float, couch: Optional[List[Detection]] = None) -> List[Dict[str, object]]:
+               whole_motion: float, couch: Optional[List[Detection]] = None,
+               deck_sample: Optional[DeckSample] = None) -> List[Dict[str, object]]:
         """couch: the couch check's counted bodies for this sample, or None when
         it was not read (not wanted, or no fresh keyframe)."""
-        return self.held.update(mono, utc, detections, self.motion(room_motion, whole_motion), couch)
+        motion = self.motion(room_motion, whole_motion)
+        if self.deck is None:
+            return self.held.update(mono, utc, detections, motion, couch)
+        self.observe_deck(mono, deck_sample)
+        # Refresh engage only while keyframes support it. The occupancy hold is
+        # already timed from the last hit and must not give engage a second hold.
+        self.state.deck_engage = (self.s.treadmill_wakes and self.deck.occupied
+                                  and self.deck.last_sample == self.deck.last_hit
+                                  and self.deck.last_hit is not None
+                                  and mono - self.deck.last_hit <= COUCH_MAX_AGE_SEC)
+        records = self.held.update(mono, utc, detections, motion, couch)
+        previous = self.reported_zones
+        current = self.reported_zones = self.state.present, self.deck.occupied
+        events = [r for r in records if "engaged" in r]
+        if current != previous:
+            if any(current) != any(previous):
+                self.since = utc
+            events.insert(0, self.snapshot(mono)[0])
+        return events
+
+    def snapshot(self, mono):
+        """Return IF-081 state, combining independent room and deck holds."""
+        records = self.state.snapshot(mono)
+        if self.deck is not None:
+            room, deck = self.reported_zones
+            zone = "room+treadmill" if room and deck else "treadmill" if deck else "room"
+            records[0].update(present=room or deck, treadmill=deck, zone=zone,
+                              since=iso(self.since) if self.since is not None else None,
+                              confidence=round(max(records[0]["confidence"], self.deck.score if deck else 0), 3))
+        return records
 
 
 def couch_boxes(boxes, scale: float, width: int, height: int, crop: Crop) -> List[Tuple[float, ...]]:
@@ -725,6 +858,73 @@ class CouchCheck:
         return self.result
 
 
+class DeckCheck:
+    """Find the best body on the deck once per fresh main keyframe."""
+
+    def __init__(self, s, detector, source, identity=None, log=lambda _message: None):
+        self.s, self.detector, self.source = s, detector, source
+        self.identity, self.log = identity, log
+        self.inference_error = self.identity_error = None
+        self.sequence = None
+        self.inferences = 0
+
+    def read(self, mono, utc=None):
+        """Return a new keyframe's sequence and on-deck score, or None."""
+        got = self.source.latest(mono, COUCH_MAX_AGE_SEC)
+        if got is None or got[0] == self.sequence:
+            return None
+        self.sequence, frame = got
+        if float(frame[::16, ::16].mean()) < self.s.dark_level:
+            return None
+        try:
+            boxes, scale = self.detector.detect(frame)
+        except Exception as exc:
+            reason = type(exc).__name__
+            if reason != self.inference_error:
+                self.log("treadmill occupancy: body inference failed (%s)" % reason)
+                self.inference_error = reason
+            return None
+        self.inference_error = None
+        height, width = frame.shape[:2]
+        body = treadmill.walker(couch_boxes(boxes, scale, width, height, self.s.treadmill_crop),
+                                self.s.treadmill_config)
+        self.inferences += 1
+        if self.identity is not None:
+            try:
+                self.identity.sample(mono, utc, frame, body)
+            except Exception as exc:
+                reason = type(exc).__name__
+                if reason != self.identity_error:
+                    self.log("treadmill identity: keyframe processing failed (%s)" % reason)
+                self.identity_error = reason
+            else:
+                self.identity_error = None
+        return DeckSample(self.sequence, body[0] if body is not None else 0.0)
+
+
+class KeyframeCrop:
+    """Expose a region of the shared main-stream frame to a keyframe consumer."""
+
+    def __init__(self, source, crop, size=None):
+        self.source, self.crop, self.size = source, crop, size
+        self.cached = None
+
+    def latest(self, mono, max_age):
+        got = self.source.latest(mono, max_age)
+        if got is None:
+            return None
+        sequence, frame = got
+        if self.cached is None or self.cached[0] != sequence:
+            h, w = frame.shape[:2]
+            x0, y0, x1, y1 = self.crop
+            region = frame[round(y0 * h):round(y1 * h), round(x0 * w):round(x1 * w)]
+            if self.size is not None:
+                import cv2
+                region = cv2.resize(region, self.size)
+            self.cached = sequence, region
+        return self.cached
+
+
 class KeyframeReader:
     """The couch decoder's frames, read on a thread; `latest` gives the newest
     with its arrival time. A decoder that ends is started again after
@@ -753,6 +953,26 @@ class KeyframeReader:
                 return None
             return self.newest[0], self.newest[2]
 
+    def _read_frame(self, stdout):
+        try:
+            fd = stdout.fileno()
+        except (AttributeError, OSError):
+            return stdout.read(self.frame_bytes)
+        data = bytearray()
+        deadline = time.monotonic() + KEYFRAME_STALL_SEC
+        while len(data) < self.frame_bytes and not self.stopping.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.log("main decoder stalled before a complete keyframe", warning=True)
+                break
+            ready, _, _ = select.select([fd], [], [], min(1.0, left))
+            if ready:
+                chunk = os.read(fd, min(1 << 18, self.frame_bytes - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+        return bytes(data)
+
     def _run(self) -> None:
         """The reader thread owns the decoder: it starts it, reads it, and stops
         it (review 2026-11-13: a start that raises is retried, never the end of
@@ -771,7 +991,7 @@ class KeyframeReader:
                     self._kill(proc)
                 try:
                     while not self.stopping.is_set():
-                        data = proc.stdout.read(self.frame_bytes)
+                        data = self._read_frame(proc.stdout)
                         if not data or len(data) < self.frame_bytes:
                             break
                         frame = np.frombuffer(data, dtype=np.uint8).reshape(self.height, self.width, 3)
@@ -895,15 +1115,18 @@ def couch_container_name(camera: str) -> str:
     return "homehub-camera-presence-%s-couch" % camera
 
 
-def couch_decoder_command(main: camera_relay.CameraRelaySettings, camera: str, crop: Crop, height: int):
+def couch_decoder_command(main: camera_relay.CameraRelaySettings, camera: str, crop: Optional[Crop], height: int):
     """The couch decoder: the relay's main stream (`main`: for_main()), keyframes
     only, video only, cropped to COUCH_CROP and scaled to COUCH_W x height RGB24
     on stdout, every frame passed through as decoded (no duplicates to fill a
     frame rate). The crop and scale are the offline build's (HomeHub
     scripts/livingroom/lr_common.py INPUTS main-couch). Implements: LLR-1527.
     """
-    x0, y0, x1, y1 = crop
-    vf = "crop=iw*%.4f:ih*%.4f:iw*%.4f:ih*%.4f,scale=%d:%d" % (x1 - x0, y1 - y0, x0, y0, COUCH_W, height)
+    if crop is not None:
+        x0, y0, x1, y1 = crop
+        vf = "crop=iw*%.4f:ih*%.4f:iw*%.4f:ih*%.4f,scale=%d:%d" % (x1 - x0, y1 - y0, x0, y0, COUCH_W, height)
+    else:
+        vf = "scale=%d:%d" % (MAIN_W, MAIN_H)
     return door_relay.relay_consumer(
         main, couch_container_name(camera), "ffmpeg", ["-nostdin", "-v", "error", "-skip_frame", "nokey"],
         ["-an", "-sn", "-dn", "-vf", vf, "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo",
@@ -950,11 +1173,12 @@ def couch_reader(s: PresenceSettings, relay: camera_relay.CameraRelaySettings, c
     """The couch decoder on its own thread, started again when it ends.
     Implements: LLR-1527."""
     main = relay.for_main()
-    height = couch_height(s.couch_crop)
+    crop = None if s.treadmill_presence else s.couch_crop
+    width, height = (MAIN_W, MAIN_H) if crop is None else (COUCH_W, couch_height(crop))
 
     def start():
         door_relay.remove_containers(couch_container_name(camera))
-        argv, payload = couch_decoder_command(main, camera, s.couch_crop, height)
+        argv, payload = couch_decoder_command(main, camera, crop, height)
         proc = door_relay.start_consumer(argv, payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         log_stream(proc.stderr, camera, "couch ffmpeg", main)
         return proc
@@ -971,15 +1195,51 @@ def couch_reader(s: PresenceSettings, relay: camera_relay.CameraRelaySettings, c
         except (OSError, AttributeError):
             pass
 
-    return KeyframeReader(start, stop, COUCH_W, height,
+    return KeyframeReader(start, stop, width, height,
                           lambda m, warning=False: mc.log("camera presence [%s]: %s" % (camera, m), warning=warning))
+
+
+def treadmill_runtime(s, manifest, state_dir, env):
+    """Load the local identity pipeline. Missing identity assets leave occupancy available."""
+    import sqlite3
+
+    import camera_samples
+    import face_core
+    import treadmill_live
+    from naglight_treadmill import NagLightOutbox
+
+    private_dir = Path(state_dir) / "gallery"
+    try:
+        heights = stature.StatureFilter(s.treadmill_heights, s.treadmill_cm_per_fraction, s.treadmill_tolerance_cm,
+                                        path=private_dir / "stature.json")
+    except (OSError, ValueError, TypeError) as exc:
+        mc.log("treadmill stature: history unavailable (%s)" % type(exc).__name__, warning=True)
+        heights = stature.StatureFilter(s.treadmill_heights, s.treadmill_cm_per_fraction, s.treadmill_tolerance_cm)
+    backend = profiles = samples = outbox = None
+    try:
+        det, rec = (verify_model(s.model_dir, name, manifest) for name in DECK_FACE_MODELS)
+        backend = face_core.OnnxFaceBackend(det, rec, det_threshold=s.treadmill_config.face_conf)
+        profiles = treadmill_live.FaceProfiles(state_dir, backend, mc.log)
+    except (Invalid, OSError, face_core.FaceModelError) as exc:
+        mc.log("treadmill identity: pinned face models unavailable (%s)" % type(exc).__name__, warning=True)
+    try:
+        if s.treadmill_self_enrol or (private_dir / "samples.sqlite3").is_file():
+            samples = camera_samples.CameraSamples(private_dir, log=mc.log)
+        if s.treadmill_naglight and s.treadmill_operator_key is not None and backend is not None:
+            outbox = NagLightOutbox(private_dir / "naglight", env, s.camera, s.treadmill_operator_key, mc.log)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        mc.log("treadmill identity: local state or NagLight unavailable (%s)" % type(exc).__name__, warning=True)
+    runtime = treadmill_live.LiveTreadmill(s.treadmill_config, s.treadmill_crop, state_dir, heights,
+                                          backend, samples, s.treadmill_self_enrol, mc.log,
+                                          outbox.enqueue if outbox else None, s.treadmill_operator_key)
+    return runtime, profiles.prepare if profiles else None, outbox
 
 
 def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
     """homehub-camera-presence@<camera>.service's ExecStart. Implements: LLR-1506, LLR-1526."""
     try:
         s, relay = load(env_file, camera)
-        if s.couch_crop is not None:
+        if s.couch_crop is not None or s.treadmill_presence:
             relay.for_main()        # refused now, not after the room decoder started
     except (Invalid, door_relay.Invalid) as exc:
         return refuse(camera, str(exc))
@@ -1004,6 +1264,14 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
     except ImportError as exc:
         return refuse(camera, "the presence runtime is not installed (%s): run "
                               "stack/camera-presence/install-presence-runtime.sh" % exc.name)
+    deck_model = None
+    if s.treadmill_presence:
+        try:
+            deck_model = OnnxDetector(verify_model(s.model_dir, DECK_BODY_MODEL, manifest),
+                                      s.treadmill_config.body_conf, COCO_PERSON)
+        except Exception as exc:
+            mc.log("treadmill occupancy: model unavailable (%s)" % type(exc).__name__, warning=True)
+            s.treadmill_presence = s.treadmill_wakes = s.treadmill_identity = False
     evaluator = Evaluator(s, face, body)
     measures = FrameMeasures(s.zones)
     judge = RoomJudge(s)
@@ -1018,10 +1286,30 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(1))
-    reader = couch = None
-    if couch_model is not None:
+    identity = prepare_profiles = naglight = None
+    if s.treadmill_identity:
+        try:
+            identity, prepare_profiles, naglight = treadmill_runtime(s, manifest, state_dir, mc.read_knobs(env_file))
+        except Exception as exc:
+            mc.log("treadmill identity: unavailable (%s)" % type(exc).__name__, warning=True)
+    if identity is None and camera == "livingroom":
+        try:
+            (Path(state_dir) / "treadmill.json").unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            mc.log("treadmill state: could not clear stale file (%s)" % type(exc).__name__, warning=True)
+    reader = couch = deck = None
+    if couch_model is not None or deck_model is not None:
         reader = couch_reader(s, relay, camera)
-        couch = CouchCheck(s, couch_model, reader)
+        if couch_model is not None:
+            source = KeyframeCrop(reader, s.couch_crop, (COUCH_W, couch_height(s.couch_crop))) if deck_model else reader
+            couch = CouchCheck(s, couch_model, source)
+        if deck_model is not None:
+            deck = DeckCheck(s, deck_model, KeyframeCrop(reader, s.treadmill_crop), identity, mc.log)
+    gallery_loader = household_gallery.GalleryReloader(s.household_faces_dir, s.household_faces_poll_sec,
+                                                       mc.log, prepare_profiles)
+    gallery = None
     log_stream(proc.stderr, camera, "ffmpeg", relay)
     mc.log("camera presence [%s]: reading /%s from its relay on port %d at %g fps (video only); face %s, body %s "
            "(%s at %g); hold %gs; dark below %g skipped; whole-frame motion from %g ignored; %d exclude zone(s); "
@@ -1043,15 +1331,22 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
     code = 1
 
     def status_record():
-        rec = dict(status, known=state.known, state=state.snapshot(time.monotonic()), feed=out.status(),
+        rec = dict(status, known=state.known, state=judge.snapshot(time.monotonic()), feed=out.status(),
                    ran=dict(evaluator.ran), infer_ms_p50=sorted(infer_ms)[len(infer_ms) // 2] if infer_ms else None)
         if couch is not None:
             # Counts only: never a box, a crop or a frame.
             rec["couch"] = {"wanted": judge.held.couch_reads, "hits": judge.held.couch_hits,
                             "inferences": couch.inferences, "missing": couch.missing,
                             "decoder_restarts": reader.restarts}
+        if deck is not None:
+            rec["deck"] = {"inferences": deck.inferences, "decoder_restarts": reader.restarts}
+        if gallery is not None:
+            rec["household_faces"] = {"people": len(gallery.people), "export_id": gallery.export_id}
         return rec
     try:
+        gallery_loader.start()
+        if naglight is not None:
+            naglight.start()
         if reader is not None:
             reader.begin()          # inside the try: the finally ends it whatever happens next
         while not stopping:
@@ -1062,6 +1357,22 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
                 out.disabled = True
                 ready, writable, _x = select.select([fd], [], [], 1.0)
             mono = time.monotonic()
+            snapshot, profiles = gallery_loader.snapshot
+            if snapshot is not gallery:
+                gallery = snapshot
+                operator_known = s.treadmill_operator_key in gallery.people
+                if not operator_known:
+                    mc.log("household gallery: treadmill operator ID missing or absent from the export", warning=True)
+                if identity is not None:
+                    identity.set_gallery(gallery, profiles)
+                if naglight is not None:
+                    naglight.allow(operator_known)
+            if deck is not None:
+                deck_sample = deck.read(mono, time.time())
+                if deck_sample is not None:
+                    judge.observe_deck(mono, deck_sample)
+                if identity is not None:
+                    identity.tick(mono, time.time())
             out.service(set(ready), set(writable))
             out.tick(mono, int((mono - last_data) * 1000))
             if mono - last_status >= STATUS_EVERY_SEC:
@@ -1113,11 +1424,11 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
                     # The journal is the record of the live proof: state, the
                     # best score, never a box, a zone or a picture.
                     mc.log("camera presence [%s]: %s %s (since %s, confidence %s)"
-                           % (camera, record["event"], json.dumps({k: record[k] for k in ("present", "engaged")
+                           % (camera, record["event"], json.dumps({k: record[k] for k in ("present", "engaged", "treadmill")
                                                                   if k in record}),
                               record.get("since"), record.get("confidence", "-")))
                 if state.known:
-                    out.current = state.snapshot(now)
+                    out.current = judge.snapshot(now)
                     if not announced:
                         announced = True
                         for record in out.current:
@@ -1128,6 +1439,11 @@ def run_service(env_file: str, camera: str, state_dir: str = STATE_DIR) -> int:
         else:
             code = 0
     finally:
+        gallery_loader.stop()
+        if naglight is not None:
+            naglight.stop()
+        if identity is not None:
+            identity.stop()
         write_status(state_dir, camera, dict(status_record(), stopped_utc_ms=int(time.time() * 1000)))
         out.close()
         if reader is not None:
@@ -1196,13 +1512,17 @@ def check(env_file: str, camera: str) -> int:
     manifest = read_manifest()
     names = ([s.face_model] + ([s.body_model] if s.body_mode != "off" else [])
              + ([s.couch_model] if s.couch_crop is not None else []))
-    for name in names:
+    if s.treadmill_presence:
+        names.append(DECK_BODY_MODEL)
+    if s.treadmill_identity:
+        names.extend(DECK_FACE_MODELS)
+    for name in dict.fromkeys(names):
         try:
             verify_model(s.model_dir, name, manifest)
         except Invalid as exc:
             reasons.append(str(exc))
     main_stream = None
-    if s.couch_crop is not None:
+    if s.couch_crop is not None or s.treadmill_presence:
         try:
             main_stream = relay.for_main().stream
         except door_relay.Invalid as exc:
@@ -1218,6 +1538,8 @@ def check(env_file: str, camera: str) -> int:
                          body_conf=s.body_conf, hold_sec=s.hold_sec, fps=s.fps, dark_level=s.dark_level,
                          whole_motion_max=s.whole_motion_max, exclude_zones=len(s.zones.exclude),
                          engage=s.zones.engage is not None, couch_check=s.couch_crop is not None,
+                         treadmill_presence=s.treadmill_presence, treadmill_wakes=s.treadmill_wakes,
+                         treadmill_identity=s.treadmill_identity,
                          couch_model=s.couch_model if s.couch_crop is not None else None,
                          couch_stream=main_stream, feed_port=s.feed_port,
                          feed_peers=len(s.feed_peers), onnxruntime=runtime))
@@ -1232,7 +1554,8 @@ def unit_cgroup(camera: str) -> Optional[str]:
     return "/sys/fs/cgroup" + rel if done.returncode == 0 and rel.startswith("/") else None
 
 
-def cost_verdict(result: Dict[str, object], budget_pct: int, couch: bool) -> Dict[str, object]:
+def cost_verdict(result: Dict[str, object], budget_pct: int, couch: bool,
+                 combined: bool = False) -> Dict[str, object]:
     """The detector, its room decoder and (with the couch check) its couch
     decoder against the budget, pure. A missing part is not a pass: something
     is not running. Implements: LLR-1509, LLR-1528."""
@@ -1241,7 +1564,16 @@ def cost_verdict(result: Dict[str, object], budget_pct: int, couch: bool) -> Dic
     if not all(isinstance(p, dict) and "cpu_pct_one_core" in p for p in parts):
         return {"pass": False, "reason": "a part is not running (a cgroup is missing)"}
     total = round(sum(float(p["cpu_pct_one_core"]) for p in parts), 2)  # type: ignore[index]
-    return {"total_cpu_pct_one_core": total, "budget_pct": budget_pct, "pass": total <= budget_pct}
+    report = {"total_cpu_pct_one_core": total, "budget_pct": budget_pct, "pass": total <= budget_pct}
+    if combined:
+        parts = [result.get(k) for k in ("room_slice", "relay")]
+        if not all(isinstance(p, dict) and "cpu_pct_one_core" in p for p in parts):
+            report.update({"pass": False, "reason": "combined room CPU is missing"})
+            return report
+        room_total = round(sum(float(p["cpu_pct_one_core"]) for p in parts), 2)
+        report.update(room_total_cpu_pct_one_core=room_total, room_budget_pct=100)
+        report["pass"] = report["pass"] and room_total <= 100
+    return report
 
 
 def cost(env_file: str, camera: str, seconds: int) -> int:
@@ -1254,11 +1586,15 @@ def cost(env_file: str, camera: str, seconds: int) -> int:
     groups = {"detector": unit_cgroup(camera) or "/nonexistent/detector",
               "decoder": door_relay.container_cgroup(container_name(camera)) or "/nonexistent/decoder",
               "relay": door_relay.container_cgroup(camera_relay.container(s.relay_camera)) or "/nonexistent/relay"}
-    if s.couch_crop is not None:
+    main = s.couch_crop is not None or s.treadmill_presence
+    if main:
         groups["decoder_couch"] = (door_relay.container_cgroup(couch_container_name(camera))
                                    or "/nonexistent/decoder_couch")
+    combined = camera == "livingroom" and s.treadmill_presence
+    if combined:
+        groups["room_slice"] = "/sys/fs/cgroup/system.slice/system-livingroom.slice"
     result = door_relay.cost(groups, seconds)
-    result.update(cost_verdict(result, s.budget_pct, s.couch_crop is not None))
+    result.update(cost_verdict(result, s.budget_pct, main, combined))
     door_relay.emit(result)
     return 0 if result.get("pass") else 1
 
@@ -1270,6 +1606,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = p.add_subparsers(dest="verb")
     sub.add_parser("condition")
     sub.add_parser("check")
+    sub.add_parser("gallery-check")
+    sub.add_parser("gallery-samples")
+    revoke = sub.add_parser("gallery-revoke")
+    revoke.add_argument("session", help="session ID from the treadmill journal")
     sub.add_parser("run")
     st = sub.add_parser("still")
     st.add_argument("--out", required=True)
@@ -1288,6 +1628,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if on else 1
     if args.verb == "check":
         return check(args.env_file, camera)
+    if args.verb == "gallery-check":
+        env = mc.read_knobs(args.env_file)
+        return household_gallery.check(env.get("HOUSEHOLD_FACES_DIR") or household_gallery.DEFAULT_DIR)
+    if args.verb in ("gallery-samples", "gallery-revoke"):
+        import sqlite3
+
+        from camera_samples import CameraSamples
+        from naglight_treadmill import SESSION
+
+        if camera != "livingroom":
+            p.error("camera samples belong to the livingroom detector")
+        if args.verb == "gallery-revoke" and not SESSION.fullmatch(args.session):
+            p.error("expected a 32-character session ID")
+        try:
+            bank = CameraSamples(Path(STATE_DIR) / "gallery", log=mc.log)
+            if args.verb == "gallery-revoke":
+                print(json.dumps({"revoked": bank.revoke(args.session)}))
+            else:
+                print(json.dumps([{"person_id": who, "lighting": light, "samples": count}
+                                  for who, light, count in bank.summary()]))
+        except (OSError, sqlite3.Error) as exc:
+            return refuse(camera, "camera sample state unavailable (%s)" % type(exc).__name__)
+        return 0
     if args.verb == "run":
         return run_service(args.env_file, camera)
     if args.verb == "still":

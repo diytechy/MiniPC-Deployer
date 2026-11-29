@@ -74,6 +74,7 @@ only the Contract cell's opening words; the CSV holds the contract.
 | **IF-090** | Provides | EntertainmentPC (the dev PC agent, DevPcLink) | Implemented | v2 | SR-189, SR-190, SR-193 | v2 office PC link protocol over SSH (SR-189, SR-190; amended in place 2026-11-21, v1 never deployed). The PC … |
 | **IF-091** | Provides | OfficeWallNaglight (the sensor service) | Implemented | v2 | SR-191 | v2 /run/wall-devpc/state.json, schema 2 (SR-191; amended in place 2026-11-21). Directory … |
 | **IF-092** | Consumes | OfficeWallNaglight (the sensor service) | Implemented | v1 | SR-190, SR-193, SR-195 | v1 /run/wall-local-presence/presence.json, schema 1: the panel's own presence, published for the office PC … |
+| **IF-093** | Consumes | Google Antigravity CLI (agy 1.5.14, vendor; the hub's homehub-antigravity-usage.service) | Implemented | v1 | SR-197 | v1 `agy -p /usage --output-format json --print-timeout 60s` (SR-197), run by … |
 <!-- END GENERATED IF INDEX -->
 
 ## Notes on selected interfaces (hand-written)

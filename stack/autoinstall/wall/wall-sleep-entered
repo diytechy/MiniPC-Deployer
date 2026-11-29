@@ -1,5 +1,5 @@
 #!/bin/sh
-# wall-sleep-entered — stamp the moment the machine goes to sleep (Sleep B,
+# wall-sleep-entered — stamp sleep entry and park dark backlights (Sleep B,
 # SR-184; HomeHub docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 6.2).
 #
 # Installed by wall-firstboot.sh as a systemd system-sleep hook
@@ -21,6 +21,111 @@
 # PANEL_POWER_TEST_ROOT is the hermetic suite's seam, as in wall-sleep.sh;
 # systemd passes no environment.
 dir="${PANEL_POWER_TEST_ROOT:-}/run/wall-occupancy"
+# HomeHub's night report relies on this user brightness level.
+RESUME_FLOOR=1
+stats="${PANEL_POWER_TEST_ROOT:-}/sys/power/suspend_stats/success"
+backlights="${PANEL_POWER_TEST_ROOT:-}/sys/class/backlight"
+marker="$dir/resume-floor"
+
+# Hooks inherit systemd-suspend.service's stdout. With systemd v255 defaults
+# (StandardOutput=journal), its stream carries SYSLOG_IDENTIFIER=systemd-sleep.
+floor_log() {
+    printf '[wall-sleep] resume floor: %s\n' "$*"
+}
+
+# The kernel exposes an unsigned decimal count. Reject anything the comparison
+# cannot use so pre never sets a floor without a usable rollback boundary.
+suspend_count() {
+    [ -f "$stats" ] || return 1
+    count=$(cat "$stats" 2>/dev/null) || return 1
+    case "$count" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$count" -ge 0 ] 2>/dev/null || return 1
+    printf '%s\n' "$count"
+}
+
+# Write and verify the rollback. The caller decides whether the device is
+# still ours to restore.
+restore_zero() {
+    if { printf '0\n' > "$1/brightness"; } 2>/dev/null &&
+            [ "$(cat "$1/brightness" 2>/dev/null)" = 0 ]; then
+        floor_log "$1 back to 0 ($2)"
+    else
+        floor_log "$1 could not restore 0 ($2)"
+    fi
+}
+
+# A marker starts with the count, then the absolute directories, one per line.
+# Read whole paths so spaces or backslashes survive. Only undo a floor still
+# present, since a wake may have already lit the screen.
+rollback_floor() {
+    {
+        IFS= read -r recorded_count
+        while IFS= read -r recorded_device; do
+            [ -f "$recorded_device/brightness" ] &&
+                [ "$(cat "$recorded_device/brightness" 2>/dev/null)" = "$RESUME_FLOOR" ] &&
+                restore_zero "$recorded_device" "$2"
+        done
+    } 2>/dev/null < "$1"
+}
+
+# Implements: SR-184, LLR-1780
+park_floor() {
+    if ! before=$(suspend_count); then
+        floor_log "skipped: suspend_stats/success missing, unreadable or invalid"
+        return
+    fi
+    pending="$dir/.resume-floor.$$"
+    # Reserve rollback storage before changing hardware. If publishing the
+    # marker fails, undo the writes using this same list.
+    if ! { printf '%s\n' "$before" > "$pending"; } 2>/dev/null; then
+        rm -f "$pending" 2>/dev/null
+        floor_log "skipped: could not prepare resume-floor marker"
+        return
+    fi
+    floored=false
+    for device in "$backlights"/*; do
+        [ -w "$device/brightness" ] && [ -f "$device/max_brightness" ] || continue
+        [ "$(cat "$device/brightness" 2>/dev/null)" = 0 ] || continue
+        if ! { printf '%s\n' "$RESUME_FLOOR" > "$device/brightness"; } 2>/dev/null; then
+            floor_log "$device could not write level $RESUME_FLOOR"
+            continue
+        fi
+        if [ "$(cat "$device/brightness" 2>/dev/null)" != "$RESUME_FLOOR" ]; then
+            restore_zero "$device" "level $RESUME_FLOOR readback failed"
+            continue
+        fi
+        if ! { printf '%s\n' "$device" >> "$pending"; } 2>/dev/null; then
+            restore_zero "$device" "could not record the floor"
+            rollback_floor "$pending" "could not record the floor"
+            rm -f "$pending" 2>/dev/null
+            return
+        fi
+        floored=true
+        floor_log "$device 0 -> $RESUME_FLOOR before suspend"
+    done
+    if [ "$floored" = true ]; then
+        if [ ! -d "$marker" ] && mv -f "$pending" "$marker" 2>/dev/null; then
+            return
+        fi
+        rollback_floor "$pending" "could not publish the resume-floor marker"
+    fi
+    rm -f "$pending" 2>/dev/null
+}
+
+# Implements: SR-184, LLR-1780
+finish_floor() {
+    [ -e "$marker" ] || return
+    if ! after=$(suspend_count) || ! IFS= read -r before 2>/dev/null < "$marker" ||
+            ! [ "$before" -ge 0 ] 2>/dev/null; then
+        rollback_floor "$marker" "suspend success count unreadable"
+    elif [ "$after" -le "$before" ]; then
+        rollback_floor "$marker" "suspend success count unchanged or decreased"
+    fi
+    # On a real resume the nonzero floor masks phantom touchscreen contacts
+    # until wall-resume applies DISPLAY_OFF or LOCKED under the power lock.
+    rm -f "$marker" 2>/dev/null
+}
+
 case "${1:-}" in
     pre)
         [ -d "$dir" ] || exit 0
@@ -30,6 +135,8 @@ case "${1:-}" in
         else
             rm -f "$tmp"
         fi
+        park_floor
         ;;
+    post) finish_floor ;;
 esac
 exit 0

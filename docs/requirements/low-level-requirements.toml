@@ -4582,3 +4582,17 @@ title = "The metrics log's AI meters block and page"
 detail = """Each 5-minute snapshot carries ai_meters: collect_ai_meters reads the feeder's ledger (--ai-ledger, default /var/lib/homehub-ai/ledger.json, at most 512 KiB) and compact_ai_ledger keeps per meter id, wall, source, provider, label, observed_at, resets_at, badge (strings cut to 64), left, consumed, window_seconds (finite numbers or null), at most 48 meters, and the last 5 shape changes. A missing, oversized or undecodable ledger is {"ok": false, "error"} and costs no other block. The metrics page's "AI meters" view shows the newest block's shape changes, one table row per meter (provider, meter, left with any badge, resets, read, on the wall) and a 7-day chart of what is left per meter, one point per distinct reading."""
 test_refs = "TC-2286"
 status = "Drafted"
+
+[design.LLR-1780]
+sr_refs = ["SR-184"]
+title = "Park dark backlights at user level 1 across suspend"
+detail = """After writing the existing sleep-entered stamp, the system-sleep hook requires a readable unsigned suspend success count. It writes 1 only to backlights at 0, checks readback, and atomically records the count and the devices verified at 1. A failed readback or marker publication is rolled back. At post, an unchanged, decreased or unreadable success count rolls the recorded devices still at 1 back to 0 with readback. An increased count leaves them alone to keep phantom touches from waking the display before wall-resume applies policy. The marker is removed and the hook always exits 0. Changes and failures are journalled."""
+test_refs = "TC-2290;TC-2291"
+status = "Drafted"
+
+[design.LLR-1781]
+sr_refs = ["SR-184"]
+title = "Report the backlight level and maximum found on resume"
+detail = """Before the resume policy changes the screen, wall-resume journals one line, [wall-sleep] resume found the backlight at <level> of <max>, using the same backlight discovery as policy. Missing, unreadable or invalid fields read as unknown. The final resumed summary keeps its existing format."""
+test_refs = "TC-2292"
+status = "Drafted"

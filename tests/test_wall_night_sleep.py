@@ -994,7 +994,7 @@ def test_tc1902_firstboot_installs_the_new_files_in_forms_the_manifest_reads():
             "/usr/lib/systemd/system-sleep/wall-sleep-entered ||") in text
     hook = (WALL / "wall-sleep-entered").read_text(encoding="utf-8")
     assert hook.startswith("#!/bin/sh\n") and 'dir="${PANEL_POWER_TEST_ROOT:-}/run/wall-occupancy"' in hook
-    assert re.search(r"^\s+pre\)$", hook, re.M) and not re.search(r"^\s+post\)", hook, re.M)
+    assert re.search(r"^\s+pre\)$", hook, re.M)
 
 
 # ── TC-1903: firstboot restarts a changed helper (LLR-1645) ─────────────────

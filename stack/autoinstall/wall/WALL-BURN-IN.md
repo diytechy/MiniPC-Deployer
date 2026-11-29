@@ -121,6 +121,32 @@ cat /sys/class/input/event*/device/name
       the dark panel`, then the backlight write. The FIRST tap wakes; the second
       interacts (the compositor ignores input observed while dark, by design).
 
+### Backlight at RTC resume (2026-11-29)
+
+The backlight was at 0 when the panel suspended at 01:23:47. At the RTC
+exit at 06:55:02, the touch witness logged `contact observed, backlight lit
+— declining` and the kiosk sampled `lit=true`. At 06:55:03, `wall-resume`
+logged `backlight off (/sys/class/backlight/intel_backlight, level 0)`.
+At 06:55:14 its RTC summary showed backlight 0, amplifier active and camera
+capturing. The maximum and normal on level are both 187. The journal
+measured nonzero at resume. Linux 6.8 i915's
+[backlight enable path](https://github.com/torvalds/linux/blob/v6.8/drivers/gpu/drm/i915/display/intel_backlight.c)
+explains the full-brightness restore: a userspace 0 maps to the hardware
+minimum, and the driver replaces that minimum with the maximum when eDP is
+enabled. The kernel enables the panel before userspace can darken it.
+
+The sleep hook now parks dark backlights at 1 before suspend and records the
+suspend success count and the devices. On a real resume the nonzero level
+lets the touch witness decline phantom contacts until the resume handler
+applies display policy. The handler journals the level it found. If the
+count fails to advance or cannot be read, the hook rolls back a device only
+if it still reads 1.
+
+**NOT proven on hardware:** the hardware minimum is at most 93, which is
+required for a user level of 1 to map above that minimum and restore as 1
+instead of 187. The visible brightness at 1, the hook's journal identifier
+(expected `systemd-sleep`), and the live failed-suspend rollback are unverified.
+
 ### Measured hardware-wake facts
 
 **2026-11-28, the office wall panel (kernel 6.8.0-151, `mem_sleep` deep), read

@@ -9388,3 +9388,33 @@ parameters = """ledger={written by a real codex+opencode cycle; absent; over 512
 expected = """The block carries all five meters with wall, badge, left and labels as the feeder wrote them and no shape changes; an absent or oversized ledger is ok false; odd rows are dropped or nulled and only well-formed shape entries are kept; --ai-ledger is honoured; the page has the ai view reading ai_meters."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2290]
+verifies = ["SR-184", "LLR-1780"]
+level = "Unit"
+method = "Run stack/autoinstall/wall/tests/night-sleep.test.sh as an ordinary user against its fake sysfs."
+tier = "Smoke"
+parameters = """pre: multiple dark devices, lit, invalid counter, rejected write readback, marker rename failure, missing runtime or backlight directory"""
+expected = """Only eligible dark devices reach 1. The atomic marker holds the count and all verified paths. Rejected readback or publication restores 0. Missing or invalid prerequisites leave no marker, suspend proceeds, and floor changes and invalid counts are journalled."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2291]
+verifies = ["SR-184", "LLR-1780"]
+level = "Unit"
+method = "Run stack/autoinstall/wall/tests/night-sleep.test.sh with independently seeded resume-floor markers."
+tier = "Smoke"
+parameters = """post: counter unchanged, unreadable or increased; backlight still at 1, relit or missing; missing runtime directory"""
+expected = """Only recorded backlights still at 1 are returned to 0 when success is unconfirmed. Readback and the reason are journalled. The marker is removed on each path and post exits 0."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2292]
+verifies = ["SR-184", "LLR-1781"]
+level = "Unit"
+method = "Run stack/autoinstall/wall/tests/night-sleep.test.sh against readable, unreadable and missing sysfs fixtures."
+tier = "Smoke"
+parameters = """brightness=1; unreadable brightness; missing backlight"""
+expected = """Exactly one resume found the backlight at <level> of <max> line records the pre-policy level and maximum. Missing or unreadable fields say unknown. The resumed handler still runs to its summary."""
+automated = "Yes"
+status = "Drafted"

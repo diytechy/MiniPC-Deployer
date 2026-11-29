@@ -45,10 +45,9 @@
 #       at 03:00, with an ancient absence clock sitting right there
 #   A10 detection ON: the 22:00 boundary hands over instead of suspending a
 #       panel somebody is standing at
-#   A11 ONE WRITER, asserted as a PROPERTY and not as a spelling: no file in the
-#       wall tree may change the backlight or put the machine to sleep by ANY of
-#       the mechanisms this image could use, except wall-sleep.sh — and one tick
-#       really does invoke the decider exactly once (counted at RUNTIME)
+#   A11 Only wall-sleep.sh owns display policy and requests suspend. The
+#       system-sleep hook can park and roll back the floor (LLR-1780).
+#       The audit rejects other writers and counts one decider call per tick.
 #   A12 ONE KNOB, asserted BEHAVIOURALLY: a single SLEEP_END line in wall.env is
 #       the value the decider gates the on-period on AND the value the alarm is
 #       armed for, in the same run; no other variable anywhere in the wall
@@ -491,7 +490,7 @@ run start
 eq "no" "$(suspended)" "A10 SLEEP_START with somebody present: handover, NOT a suspend"
 eq "NONE" "$(armed_hhmm)" "A10 SLEEP_START with somebody present: no alarm armed"
 
-# ── A11: ONE WRITER — the PROPERTY, not the two spellings it used to have ───
+# ── A11: authorized power writers — the PROPERTY, not the two spellings it used to have ───
 # The defect this block exists to prevent is two parallel sets of logic, and the
 # only way to catch the second one is to catch it being ADDED. The previous
 # version of this check grepped the literal strings `class/backlight` and
@@ -537,9 +536,9 @@ power_writers() {
 # (wall-devpc-link.py was a fourth until the office PC link v2 of 2026-11-21
 # retired its backlight poll, LLR-1688: it reads no display device now, so it
 # is no longer admitted, and a backlight reference in it fails the line below.)
-# They are admitted BY NAME and only while they stay provably read-only: the
-# second assertion below fails the moment any of them grows a write to a power
-# node, so the one-writer property is tightened here, not relaxed.
+# These readers are admitted by name and checked for writes. The backlight
+# list also admits wall-sleep-entered, the hook with the narrow level-1
+# exception tested by TC-2290 and TC-2291. Only wall-sleep.sh requests suspend.
 #
 # The admission is STRUCTURAL, not a line regex. A regex over source lines is
 # bypassed by any spelling it did not anticipate — `(base / "brightness")
@@ -661,8 +660,8 @@ for path in sys.argv[1:]:
         audit_shell(path, source)
 PYEOF
 }
-eq "panel-amp-trigger.py wall-local-setup.py wall-sleep.sh " "$(power_writers "$BACKLIGHT_MECHANISMS")" \
-    "A11 only wall-sleep.sh changes the backlight; the witness only READS it"
+eq "panel-amp-trigger.py wall-local-setup.py wall-sleep-entered wall-sleep.sh " "$(power_writers "$BACKLIGHT_MECHANISMS")" \
+    "A11 only wall-sleep.sh and the sleep hook can write the backlight"
 eq "wall-sleep.sh wall-touch-wakeup-report.sh " "$(power_writers "$SUSPEND_MECHANISMS")" \
     "A11 only wall-sleep.sh suspends; the wakeup report only READS the sleep nodes"
 eq "" "$(readonly_power_reader "$DIR/panel-amp-trigger.py" "$DIR/wall-local-setup.py" "$DIR/wall-touch-wakeup-report.sh")" \

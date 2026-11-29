@@ -1406,15 +1406,34 @@ resume_boundary() {
     printf '%s' "$resume"
 }
 
+# Read one sysfs field for the HomeHub night report. An absent, unreadable
+# or malformed value is diagnostic-only and has a printable fallback.
+# Implements: SR-184, LLR-1781
+resume_backlight_value() {
+    local value
+    if [[ -f "$1" ]] && value="$(cat "$1" 2>/dev/null)" && [[ "$value" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$value"
+    else
+        printf 'unknown'
+    fi
+}
+
 # `resumed`: section 6.2. After EVERY resume, whoever suspended.
-# Implements: SR-184, LLR-1639
+# Implements: SR-184, LLR-1639, LLR-1781
 run_resumed() {
-    local previous resume boundary stamp policy backlight amp_record amp level
+    local previous resume boundary stamp policy backlight amp_record amp level device found maximum
     previous="$(read_stamp "$LAST_RESUME_FILE" || echo 0)"
     write_stamp "$LAST_RESUME_FILE" || true
     resume="$(read_stamp "$LAST_RESUME_FILE" || power_now_s)"
     boundary="$(resume_boundary "$previous" "$resume")"
     policy="$(sensor_power_policy)"
+    found=unknown
+    maximum=unknown
+    if device="$(backlight_dir)"; then
+        found="$(resume_backlight_value "$device/brightness")"
+        maximum="$(resume_backlight_value "$device/max_brightness")"
+    fi
+    log "resume found the backlight at $found of $maximum"
     # 2. The backlight, under the power lock. A wake that already lit the
     # screen for someone - stamped at or after the moment the machine went to
     # sleep, NOT merely after this handler started - is left alone.

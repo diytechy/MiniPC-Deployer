@@ -111,7 +111,10 @@ change reaches the wall only after the kiosk shell restarts.
 - **Output.** `"gaugeRings": {"slots": [...], "unlisted": "hide", "derivedFrom":
   "AI_USAGE_SOURCES"}`. **The wall is three rings in one column: Claude, Codex,
   Antigravity** (the Owner, 2026-11-28; HomeHub
-  `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`, LLR-1775). Only those providers
+  `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`, LLR-1775). The panel draws up to six
+  and lays them out by count (the Owner, 2026-11-29: one centred, two or three
+  stacked, four a square, five as four and one centred, six two columns of three;
+  OfficeWallNaglight WSN-133), so adding a provider here is all a fourth ring needs. Only those providers
   (`WALL_PROVIDERS`, the same tuple as the feeder's) become slots, filtered to the
   sources the feeder runs (names the feeder refuses never get this far; see
   Fail-safe), so `claude,codex,antigravity,opencode` derives `{claude, mark

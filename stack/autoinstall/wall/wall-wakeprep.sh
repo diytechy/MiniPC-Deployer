@@ -48,9 +48,14 @@ fi
 shopt -s nullglob
 turned_off=0
 already_off=0
+failed=0
 for w in "$usb_dir"/*/power/wakeup; do
     device=${w%/power/wakeup}
-    state=$(tr -d '[:space:]' < "$w" 2>/dev/null) || continue
+    if ! state=$(tr -d '[:space:]' < "$w" 2>/dev/null); then
+        log "WARNING: could not read the USB wakeup flag of ${device##*/}"
+        failed=$((failed + 1))
+        continue
+    fi
     case "$state" in
         '') continue ;;
         disabled) already_off=$((already_off + 1)); continue ;;
@@ -59,8 +64,16 @@ for w in "$usb_dir"/*/power/wakeup; do
         turned_off=$((turned_off + 1))
     else
         log "WARNING: could not turn off USB wakeup on ${device##*/} (it reads '$state')"
+        failed=$((failed + 1))
     fi
 done
 log "USB wakeup off: turned off on $turned_off device(s), already off on $already_off"
-log "early wake: the power button only; the RTC alarm wakes the panel at SLEEP_END"
+# Claim the policy only when it holds: one armed USB device is enough to end a
+# night suspend within seconds.
+if [ "$failed" -eq 0 ]; then
+    log "early wake: the power button only"
+else
+    log "WARNING: $failed USB wakeup flag(s) could not be read or turned off. An armed"
+    log "WARNING: USB device can end every night suspend within seconds (2026-11-24..28)."
+fi
 exit 0

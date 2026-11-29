@@ -108,5 +108,8 @@ def test_wakeprep_reports_a_flag_it_cannot_change_and_continues(tmp_path):
         assert other.read_bytes() == b"disabled\n"
         assert "WARNING: could not turn off USB wakeup on 1-1 (it reads 'enabled')" in log
         assert "turned off on 1 device(s), already off on 0" in log
+        # The policy is not claimed when a flag stayed armed (Sol review, 2026-11-29).
+        assert "early wake: the power button only" not in log
+        assert "WARNING: 1 USB wakeup flag(s) could not be read or turned off" in log
     finally:
         stuck.chmod(0o644)

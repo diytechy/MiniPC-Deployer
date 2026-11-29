@@ -89,8 +89,19 @@ def test_wakeprep_warns_when_there_is_no_rtc_alarm(tmp_path):
     hub = usb_device(tmp_path, "usb1")
     log = run_wakeprep(tmp_path)
     assert "WARNING: no writable wakealarm" in log
-    assert "only the power button" in log
+    assert "NO" in log and "timed wake" in log
+    # The early-wake claim comes only from the USB scan, after it (Sol review round 2).
+    assert log.index("timed wake") < log.index("early wake: the power button only")
     assert hub.read_bytes() == b"disabled\n"
+
+
+@needs_bash
+def test_wakeprep_claims_nothing_when_it_finds_no_usb_flag(tmp_path):
+    (tmp_path / "wakealarm").touch()
+    (tmp_path / "usb").mkdir()
+    log = run_wakeprep(tmp_path)
+    assert "WARNING: no USB wakeup flag found under usb" in log
+    assert "early wake: the power button only" not in log
 
 
 @needs_bash

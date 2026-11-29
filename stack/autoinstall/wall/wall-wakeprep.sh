@@ -38,8 +38,7 @@ if [ -w "$rtc_wakealarm" ]; then
     log "RTC wakealarm present ($rtc_wakealarm) - the morning wake is available"
 else
     log "WARNING: no writable $rtc_wakealarm. A suspended panel would have NO"
-    log "WARNING: timed wake, only the power button. Consider NIGHT_SLEEP=observe"
-    log "WARNING: in /etc/wall-panel/wall.env."
+    log "WARNING: timed wake. Consider NIGHT_SLEEP=observe in /etc/wall-panel/wall.env."
 fi
 
 # -- 2. USB wakeup off on every device that can wake --------------------------
@@ -69,8 +68,10 @@ for w in "$usb_dir"/*/power/wakeup; do
 done
 log "USB wakeup off: turned off on $turned_off device(s), already off on $already_off"
 # Claim the policy only when it holds: one armed USB device is enough to end a
-# night suspend within seconds.
-if [ "$failed" -eq 0 ]; then
+# night suspend within seconds, and a tree with no flags at all checked nothing.
+if [ $((turned_off + already_off + failed)) -eq 0 ]; then
+    log "WARNING: no USB wakeup flag found under $usb_dir: the USB wake policy was not checked."
+elif [ "$failed" -eq 0 ]; then
     log "early wake: the power button only"
 else
     log "WARNING: $failed USB wakeup flag(s) could not be read or turned off. An armed"

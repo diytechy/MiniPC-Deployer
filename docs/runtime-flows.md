@@ -343,12 +343,14 @@ the specification names and restores what night sleep stopped.
 
 ```mermaid
 sequenceDiagram
-    %% Renders SR-181, SR-183, SR-184, SR-185, LLR-1624, LLR-1625, LLR-1631, LLR-1633, LLR-1635, LLR-1636, LLR-1637, LLR-1639
+    %% Renders SR-181, SR-183, SR-184, SR-185, LLR-1624, LLR-1625, LLR-1631, LLR-1633, LLR-1635, LLR-1636, LLR-1637, LLR-1639, LLR-1780, LLR-1781, LLR-1782
     participant S as panel shell (decider)
     participant H as root helper (sleep verb)
     participant A as wall_night_admission.py
     participant N as wall-sleep.sh night-sleep
     participant W as a wake arm (touch, sensor, power button)
+    participant K as systemd-sleep and kernel
+    participant F as wall-sleep-entered hook
     participant R as wall-sleep.sh resumed
     S->>H: sleep {} (dark, absent an hour, in the window)
     H->>A: clock, stamps, sensor read (1.5 s), screen, presence, holds (4 s in all)
@@ -379,8 +381,18 @@ sequenceDiagram
             N->>N: systemctl suspend --no-block; release
         end
     end
-    R->>R: after any resume: last-resume; screen per policy under the lock (left alone for a wake since the machine went to sleep, per the wall-sleep-entered hook)
-    R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
+    K->>F: pre: stamp sleep-entered, park eligible dark backlights at 1, log actual brightness and record count and devices
+    K->>K: attempt suspend
+    K->>F: post: compare suspend success count
+    alt success unconfirmed
+        F->>F: restore recorded devices still at 1 to 0, verify and remove marker
+    else successful suspend
+        F->>F: remove marker and leave the floor in place for the touch witness
+        K-->>R: suspend.target
+        R->>R: stamp last-resume and journal the level found
+        R->>R: screen per policy under the lock, lifting any remaining floor for a stamped wake
+        R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
+    end
 ```
 
 ### The office PC link v2: the panel's own presence out, the PC's screens in (SR-189..SR-196, LLR-1687, LLR-1690, LLR-1691, LLR-1692, LLR-1694, LLR-1695, LLR-1700..LLR-1709)

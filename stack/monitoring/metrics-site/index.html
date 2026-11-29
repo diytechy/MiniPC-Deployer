@@ -8,6 +8,9 @@
     data/snapshot-YYYYMMDD.jsonl     5-minute snapshots (.jsonl.gz after 7 days)
     raw/hr-YYYYMMDD.jsonl            the watch's raw heart-rate samples (UTC day)
     raw/sleep-YYYYMMDD.jsonl         the watch's raw sleep sessions (UTC day of the end)
+  The "AI meters" view reads the snapshots' `ai_meters` block: the AI usage
+  feeder's ledger, every meter it read whether the wall shows it or not
+  (HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 6; LLR-1776).
   No libraries, no network beyond this site: every chart is drawn here as SVG.
   One measure per chart (never two y-scales), one colour, a crosshair and a
   tooltip on hover, and every chart has its numbers in a table underneath.
@@ -116,6 +119,7 @@ th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--grid
     <button data-view="nightly" aria-pressed="true">Nightly</button>
     <button data-view="recent" aria-pressed="false">Recent</button>
     <button data-view="heart" aria-pressed="false">Heart rate</button>
+    <button data-view="ai" aria-pressed="false">AI meters</button>
   </nav>
   <div class="controls" id="controls"></div>
 </header>
@@ -438,7 +442,82 @@ async function heart() {
   await load();
 }
 
-const VIEWS = { nightly: nightly, recent: recent, heart: heart };
+// ── AI meters: the feeder's ledger, one row per meter, a week of history ────
+const AI_PROVIDERS = { claude: "Claude", claude2: "Claude 2", codex: "Codex", antigravity: "Antigravity Gemini",
+  antigravity3p: "Antigravity Claude+GPT", opencode: "OpenCode", gemini: "Gemini" };
+function aiWhen(iso) {
+  const ms = Date.parse(iso || "");
+  return isFinite(ms) ? new Date(ms).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : "-";
+}
+function aiTable(rows) {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.style.gridColumn = "1 / -1";
+  const h = document.createElement("h2");
+  h.textContent = "Every meter the hub reads";
+  card.appendChild(h);
+  const table = document.createElement("table");
+  const head = table.insertRow();
+  for (const t of ["Provider", "Meter", "Left", "Resets", "Read", "On the wall"]) {
+    const th = document.createElement("th");
+    th.textContent = t;
+    head.appendChild(th);
+  }
+  for (const m of rows) {
+    const tr = table.insertRow();
+    const cells = [AI_PROVIDERS[m.provider] || m.provider || "", m.label || m.id,
+      typeof m.left === "number" ? (Math.round(m.left * 10) / 10) + " %" + (m.badge ? "  " + m.badge : "") : "-",
+      aiWhen(m.resets_at), aiWhen(m.observed_at), m.wall ? "yes" : "no"];
+    for (const c of cells) tr.insertCell().textContent = c;
+  }
+  card.appendChild(table);
+  $("charts").appendChild(card);
+}
+async function ai() {
+  $("controls").innerHTML = "";
+  const to = Date.now(), from = to - 7 * DAY;
+  setStatus("loading 7 days of snapshots...");
+  const recs = (await daysBetween("data", "snapshot", from, to)).filter((r) => r.epoch * 1000 >= from)
+    .sort((a, b) => a.epoch - b.epoch);
+  const withLedger = recs.filter((r) => path(r, ["ai_meters", "ok"]));
+  const last = withLedger[withLedger.length - 1];
+  if (!last) {
+    setStatus("no AI meters in the last 7 days" + (recs.length ? " (" + (path(recs[recs.length - 1], ["ai_meters", "error"]) || "no ledger") + ")" : ""));
+    return;
+  }
+  setStatus("ledger written " + aiWhen(path(last, ["ai_meters", "written"])) + "; history from " + withLedger.length + " snapshots");
+  const rows = (path(last, ["ai_meters", "list"]) || []).slice().sort((a, b) =>
+    (b.wall - a.wall) || String(a.provider).localeCompare(String(b.provider)) || String(a.id).localeCompare(String(b.id)));
+  const box = $("now");
+  const shapes = path(last, ["ai_meters", "shapes"]) || [];
+  box.innerHTML = "<strong>Shape changes</strong>";
+  const ul = document.createElement("ul");
+  for (const s of shapes.slice().reverse()) {
+    const li = document.createElement("li");
+    li.textContent = "shape changed: " + (s.source || "?") + ", " + aiWhen(s.at) + ": " + (s.what || "");
+    ul.appendChild(li);
+  }
+  if (!shapes.length) ul.innerHTML = '<li><span class="ok">none noticed</span></li>';
+  box.appendChild(ul);
+  aiTable(rows);
+  const opts = { from: from, to: to, gap: 30 * 60000 };
+  for (const m of rows) {
+    // One point per distinct reading: a meter read every 5 minutes and one read
+    // hourly both draw their true history, not the snapshot cadence.
+    const seen = new Set();
+    const pts = [];
+    for (const r of withLedger) {
+      const row = (path(r, ["ai_meters", "list"]) || []).find((x) => x.id === m.id);
+      if (!row || typeof row.left !== "number" || seen.has(row.observed_at)) continue;
+      seen.add(row.observed_at);
+      const t = Date.parse(row.observed_at);
+      if (isFinite(t)) pts.push({ t: t, v: row.left });
+    }
+    chart((AI_PROVIDERS[m.provider] || m.provider) + ": " + (m.label || m.id) + " left", "%", pts, opts);
+  }
+}
+
+const VIEWS = { nightly: nightly, recent: recent, heart: heart, ai: ai };
 for (const b of document.querySelectorAll("nav button")) {
   b.addEventListener("click", () => {
     for (const o of document.querySelectorAll("nav button")) o.setAttribute("aria-pressed", String(o === b));

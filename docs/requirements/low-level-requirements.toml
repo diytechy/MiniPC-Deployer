@@ -4533,3 +4533,52 @@ detail = """--spin-seconds defaults to 10, accepts finite nonnegative seconds, a
 test_refs = "TC-2270;TC-2272"
 status = "Drafted"
 
+
+[design.LLR-1770]
+sr_refs = ["SR-021"]
+title = "The Codex 5-hour gauge behind the racetrack"
+detail = """parse_codex also returns ai-usage-codex-session from whichever of rateLimits.primary / rateLimits.secondary has windowDurationMins exactly 300 (a number, never a bool), primary first: usedPercent as consumed percent over a 300-minute window ending at resetsAt, both validated as for the weekly bucket. The gauge is optional (GaugeSpec optional=True, label "Codex 5h") and its id sorts after ai-usage-codex, so the panel keeps the weekly as the ring and uses the 5-hour figure only for the racetrack (HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 4). A plan with no 5-hour window posts no session gauge; an unusable 5-hour bucket is noted as a refusal for the shape watcher and never costs the weekly gauge."""
+test_refs = "TC-2280;TC-1960"
+status = "Drafted"
+
+[design.LLR-1771]
+sr_refs = ["SR-021"]
+title = "The banked-resets corner badge"
+detail = """The Codex weekly Reading carries badge "↺<n>" when rateLimitResetCredits.availableCount is a whole number n >= 1 (a bool, a float, a string or a negative is none; n above 99 is "↺99+"). build_gauge sends the optional wire field badge only with a stamped body and only when it is 1..8 runes (NagLight IF-012 v1.3); a stored reading re-posted after a failure, and the never-measured body, carry none. Spend (rateLimits.credits) is never a badge: its unit has not been observed (concept section 5)."""
+test_refs = "TC-2281"
+status = "Drafted"
+
+[design.LLR-1772]
+sr_refs = ["SR-021"]
+title = "OpenCode's rolling bucket, read for the ledger only"
+detail = """parse_opencode also returns ai-usage-opencode-rolling when usage.rolling has a trusted status (ok, rate-limited), a usable percent and either no resetsAt or one still ahead of now: consumed percent, the reset as window_end, and window_seconds None, because the endpoint names no length. No GaugeSpec has the key, so it is never posted to NagLight; it reaches the ledger (LLR-1774). An unusable rolling bucket is a noted refusal and costs the weekly and monthly gauges nothing; rolling alone is still "no usable bucket"."""
+test_refs = "TC-2282"
+status = "Drafted"
+
+[design.LLR-1773]
+sr_refs = ["SR-021"]
+title = "The shape watcher: one journal line when an answer changes shape"
+detail = """Each reader hands the answer it parses to note_shape (codex, both Claude accounts, Gemini, OpenCode, and the Antigravity collector's usage, whose per-bucket problems are noted as refusals). answer_shape keeps {path: JSON type} only, never a value (lists merge as path[], an element with a bucket-like string id as path[id]; at most 400 paths, 8 levels). Per source, the state file's __shapes__ entry (validated on load) remembers each path's types, the paths seen gone and the refusal reasons. The first sighting records silently. After that run_cycle adds one note "shape changed: <source>: ..." when a path that was only ever null turns non-null, a path takes a new type, a new path or bucket id appears, a seen path disappears (not when its parent is null this time; once until it returns), or a refusal reason (numbers and quoted text removed, anything from the first " (" dropped) is new. A null answer records no shape. The change also goes into the ledger's shape_changes list (last 20)."""
+test_refs = "TC-2284"
+status = "Drafted"
+
+[design.LLR-1774]
+sr_refs = ["SR-021"]
+title = "The ledger: every meter read, beside the state file"
+detail = """After each cycle run_cycle writes ledger.json in the state file's directory through open_for_write (the same allow-list guard: that path and its .tmp, inside StateDirectory=), atomically. It holds {"v":1, "written", "meters": {key: {source, provider, label, consumed, left, observed_at, resets_at?, window_seconds?, badge?, wall}}, "shape_changes"}: every Reading any source returned this cycle, posted or not; a meter not read this cycle keeps its last row; a meter whose source is no longer enabled is dropped. wall is true for the gauges the wall draws (Claude's session, weekly and F5, Codex weekly and 5h, Antigravity Gemini session and weekly). Percentages, times and names only; never a token. A ledger that cannot be written is a named failure after the gauges are posted. Nothing in it is posted to NagLight."""
+test_refs = "TC-2283"
+status = "Drafted"
+
+[design.LLR-1775]
+sr_refs = ["SR-081", "SR-197"]
+title = "The derived rings are the three-ring wall"
+detail = """derive_rings makes slots only for WALL_PROVIDERS = claude, codex, antigravity (the Owner, 2026-11-28: OpenCode off the wall, the rings in one column, and the Antigravity Claude+GPT pool not shown), in PROVIDER_ORDER, with unlisted "hide", so OpenCode, antigravity3p, claude2, gemini and any other provider a source posts derive no slot and stay off the wall while the feeder keeps reading them for the ledger. AI_USAGE_SOURCES=claude,codex,antigravity,opencode derives exactly {claude, mark claude}, {codex}, {antigravity, mark antigravity}. Claude never carries a pair badge. The feeder's WALL_PROVIDERS is the same tuple (asserted). Amends LLR-1121's slot list and LLR-1734's two Antigravity slots."""
+test_refs = "TC-2285;TC-1215;TC-2244"
+status = "Drafted"
+
+[design.LLR-1776]
+sr_refs = ["SR-122", "SR-124"]
+title = "The metrics log's AI meters block and page"
+detail = """Each 5-minute snapshot carries ai_meters: collect_ai_meters reads the feeder's ledger (--ai-ledger, default /var/lib/homehub-ai/ledger.json, at most 512 KiB) and compact_ai_ledger keeps per meter id, wall, source, provider, label, observed_at, resets_at, badge (strings cut to 64), left, consumed, window_seconds (finite numbers or null), at most 48 meters, and the last 5 shape changes. A missing, oversized or undecodable ledger is {"ok": false, "error"} and costs no other block. The metrics page's "AI meters" view shows the newest block's shape changes, one table row per meter (provider, meter, left with any badge, resets, read, on the wall) and a 7-day chart of what is left per meter, one point per distinct reading."""
+test_refs = "TC-2286"
+status = "Drafted"

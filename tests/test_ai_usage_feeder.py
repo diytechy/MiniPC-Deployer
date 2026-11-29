@@ -159,7 +159,8 @@ NOW_2026_11_20 = 1795224098
 
 def test_tc1960_parse_codex_reads_the_weekly_window_from_secondary():
     out = feeder.parse_codex(CODEX_RESULT_2026_11_20, NOW_2026_11_20)
-    assert set(out) == {"ai-usage-codex"}
+    # Since 2026-11-28 the 5-hour primary is its own gauge (TC-2280), never the weekly.
+    assert set(out) == {"ai-usage-codex", "ai-usage-codex-session"}
     reading = out["ai-usage-codex"]
     assert reading.percent == 11.0, "the 7-day bucket, not the 5-hour primary"
     assert reading.window_seconds == 10080 * 60
@@ -233,7 +234,12 @@ def test_parse_claude_one_null_bucket_is_not_a_source_failure_sr021():
 
 def test_parse_opencode_reads_named_windows_and_skips_rolling_sr021():
     out = feeder.parse_opencode(OPENCODE_BODY, NOW)
-    assert set(out) == {"ai-usage-opencode-weekly", "ai-usage-opencode-monthly"}
+    # `rolling` is read for the ledger only (TC-2282): no GaugeSpec has its key,
+    # so it is never posted, and it carries no window length.
+    assert set(out) == {"ai-usage-opencode-weekly", "ai-usage-opencode-monthly",
+                        "ai-usage-opencode-rolling"}
+    assert "ai-usage-opencode-rolling" not in {s.key for s in feeder.GAUGE_SPECS}
+    assert out["ai-usage-opencode-rolling"].window_seconds is None
     assert out["ai-usage-opencode-weekly"].percent == 58.0
     assert out["ai-usage-opencode-monthly"].percent == 89.0
 
@@ -816,7 +822,8 @@ def test_a_whole_cycle_writes_exactly_one_file_and_no_credential_sr021(tmp_path)
 
     after = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
     assert after == before, "the feeder touched something under HOME"
-    assert sorted(p.name for p in state.parent.iterdir()) == ["usage-state.json"]
+    # The ledger (TC-2283) is the one other file, beside the state, same guard.
+    assert sorted(p.name for p in state.parent.iterdir()) == ["ledger.json", "usage-state.json"]
 
     # And the one file it DID write must not have absorbed a token.
     written = state.read_text(encoding="utf-8")
@@ -830,8 +837,19 @@ def test_a_whole_cycle_writes_exactly_one_file_and_no_credential_sr021(tmp_path)
     for entry in schedule.values():
         assert set(entry) <= {"last_attempt", "next_due", "hold", "backoff", "last_outcome",
                               "auth_since", "auth_attempts", "ratelimit"}
+    # The shape watcher's memory (TC-2284) rides under its own reserved key and
+    # holds field paths, type words and value-free refusal reasons only.
+    shapes = stored.pop(feeder.SHAPES_KEY)
+    assert set(shapes) == {"codex", "claude", "opencode"}
+    for entry in shapes.values():
+        assert set(entry) == {"paths", "gone", "refusals"}
+        for kinds in entry["paths"].values():
+            assert set(kinds) <= {"null", "bool", "number", "string", "list", "object"}
     for entry in stored.values():
         assert set(entry) <= {"value", "observed_at", "window_end", "window_seconds"}
+    ledger = (state.parent / "ledger.json").read_text(encoding="utf-8")
+    for secret in ("CLAUDE-SECRET", "CODEX-SECRET", "OPENCODE-SECRET", "Bearer"):
+        assert secret not in ledger
 
 
 def test_read_secret_file_never_opens_a_credential_for_writing_sr021():

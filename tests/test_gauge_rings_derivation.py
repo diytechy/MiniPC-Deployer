@@ -3,8 +3,10 @@
 Implements tests: TC-1215 (order/badges vs the real renderer), TC-1216
 (ownership), TC-1217 (idempotence, source untouched, atomic, inode),
 TC-1218 (disabled / dropped source), TC-1219 (secrets), TC-2244 (one
-`antigravity` source -> three slots, 2026-11-22; two since 2026-11-28, TC-2247).
-Covers LLR-1121..LLR-1125, LLR-1734. Every contract is asserted against the OTHER side:
+`antigravity` source -> three slots, 2026-11-22; two since 2026-11-28, TC-2247),
+TC-2285 (the wall is Claude, Codex and Antigravity's Gemini pool only, the Owner's
+rulings of 2026-11-28: every other provider is left off by `unlisted: "hide"`).
+Covers LLR-1121..LLR-1125, LLR-1734, LLR-1775. Every contract is asserted against the OTHER side:
 the real normalizeGaugeRings and USAGE_PROVIDER_ORDER in OfficeWallNaglight.
 No FreeLLMAPI behaviour is asserted here (a later phase).
 """
@@ -85,13 +87,14 @@ def slots(block):
     return [(s["provider"], s.get("mark"), s.get("badge")) for s in block["slots"]]
 
 
+# TC-2285: only the wall's three providers become slots, so OpenCode, Gemini and
+# a second Claude account derive none, and Claude never carries a pair's "1".
 CASES = [
     ("codex,claude,opencode",
-     [("claude", "claude", None), ("codex", None, None), ("opencode", None, None)]),
+     [("claude", "claude", None), ("codex", None, None)]),
     ("claude,claude2,codex,gemini,opencode",
-     [("claude", "claude", "1"), ("claude2", "claude", "2"), ("codex", None, None),
-      ("gemini", None, None), ("opencode", None, None)]),
-    ("claude2", [("claude2", "claude", None)]),
+     [("claude", "claude", None), ("codex", None, None)]),
+    ("claude2", []),
 ]
 
 
@@ -112,22 +115,33 @@ def test_tc1215_order_marks_badges_and_non_lossy_round_trip(tmp_path, sources, e
 # list, so Claude has no "1"). The third, Argon, ring ("Ar" at its lower right) went
 # with Argon's pool on 2026-11-23 (TC-2247): its gauge is no longer posted, and a slot
 # for it would only ever have drawn a grey ring.
+# The Claude+GPT pool's slot left the wall on 2026-11-28 (TC-2285, "I don't need
+# to show the Antigravity based Claude / codex limit"): the source still posts both
+# pools, and only the Gemini pool is a slot.
 ANTIGRAVITY_SLOTS = [
     {"provider": "antigravity", "mark": "antigravity"},
-    {"provider": "antigravity3p", "mark": "antigravity", "subMarks": ["claude", "codex"]},
 ]
-FIVE_RINGS = ([{"provider": "claude", "mark": "claude"}, {"provider": "codex"}]
-              + ANTIGRAVITY_SLOTS + [{"provider": "opencode"}])
+THREE_RINGS = ([{"provider": "claude", "mark": "claude"}, {"provider": "codex"}]
+               + ANTIGRAVITY_SLOTS)
 
 
-def test_tc2244_one_antigravity_source_is_exactly_two_slots_in_layout_a_tc2247(tmp_path):
+def test_tc2244_one_antigravity_source_is_one_slot_on_the_three_ring_wall_tc2285(tmp_path):
     block = derived(tmp_path, "claude,codex,antigravity,opencode")
-    assert block["slots"] == FIVE_RINGS
+    assert block["slots"] == THREE_RINGS
     assert "antigravityargon" not in json.dumps(block)
+    assert "antigravity3p" not in json.dumps(block) and "opencode" not in json.dumps(block)
     assert block["unlisted"] == "hide" and block["derivedFrom"] == "AI_USAGE_SOURCES"
     result = normalise(block)
-    assert result["out"]["slots"] == FIVE_RINGS, "normalizeGaugeRings dropped or changed a slot"
+    assert result["out"]["slots"] == THREE_RINGS, "normalizeGaugeRings dropped or changed a slot"
     assert result["w"] == [], "renderer warned about the derived block"
+
+
+def test_tc2285_the_wall_providers_are_the_feeders():
+    """The ring derivation and the feeder's ledger agree on what the wall draws."""
+    feeder = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "feeder_wall_w3", ROOT / "stack/ai-usage/ai_usage_feeder.py"))
+    feeder.__spec__.loader.exec_module(feeder)
+    assert tuple(MODULE.WALL_PROVIDERS) == tuple(feeder.WALL_PROVIDERS) == ("claude", "codex", "antigravity")
 
 
 @pytest.mark.parametrize("sources", ["antigravity", "opencode,antigravity,codex,claude",
@@ -137,11 +151,9 @@ def test_tc2244_the_pools_follow_the_panels_order_wherever_the_source_is_listed(
     providers = [s["provider"] for s in block["slots"]]
     at = providers.index("antigravity")
     assert block["slots"][at:at + len(ANTIGRAVITY_SLOTS)] == ANTIGRAVITY_SLOTS
-    assert providers.count("antigravity3p") == 1 and "antigravityargon" not in providers
-    if "gemini" in providers:
-        assert providers.index("antigravity3p") < providers.index("gemini")
-    if "claude2" in providers:      # the pair still carries its badges; Antigravity's slots are unchanged
-        assert block["slots"][0] == {"provider": "claude", "mark": "claude", "badge": "1"}
+    assert at == len(providers) - 1, "Antigravity is the column's last ring"
+    assert set(providers) <= {"claude", "codex", "antigravity"}
+    assert "antigravity3p" not in providers and "antigravityargon" not in providers
     assert normalise(block)["w"] == []
 
 
@@ -256,9 +268,9 @@ def test_tc1218_not_enabled_is_byte_identical(tmp_path, enabled):
 
 
 def test_tc1218_dropped_source_leaves_the_slots(tmp_path):
-    env, source, dest = make(tmp_path, "codex,gemini")
-    assert "gemini" in [s["provider"] for s in run(env, source, dest)["gaugeRings"]["slots"]]
-    env.write_text(env.read_text().replace("codex,gemini", "codex"), encoding="utf-8")
+    env, source, dest = make(tmp_path, "codex,claude")
+    assert "claude" in [s["provider"] for s in run(env, source, dest)["gaugeRings"]["slots"]]
+    env.write_text(env.read_text().replace("codex,claude", "codex"), encoding="utf-8")
     assert [s["provider"] for s in run(env, source, dest)["gaugeRings"]["slots"]] == ["codex"]
 
 
@@ -318,16 +330,18 @@ def feeder_expected(value):
     return feeder.enabled_sources({} if value is None else {"AI_USAGE_SOURCES": value})
 
 
+# Expected slots are the WALL's providers among the sources (TC-2285): the default
+# list's OpenCode and a lone Gemini source derive no slot.
 TABLE = [
-    ("", ["claude", "codex", "opencode"]),                       # unset
-    ("AI_USAGE_SOURCES=\n", ["claude", "codex", "opencode"]),     # empty
-    ("AI_USAGE_SOURCES=\"\"\n", ["claude", "codex", "opencode"]),  # empty, quoted
-    ("AI_USAGE_SOURCES=   \n", ["claude", "codex", "opencode"]),  # unquoted whitespace: systemd trims
+    ("", ["claude", "codex"]),                       # unset
+    ("AI_USAGE_SOURCES=\n", ["claude", "codex"]),     # empty
+    ("AI_USAGE_SOURCES=\"\"\n", ["claude", "codex"]),  # empty, quoted
+    ("AI_USAGE_SOURCES=   \n", ["claude", "codex"]),  # unquoted whitespace: systemd trims
     ("AI_USAGE_SOURCES=\"   \"\n", []),                          # quoted whitespace
     ("AI_USAGE_SOURCES=,\n", []),                                # commas only
     ("AI_USAGE_SOURCES= , ,\n", []),
     ("AI_USAGE_SOURCES=codex,claude\n", ["claude", "codex"]),
-    ("AI_USAGE_SOURCES='gemini'\n", ["gemini"]),
+    ("AI_USAGE_SOURCES='gemini'\n", []),
 ]
 
 
@@ -346,7 +360,8 @@ def test_tc1215_every_derivable_block_follows_the_real_feeders_source_list(tmp_p
     if line:
         value = line.split("=", 1)[1].rstrip("\n")
         value = value[1:-1] if value[:1] in "\"'" and value[:1] else value.strip()
-    assert sorted(providers(dest)) == sorted(feeder_expected(value)), "renderer disagrees with the feeder"
+    wall = [n for n in feeder_expected(value) if n in MODULE.WALL_PROVIDERS]
+    assert sorted(providers(dest)) == sorted(wall), "renderer disagrees with the feeder"
 
 
 def test_tc1215_comment_lines_are_not_assignments_and_last_assignment_wins(tmp_path):

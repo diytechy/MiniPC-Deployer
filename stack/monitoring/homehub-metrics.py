@@ -27,7 +27,12 @@ TWO SUBCOMMANDS, TWO UNITS:
               panel      a short summary of the wall panel's telemetry, disk
                          check and freeze watchdog, pulled over the meeting
                          pull's own key and forced command (`status` verb);
-              smart      the NVMe's health log, once an hour.
+              smart      the NVMe's health log, once an hour;
+              ai_meters  the AI usage feeder's ledger: every meter it read, on
+                         the wall or not, with the shape changes it noticed
+                         (HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md
+                         section 6). Read from the feeder's own file; nothing
+                         is asked of a vendor here.
   daily     homehub-metrics-daily.timer, 10:00 and 14:05 America/Chicago,
             Persistent=true. One row per run in daily.jsonl for the night that
             ENDED this morning: every gauge with its observed_at and stale flag
@@ -65,7 +70,7 @@ summary [--hours N].
 Exit: 0 when the record was written (whatever it says); 1 when it could not be.
 
 Implements: SR-122, SR-123, SR-124, LLR-1321, LLR-1322, LLR-1323, LLR-1324,
-            LLR-1325, LLR-1326, LLR-1327, LLR-1328, LLR-1329, LLR-1332
+            LLR-1325, LLR-1326, LLR-1327, LLR-1328, LLR-1329, LLR-1332, LLR-1776
 """
 
 from __future__ import annotations
@@ -120,6 +125,11 @@ PANEL_TIMEOUT_SEC = 20
 PANEL_MAX_BYTES = 256 * 1024
 SMART_EVERY_SEC = 3600
 SMART_DEVICE = "/dev/nvme0"
+# The AI usage feeder's ledger, beside its state file (StateDirectory=homehub-ai).
+AI_LEDGER = "/var/lib/homehub-ai/ledger.json"
+AI_LEDGER_MAX_BYTES = 512 * 1024
+AI_METERS_MAX = 48
+AI_SHAPES_KEPT = 5
 
 # The daily row's schedule. The timer carries the same two times with the same
 # zone (asserted by the tests), so the code and the timer cannot disagree about
@@ -300,6 +310,48 @@ def collect_gauges(knobs: Dict[str, str], deadline: Deadline, fetch=fetch_today)
     if payload is None:
         return {"ok": False, "error": "/api/today: %s" % why}
     return compact_gauges(payload)
+
+
+# ── ai_meters: the AI usage feeder's ledger (LLR-1776) ─────────────────────
+
+AI_METER_TEXT = ("source", "provider", "label", "observed_at", "resets_at", "badge")
+AI_METER_NUMBERS = ("left", "consumed", "window_seconds")
+
+
+def compact_ai_ledger(doc: dict) -> dict:
+    """The ledger as one snapshot block: every meter's numbers, times and names,
+    bounded, and the last few shape changes. Pure. Implements: LLR-1776"""
+    meters = doc.get("meters") if isinstance(doc.get("meters"), dict) else {}
+    out = []
+    for key in sorted(meters)[:AI_METERS_MAX]:
+        row = meters[key]
+        if not isinstance(key, str) or not isinstance(row, dict):
+            continue
+        item = {"id": _short(key, 120), "wall": row.get("wall") is True}
+        for name in AI_METER_TEXT:
+            if isinstance(row.get(name), str):
+                item[name] = _short(row[name], 64)
+        for name in AI_METER_NUMBERS:
+            if name in row:
+                item[name] = _num(row.get(name), 2)
+        out.append(item)
+    shapes = []
+    for entry in (doc.get("shape_changes") if isinstance(doc.get("shape_changes"), list) else [])[-AI_SHAPES_KEPT:]:
+        if isinstance(entry, dict):
+            shapes.append({k: _short(entry.get(k), 200) for k in ("at", "source", "what")
+                           if isinstance(entry.get(k), str)})
+    return {"ok": True, "written": _short(doc.get("written"), 32), "list": out, "shapes": shapes}
+
+
+def collect_ai_meters(path: str) -> dict:
+    """Read the feeder's ledger. A missing file is not an error worth a line of
+    its own: the feeder may be off on this box. Implements: LLR-1776"""
+    if not os.path.exists(path):
+        return {"ok": False, "error": "no ledger (the AI usage feeder is off or has not run)"}
+    doc = _read_bounded_json(path, AI_LEDGER_MAX_BYTES, {})
+    if not doc:
+        return {"ok": False, "error": "ledger unreadable or over %d bytes" % AI_LEDGER_MAX_BYTES}
+    return compact_ai_ledger(doc)
 
 
 # ── host: the newest telemetry sample, memory, uptime (LLR-1323) ────────────
@@ -696,6 +748,7 @@ def build_snapshot(args, knobs: Dict[str, str], state: dict, now: float, deadlin
         return host
 
     record["gauges"] = guarded(lambda: collect_gauges(knobs, deadline, fetch))
+    record["ai_meters"] = guarded(lambda: collect_ai_meters(getattr(args, "ai_ledger", AI_LEDGER)))
     record["host"] = guarded(host_block)
     record["containers"] = guarded(lambda: collect_containers(deadline, run))
     record["units"] = guarded(lambda: collect_units(deadline, run))
@@ -1264,6 +1317,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--meetings-status", default=MEETINGS_STATUS)
     p.add_argument("--proc-root", default=os.environ.get("HOMEHUB_MONITOR_PROC_ROOT", "/proc"))
     p.add_argument("--raw-dir", default=os.environ.get("HOMEHUB_HEALTH_RAW_DIR", DEFAULT_RAW_DIR))
+    p.add_argument("--ai-ledger", default=os.environ.get("HOMEHUB_AI_LEDGER", AI_LEDGER))
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("snapshot", help="take one snapshot (what the 5-minute timer runs)")
     sub.add_parser("daily", help="write the daily row(s) now due (what the 10:00/14:05 timer runs)")

@@ -6,7 +6,7 @@ contents, because a rejected legacy input may still contain a secret.
 Also derives the panel's AI `gaugeRings` block from AI_USAGE_SOURCES (see
 README.md, "Derived AI rings"). The SOURCE file is never modified.
 Implements: SR-016, SR-017, SR-081, LLR-1121, LLR-1122, LLR-1123, LLR-1124, LLR-1125,
-LLR-1734.
+LLR-1734, LLR-1775.
 """
 from __future__ import annotations
 
@@ -53,6 +53,16 @@ PROVIDER_SLOT = {
     "antigravity": {"mark": "antigravity"},
     "antigravity3p": {"mark": "antigravity", "subMarks": ["claude", "codex"]},
 }
+
+# THE WALL IS THREE RINGS, AND ONLY THESE (the Owner, 2026-11-28: "OpenCode can be
+# dropped from display, then put Claude, Codex, and Antigravity all in a vertical
+# line", and "I don't need to show the Antigravity based Claude / codex limit";
+# HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 0). Every other
+# provider a source posts -- OpenCode, the Claude+GPT pool, a second Claude
+# account, Gemini -- is still read and kept in the feeder's ledger for the hub
+# metrics page, and is left off the wall by `unlisted: "hide"`. The feeder's
+# WALL_PROVIDERS says the same (asserted by test).
+WALL_PROVIDERS = ("claude", "codex", "antigravity")
 
 
 # The feeder is the authority on which sources run. Its enabled_sources() is
@@ -141,8 +151,11 @@ def source_providers(listed):
 def derive_rings(listed):
     """Build the gaugeRings block for usable source names (maybe an empty block).
 
-    Implements: SR-081, LLR-1121, LLR-1734"""
-    providers = source_providers(listed)
+    Only WALL_PROVIDERS become slots (LLR-1775), so a second Claude account is
+    never on the wall and Claude never carries the "1" of a pair.
+
+    Implements: SR-081, LLR-1121, LLR-1734, LLR-1775"""
+    providers = [n for n in source_providers(listed) if n in WALL_PROVIDERS]
     ordered = [n for n in PROVIDER_ORDER if n in providers]
     ordered += [n for n in providers if n not in PROVIDER_ORDER]
     paired = "claude" in ordered and "claude2" in ordered

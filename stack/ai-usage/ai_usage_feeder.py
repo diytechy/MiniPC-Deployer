@@ -177,6 +177,7 @@ GAUGE_DIRECTION = "down"    # ... and it falls to there from a full bar at the s
 # gauge should look like if it is ever seen at all.
 UNAVAILABLE_CONSUMED = GAUGE_MAX
 RUNE_LIMIT = 120            # id/label/icon/unit are capped in RUNES, not bytes.
+BADGE_RUNE_LIMIT = 8        # NagLight's cap on the corner badge (IF-012 v1.3).
 
 # NagLight's staleness horizons, by window kind. Kept here because the feeder's
 # cadence has to be chosen against them: a WEEKLY gauge goes stale after 24h, so
@@ -534,15 +535,22 @@ class Reading(object):
     `agy` up to a few minutes before this cycle -- and the gauge then carries
     that earlier instant, never `now`: restamping a five-minute-old number as
     current is the fabricated freshness `build_post` exists to prevent.
+
+    `badge` is the short corner text the panel draws beside the ring (HomeHub
+    docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 5), or None. Only the
+    Codex weekly reading carries one today: its banked resets as "\u21ba<count>".
+    It rides with THIS reading only: a stored reading re-posted after a failure
+    carries none, because a count from an earlier cycle is not today's count.
     """
 
-    __slots__ = ("percent", "window_end", "window_seconds", "observed_at")
+    __slots__ = ("percent", "window_end", "window_seconds", "observed_at", "badge")
 
-    def __init__(self, percent, window_end, window_seconds, observed_at=None):
+    def __init__(self, percent, window_end, window_seconds, observed_at=None, badge=None):
         self.percent = percent
         self.window_end = window_end            # epoch seconds, or None
         self.window_seconds = window_seconds    # window length, or None
         self.observed_at = observed_at          # epoch seconds, or None = this cycle
+        self.badge = badge                      # short corner text, or None
 
     def __repr__(self):
         return "Reading(percent=%r, window_end=%r, window_seconds=%r, observed_at=%r)" % (
@@ -645,7 +653,79 @@ def parse_codex(payload, now):
                else minutes)
     window_end, window_seconds = check_window(
         bucket.get("resetsAt"), seconds, now, "codex " + slot)
-    return {"ai-usage-codex": Reading(percent, window_end, window_seconds)}
+    out = {"ai-usage-codex": Reading(percent, window_end, window_seconds,
+                                     badge=codex_resets_badge(payload))}
+    session = codex_session_reading(limits, now)
+    if session is not None:
+        out["ai-usage-codex-session"] = session
+    return out
+
+
+# The 5-hour window the plan `plus` carries beside the weekly one (observed
+# 2026-11-20 in `primary`). It feeds the ring's racetrack (HomeHub
+# docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 4), never the ring.
+CODEX_SESSION_MINUTES = 5 * 60
+# The longest count the badge spells out; more is drawn as this many and "+".
+CODEX_RESETS_SHOWN = 99
+
+
+def codex_session_reading(limits, now):
+    """The 5-hour bucket of `rateLimits` as a Reading, or None. Never raises.
+
+    Contract:
+      Inputs:  limits: the `rateLimits` object; now: this cycle's clock.
+      Outputs: Reading for the first of primary, secondary whose
+               `windowDurationMins` is exactly CODEX_SESSION_MINUTES, or None
+               when neither is one or the one there is unusable. An unusable
+               5-hour bucket is noted as a refusal (`note_refusal`) for the
+               shape watcher and costs the weekly gauge nothing: the weekly
+               reading is the one the ring stands on.
+
+    Implements: LLR-1770
+    """
+    for slot in ("primary", "secondary"):
+        bucket = limits.get(slot)
+        if not isinstance(bucket, dict):
+            continue
+        minutes = bucket.get("windowDurationMins")
+        if not (isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
+                and minutes == CODEX_SESSION_MINUTES):
+            continue
+        try:
+            percent = check_percent(bucket.get("usedPercent"), "codex 5h " + slot)
+            window_end, window_seconds = check_window(
+                bucket.get("resetsAt"), minutes * 60, now, "codex 5h " + slot)
+        except SourceFailure as exc:
+            note_refusal(str(exc))
+            return None
+        return Reading(percent, window_end, window_seconds)
+    return None
+
+
+def codex_resets_badge(payload):
+    """The banked-resets corner badge for the Codex ring, or None. Never raises.
+
+    Contract:
+      Inputs:  payload: the `account/rateLimits/read` result.
+      Outputs: "\u21ba<n>" when `rateLimitResetCredits.availableCount` is a whole
+               number of 1 or more (n capped at CODEX_RESETS_SHOWN, with "+"
+               beyond); None for 0, absent, or anything that is not a whole
+               non-negative number (a bool is not a number).
+
+    The count is the vendor's own, observed as 0 on 2026-09-09 and 2 on
+    2026-11-28. Spend (`credits`) is NOT turned into a badge: its unit has not
+    been observed, and a dollar figure we cannot stand behind is the fiction
+    the feed contract forbids.
+
+    Implements: LLR-1771
+    """
+    banked = payload.get("rateLimitResetCredits") if isinstance(payload, dict) else None
+    count = banked.get("availableCount") if isinstance(banked, dict) else None
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        return None
+    if count > CODEX_RESETS_SHOWN:
+        return "\u21ba%d+" % CODEX_RESETS_SHOWN
+    return "\u21ba%d" % count
 
 
 # The one window length the "Codex weekly" gauge may show (LLR-1680).
@@ -963,7 +1043,45 @@ def parse_opencode(payload, now):
         out[key] = Reading(percent, window_end, window_seconds)
     if not out:
         raise SourceFailure("opencode: no usable bucket (%s)" % "; ".join(problems))
+    rolling = opencode_rolling_reading(usage.get(OPENCODE_ROLLING_FIELD), now)
+    if rolling is not None:
+        out[OPENCODE_ROLLING_KEY] = rolling
     return out
+
+
+# THE ROLLING BUCKET IS READ FOR THE LEDGER ONLY (HomeHub
+# docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 6). It names no window
+# length, so it is never a gauge (no GaugeSpec has this key, and run_cycle posts
+# by spec); the ledger keeps its percent and its reset time, and no length.
+OPENCODE_ROLLING_FIELD = "rolling"
+OPENCODE_ROLLING_KEY = "ai-usage-opencode-rolling"
+
+
+def opencode_rolling_reading(bucket, now):
+    """The `rolling` bucket as a ledger Reading (window length None), or None.
+
+    Contract:
+      Inputs:  bucket: `usage.rolling` as observed; now: this cycle's clock.
+      Outputs: Reading(consumed percent, reset epoch or None, None) when the
+               status is trusted, the percent usable and any reset still ahead;
+               None otherwise. Never raises: a refused rolling bucket is noted
+               for the shape watcher and costs the posted buckets nothing.
+
+    Implements: LLR-1772
+    """
+    if not isinstance(bucket, dict) or bucket.get("status") not in OPENCODE_TRUSTED_STATUSES:
+        return None
+    try:
+        percent = check_percent(bucket.get("percent"), "opencode rolling")
+        reset = bucket.get("resetsAt")
+        end = None if reset is None else parse_iso8601_utc(reset, "opencode rolling")
+    except SourceFailure as exc:
+        note_refusal(str(exc))
+        return None
+    if end is not None and end <= now:
+        note_refusal("opencode rolling: reset is not ahead of now")
+        return None
+    return Reading(percent, end, None)
 
 
 # ── Gemini: the quota call Gemini CLI's own `/stats` makes ──────────────────
@@ -1405,6 +1523,10 @@ def parse_antigravity_file(doc, now):
 
 GAUGE_SPECS = (
     GaugeSpec("ai-usage-codex", "Codex weekly", "🤖", "codex"),
+    # The racetrack's 5-hour figure (LLR-1770). Optional: only a plan with a
+    # 5-hour window carries it. Its id sorts AFTER the weekly one, so the panel
+    # keeps the weekly as the ring (the longest window is the ring).
+    GaugeSpec("ai-usage-codex-session", "Codex 5h", "🤖", "codex", optional=True),
     GaugeSpec("ai-usage-claude-session", "Claude session", "🧠", "claude"),
     GaugeSpec("ai-usage-claude-weekly", "Claude weekly", "🧠", "claude"),
     # The scoped per-model gauge shares Claude's icon, so the panel groups it
@@ -1455,13 +1577,18 @@ def gauge_specs(env):
         for spec in GAUGE_SPECS)
 
 
-def build_gauge(spec, value, observed_at, window_end, window_seconds):
+def build_gauge(spec, value, observed_at, window_end, window_seconds, badge=None):
     """Assemble one POST body in the exact shape /api/feed accepts.
 
     Contract:
       Inputs:  spec: GaugeSpec; value: float percent in 0..100;
                observed_at: epoch seconds when the value was TRUE, or None;
-               window_end/window_seconds: the vendor's window, or None/None.
+               window_end/window_seconds: the vendor's window, or None/None;
+               badge: the corner text (`Reading.badge`), or None. It is sent
+               only with a stamped reading and only when it is a string of 1 to
+               BADGE_RUNE_LIMIT runes; anything else is left off rather than
+               refused, because a badge is an extra and must never cost the
+               gauge (LLR-1771). NagLight before IF-012 v1.3 ignores the key.
       Outputs: dict ready to json-encode.
       Raises:  ValueError if this repo would emit a body the server must 400 -
                a non-finite value, a rune-oversize id/label/icon/unit, or a
@@ -1531,6 +1658,8 @@ def build_gauge(spec, value, observed_at, window_end, window_seconds):
         body["direction"] = GAUGE_DIRECTION
     if observed_at is not None:
         body["observed_at"] = rfc3339_utc(int(observed_at))
+        if isinstance(badge, str) and 1 <= len(badge) <= BADGE_RUNE_LIMIT:
+            body["badge"] = badge
     return body
 
 
@@ -2215,7 +2344,8 @@ def build_post(spec, reading, last, now, auth_confirmed=False):
     """
     if reading is not None:
         return build_gauge(spec, reading.percent, reading.stamp(now),
-                           reading.window_end, reading.window_seconds), True
+                           reading.window_end, reading.window_seconds,
+                           badge=getattr(reading, "badge", None)), True
     checked = None if auth_confirmed else validate_stored_reading(last, now)
     if checked is not None:
         return build_gauge(spec, checked["value"], checked["observed_at"],
@@ -2613,6 +2743,11 @@ def load_state(state_path, now):
             schedule = validate_schedule(entry, SOURCE_READERS, now)
             if schedule:
                 out[key] = schedule
+            continue
+        if key == SHAPES_KEY:
+            shapes = validate_shapes(entry)
+            if shapes:
+                out[key] = shapes
             continue
         checked = validate_stored_reading(entry, now)
         if checked is None:
@@ -3171,6 +3306,7 @@ def read_codex(env):
         raise SourceFailure("codex: no rateLimits answer within %ss" % timeout)
     if "error" in frame:
         raise codex_error_frame(frame)
+    note_shape(frame.get("result"))
     return parse_codex(frame.get("result"), cycle_now(env))
 
 
@@ -3200,6 +3336,7 @@ def _read_claude_account(env, name, credentials_knob, buckets, scoped_models):
         "User-Agent": "claude-code/" + version,
         "Accept": "application/json",
     }, int(env.get("AI_USAGE_TIMEOUT_SECONDS") or 30))
+    note_shape(body)
     return parse_claude(body, cycle_now(env), buckets, scoped_models, name)
 
 
@@ -3289,6 +3426,7 @@ def read_gemini(env):
         configured)
     quota = http_json(base + ":retrieveUserQuota", headers, timeout,
                       data={"project": project})
+    note_shape(quota)
     return parse_gemini_quota(quota, now, models)
 
 
@@ -3311,6 +3449,7 @@ def read_opencode(env):
         "Accept": "application/json",
         "User-Agent": env.get("AI_USAGE_AGENT") or "homehub-ai-usage/1",
     }, int(env.get("AI_USAGE_TIMEOUT_SECONDS") or 30))
+    note_shape(body)
     return parse_opencode(body, cycle_now(env))
 
 
@@ -3388,11 +3527,355 @@ def read_antigravity(env):
         raise SourceFailure("antigravity: the collector has written no reading at %s yet "
                             "(homehub-antigravity-usage.timer runs every %d min)"
                             % (path, ANTIGRAVITY_COLLECT_PERIOD_SECONDS // 60))
-    readings, problems = parse_antigravity_file(load_antigravity_file(path), now)
+    doc = load_antigravity_file(path)
+    note_shape(doc.get("usage") if isinstance(doc, dict) else doc)
+    readings, problems = parse_antigravity_file(doc, now)
+    for problem in problems:
+        note_refusal(problem)
     if problems:
         env.setdefault("_notes", []).append(
             "antigravity: gauge(s) unavailable this cycle: %s" % "; ".join(problems))
     return readings
+
+
+# ── The shape watcher and the ledger (HomeHub AI usage meters, 2026-11-28) ──
+#
+# BOTH OF THE WALL'S GREY RINGS IN NOVEMBER CAME FROM A CHANGE IN THE SHAPE OF
+# AN ANSWER THAT NOTHING REPORTED: Argon's bucket left agy's answer on
+# 2026-11-23, and on 2026-11-24 agy began sending a 1970 reset that the feeder
+# refused quietly. The shape watcher logs ONE journal line, once, when a source's
+# answer changes shape (HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md
+# section 7). It logs field names and types, NEVER values, and keeps what it has
+# seen in the state file so a restart does not log again. It builds no gauge.
+#
+# The ledger is everything the feeder read, posted or not, written to one file
+# beside the state (section 6) for the hub metrics page's "AI meters" list. It
+# is never posted to NagLight: NagLight caps a user at 32 gauges and cannot
+# delete one.
+
+SHAPES_KEY = "__shapes__"
+LEDGER_NAME = "ledger.json"
+# Bounds, so a vendor answer cannot grow the state file without limit.
+SHAPE_MAX_PATHS = 400
+SHAPE_MAX_DEPTH = 8
+SHAPE_MAX_REFUSALS = 50
+SHAPE_LOG_KEEP = 20
+SHAPE_LINE_ITEMS = 6
+# The providers the wall draws, in its order (the Owner, 2026-11-28: "Claude,
+# Codex, and Antigravity all in a vertical line"; Antigravity is its Gemini pool
+# alone). Everything else the feeder reads stays in the ledger. The ring
+# derivation (stack/panel-access/install-renderer-config.py WALL_PROVIDERS)
+# says the same, asserted by test.
+WALL_PROVIDERS = ("claude", "codex", "antigravity")
+_PROVIDER_ID = re.compile(r"^ai-usage-([a-z0-9]+)(?:-|$)")
+_BUCKET_ID = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+# Where a reader puts the shape of the answer it parsed and the readings it
+# refused, for the source being read right now (run_cycle sets a fresh dict
+# around each reader, exactly as it does `_RATE_LIMIT_SINK`).
+_SHAPE_SINK = contextvars.ContextVar("ai_usage_shape_sink", default=None)
+
+
+def _json_type(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "list"
+    if isinstance(value, dict):
+        return "object"
+    return "other"
+
+
+def answer_shape(payload):
+    """{field path: JSON type} for one decoded answer. Pure; no values kept.
+
+    Contract:
+      Inputs:  payload: any decoded JSON value.
+      Outputs: dict mapping a dotted path ("" is the root) to one of null,
+               bool, number, string, list, object. A list's elements share the
+               path "<list>[]", except that an element object carrying a string
+               `id` that looks like a bucket name is "<list>[<id>]", so a bucket
+               that appears or disappears is its own path (Argon's case).
+               At most SHAPE_MAX_PATHS paths, SHAPE_MAX_DEPTH levels deep.
+
+    Implements: LLR-1773
+    """
+    out = {}
+
+    def walk(value, path, depth):
+        if len(out) >= SHAPE_MAX_PATHS:
+            return
+        kind = _json_type(value)
+        if path in out and out[path] != kind:
+            # Two list elements disagree: keep the non-null one.
+            if out[path] == "null":
+                out[path] = kind
+        else:
+            out[path] = kind
+        if depth >= SHAPE_MAX_DEPTH:
+            return
+        if isinstance(value, dict):
+            for key in sorted(value, key=str):
+                walk(value[key], ("%s.%s" % (path, key)) if path else str(key), depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                bucket = item.get("id") if isinstance(item, dict) else None
+                name = bucket if isinstance(bucket, str) and _BUCKET_ID.match(bucket) else ""
+                walk(item, "%s[%s]" % (path, name), depth + 1)
+
+    walk(payload, "", 0)
+    return out
+
+
+def note_shape(payload):
+    """Hand the answer a reader is about to parse to the cycle's shape sink.
+
+    Only its SHAPE is kept (`answer_shape`); the payload itself is not held.
+    Outside a cycle (a test, a hand call) the sink is None and nothing happens.
+
+    Implements: LLR-1773
+    """
+    sink = _SHAPE_SINK.get()
+    # A null or absent answer has no shape to compare: it is a failure, and the
+    # failure is reported as one. Recording it would read as every field gone.
+    if sink is not None and isinstance(payload, (dict, list)):
+        sink["shape"] = answer_shape(payload)
+
+
+def refusal_reason(message):
+    """A refusal message with its values taken out, so the same reason with a
+    different number is the same reason. Pure.
+
+    Numbers become "#", quoted text becomes "'...'", and anything after the
+    first " (" -- where the feeder puts measured values -- is dropped.
+
+    Implements: LLR-1773
+    """
+    text = str(message).split(" (", 1)[0]
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", "'...'", text)
+    text = re.sub(r"\d+(?:\.\d+)?", "#", text)
+    return text.strip()[:160]
+
+
+def note_refusal(message):
+    """Record that a reading was refused, for the shape watcher. Never raises.
+
+    Implements: LLR-1773
+    """
+    sink = _SHAPE_SINK.get()
+    if sink is not None:
+        sink.setdefault("refusals", []).append(refusal_reason(message))
+
+
+def validate_shapes(entry):
+    """A stored SHAPES_KEY entry, cleaned, or None. Pure.
+
+    Kept: {source: {"paths": {path: [type, ...]}, "gone": [path, ...],
+    "refusals": [reason, ...]}} for known source names, with strings only and
+    the same bounds the watcher writes under.
+
+    Implements: LLR-1773
+    """
+    if not isinstance(entry, dict):
+        return None
+    out = {}
+    for source, seen in entry.items():
+        if source not in SOURCE_READERS or not isinstance(seen, dict):
+            continue
+        paths = seen.get("paths")
+        if not isinstance(paths, dict):
+            continue
+        clean = {}
+        for path, kinds in list(paths.items())[:SHAPE_MAX_PATHS]:
+            if isinstance(path, str) and isinstance(kinds, list):
+                kept = sorted(set(k for k in kinds if isinstance(k, str)))
+                if kept:
+                    clean[path] = kept
+        gone = [p for p in seen.get("gone") or [] if isinstance(p, str) and p in clean]
+        refusals = [r for r in seen.get("refusals") or [] if isinstance(r, str)]
+        out[source] = {"paths": clean, "gone": sorted(set(gone)),
+                       "refusals": refusals[-SHAPE_MAX_REFUSALS:]}
+    return out
+
+
+def _under_null(path, shape):
+    """True when an ancestor of `path` is in `shape` as null: the child is
+    missing because its parent is null this time, which is not a disappearance."""
+    probe = path
+    while True:
+        cut = max(probe.rfind("."), probe.rfind("["))
+        if cut <= 0:
+            return False
+        probe = probe[:cut]
+        if shape.get(probe) == "null":
+            return True
+
+
+def shape_changes(source, seen, shape, refusals):
+    """Compare this cycle's answer with what the source has shown before. Pure.
+
+    Contract:
+      Inputs:  source: the source name; seen: its stored entry (None the first
+               time); shape: `answer_shape` of this cycle's answer, or None when
+               the reader got no answer; refusals: this cycle's refusal reasons.
+      Outputs: (new stored entry, [change description]). The first time a
+               source is seen its shape is recorded with NO change reported,
+               so a deploy does not log every field of every answer.
+               A change is reported ONCE, for:
+                 * a field that has only ever been null becoming non-null;
+                 * a field taking a type it has never had;
+                 * a new field or bucket id;
+                 * a field or bucket that was present disappearing (not when
+                   its parent is null this time; reported again only after it
+                   has come back);
+                 * a refusal reason not refused before.
+               Descriptions name paths and types, never values.
+
+    Implements: LLR-1773
+    """
+    if seen is None:
+        entry = {"paths": {}, "gone": [], "refusals": []}
+        if shape is not None:
+            entry["paths"] = dict((p, [k]) for p, k in shape.items())
+        entry["refusals"] = sorted(set(refusals))[-SHAPE_MAX_REFUSALS:]
+        return entry, []
+    paths = dict((p, list(k)) for p, k in seen.get("paths", {}).items())
+    gone = set(seen.get("gone", []))
+    known_refusals = list(seen.get("refusals", []))
+    changes = []
+    if shape is not None:
+        appeared, turned, retyped, vanished = [], [], [], []
+        for path, kind in sorted(shape.items()):
+            if path not in paths:
+                if len(paths) < SHAPE_MAX_PATHS:
+                    appeared.append(path)
+                    paths[path] = [kind]
+                continue
+            gone.discard(path)
+            if kind in paths[path]:
+                continue
+            if paths[path] == ["null"]:
+                turned.append("%s null->%s" % (path, kind))
+            elif kind != "null":
+                retyped.append("%s %s->%s" % (path, "/".join(paths[path]), kind))
+            paths[path] = sorted(set(paths[path] + [kind]))
+        for path in sorted(paths):
+            if path not in shape and path not in gone and not _under_null(path, shape):
+                vanished.append(path)
+                gone.add(path)
+        for label, items in (("new", appeared), ("now set", turned),
+                             ("new type", retyped), ("gone", vanished)):
+            if items:
+                shown = ", ".join(items[:SHAPE_LINE_ITEMS])
+                more = len(items) - SHAPE_LINE_ITEMS
+                changes.append("%s %s%s" % (label, shown, " and %d more" % more if more > 0 else ""))
+    for reason in refusals:
+        if reason not in known_refusals:
+            changes.append("refused for a new reason: %s" % reason)
+            known_refusals.append(reason)
+    entry = {"paths": paths, "gone": sorted(gone),
+             "refusals": known_refusals[-SHAPE_MAX_REFUSALS:]}
+    return entry, changes
+
+
+def provider_of(key):
+    """The provider id inside a gauge key ("ai-usage-codex-session" -> "codex")."""
+    match = _PROVIDER_ID.match(key)
+    return match.group(1) if match else key
+
+
+def ledger_meter(key, source, label, reading, now):
+    """One ledger row for a Reading. Pure. Percentages and times only.
+
+    Implements: LLR-1774
+    """
+    row = {
+        "source": source,
+        "provider": provider_of(key),
+        "label": label,
+        "consumed": round(float(reading.percent), 2),
+        "left": round(GAUGE_MAX - float(reading.percent), 2),
+        "observed_at": rfc3339_utc(int(reading.stamp(now))),
+        "wall": key in WALL_GAUGE_KEYS,
+    }
+    if reading.window_end is not None:
+        row["resets_at"] = rfc3339_utc(int(reading.window_end))
+    if reading.window_seconds is not None:
+        row["window_seconds"] = int(reading.window_seconds)
+    if getattr(reading, "badge", None):
+        row["badge"] = reading.badge
+    return row
+
+
+# The gauges the wall actually draws: each wall provider's weekly ring and the
+# 5-hour figure behind its racetrack.
+WALL_GAUGE_KEYS = frozenset((
+    "ai-usage-claude-session", "ai-usage-claude-weekly", "ai-usage-claude-weekly-fable",
+    "ai-usage-codex", "ai-usage-codex-session",
+    "ai-usage-antigravity-session", "ai-usage-antigravity-weekly",
+))
+# Labels for meters that are read for the ledger and have no GaugeSpec.
+LEDGER_LABELS = {OPENCODE_ROLLING_KEY: "OpenCode rolling"}
+
+
+def load_ledger(path):
+    """The previous ledger's meters, or {}. Never raises."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, []
+    meters = data.get("meters") if isinstance(data.get("meters"), dict) else {}
+    log = data.get("shape_changes") if isinstance(data.get("shape_changes"), list) else []
+    return meters, [e for e in log if isinstance(e, dict)][-SHAPE_LOG_KEEP:]
+
+
+def build_ledger(previous, readings, labels, sources, active, now, shape_log):
+    """The new ledger document. Pure.
+
+    Contract:
+      Inputs:  previous: the last ledger's {key: row}; readings: this cycle's
+               {key: Reading} from every source read; labels: {key: label};
+               sources: {key: source name}; active: the enabled sources;
+               now: this cycle's clock; shape_log: the change list to keep.
+      Outputs: {"v": 1, "written": RFC3339, "meters": {key: row},
+               "shape_changes": [...]}. A meter read this cycle is replaced; one
+               not read keeps its last row (its `observed_at` says how old it
+               is); one whose source is no longer enabled is dropped.
+
+    Implements: LLR-1774
+    """
+    meters = {}
+    for key, row in previous.items():
+        if isinstance(row, dict) and row.get("source") in active:
+            meters[key] = row
+    for key, reading in readings.items():
+        if not isinstance(reading, Reading) or key not in sources:
+            continue
+        meters[key] = ledger_meter(key, sources[key], labels.get(key, key), reading, now)
+    return {"v": 1, "written": rfc3339_utc(int(now)),
+            "meters": dict(sorted(meters.items())),
+            "shape_changes": shape_log[-SHAPE_LOG_KEEP:]}
+
+
+def save_ledger(ledger, ledger_path, state_root):
+    """Write the ledger beside the state file, atomically, through the same
+    write guard as the state (`open_for_write`): only this one path and its
+    `.tmp` sibling inside the service's own StateDirectory.
+
+    Implements: LLR-1774
+    """
+    tmp = ledger_path + ".tmp"
+    with open_for_write(tmp, ledger_path, state_root) as handle:
+        json.dump(ledger, handle, indent=1, sort_keys=True)
+    os.replace(tmp, ledger_path)
 
 
 SOURCE_READERS = {
@@ -3529,6 +4012,8 @@ def run_cycle(env, now=None, readers=None, poster=None):
     schedule = dict((n, previous_schedule[n]) for n in active if n in previous_schedule)
 
     readings, failures = {}, []
+    reading_source = {}    # gauge key -> the source that read it (for the ledger)
+    watched = {}           # source -> what the shape watcher saw this cycle
     attempted, skipped = set(), set()
     pending = set()        # sources in a quiet expected state: not installed yet / login owed
     for name in active:
@@ -3545,9 +4030,13 @@ def run_cycle(env, now=None, readers=None, poster=None):
         observed = None
         sink = []
         token = _RATE_LIMIT_SINK.set(sink)
+        shape_sink = {}
+        shape_token = _SHAPE_SINK.set(shape_sink)
         try:
             got = readers[name](env)
             readings.update(got)
+            for key in got:
+                reading_source[key] = name
             stamps = [r.observed_at for r in got.values()
                       if isinstance(r, Reading) and r.observed_at is not None]
             observed = max(stamps) if stamps else None
@@ -3573,11 +4062,14 @@ def run_cycle(env, now=None, readers=None, poster=None):
         except SourceFailure as exc:
             outcome, observed = "failure", exc.observed_at
             failures.append("%s: %s" % (name, exc))
+            shape_sink.setdefault("refusals", []).append(refusal_reason(exc))
         except Exception as exc:               # a reader bug is a source failure
             outcome = "failure"
             failures.append("%s: unexpected %s" % (name, type(exc).__name__))
         finally:
             _RATE_LIMIT_SINK.reset(token)
+            _SHAPE_SINK.reset(shape_token)
+        watched[name] = shape_sink
         headers = {}
         for seen in sink:
             headers.update(seen)
@@ -3641,12 +4133,38 @@ def run_cycle(env, now=None, readers=None, poster=None):
             state[spec.key] = {"value": reading.percent, "observed_at": reading.stamp(now),
                                "window_end": reading.window_end,
                                "window_seconds": reading.window_seconds}
+    # THE SHAPE WATCHER (LLR-1773): one note per source whose answer changed
+    # shape, once; the seen shapes ride in the state file.
+    ledger_path = os.path.join(os.path.dirname(state_path) or ".", LEDGER_NAME)
+    previous_meters, shape_log = load_ledger(ledger_path)
+    shapes = dict((n, v) for n, v in (state.get(SHAPES_KEY) or {}).items() if n in active)
+    for name, seen in sorted(watched.items()):
+        entry, changes = shape_changes(name, shapes.get(name), seen.get("shape"),
+                                       seen.get("refusals", []))
+        shapes[name] = entry
+        if changes:
+            line = "shape changed: %s: %s" % (name, "; ".join(changes))
+            env.setdefault("_notes", []).append(line)
+            shape_log.append({"at": rfc3339_utc(now), "source": name, "what": "; ".join(changes)})
+    if shapes:
+        state[SHAPES_KEY] = shapes
+    else:
+        state.pop(SHAPES_KEY, None)
     try:
         save_state(state, state_path, state_root)
     except OSError as exc:
         # Including PermissionError from the write guard. The gauges are
         # already posted; losing the history is a named failure, not a crash.
         failures.append("state %s: %s" % (state_path, type(exc).__name__))
+    # THE LEDGER (LLR-1774): everything read this cycle, posted or not.
+    labels = dict((spec.key, spec.label) for spec in specs)
+    labels.update(LEDGER_LABELS)
+    try:
+        save_ledger(build_ledger(previous_meters, readings, labels, reading_source,
+                                 set(active), now, shape_log),
+                    ledger_path, state_root)
+    except (OSError, ValueError) as exc:
+        failures.append("ledger %s: %s" % (ledger_path, type(exc).__name__))
     return posted, failures
 
 

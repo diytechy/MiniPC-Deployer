@@ -911,6 +911,39 @@ starts on a box nobody asked.
 `--check` re-runs the identity and destination refusals and exits without
 touching a vendor or the tracker.
 
+
+## The AI usage meters wall: 5-hour track, badge, ledger, shape watcher (2026-11-28)
+
+The Owner's rulings of 2026-11-28 (HomeHub `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`,
+open-items A94) put three rings on the wall, Claude, Codex and Antigravity's Gemini
+pool, each the weekly limit with a 5-hour racetrack, and everything else in a list
+on the hub metrics page. The feeder's half:
+
+- **Codex 5h (`ai-usage-codex-session`, LLR-1770).** The 300-minute bucket the plan
+  `plus` carries (observed 2026-11-20 in `primary`) is posted as its own optional
+  gauge for the racetrack. It never reaches the weekly gauge, and a bad 5-hour
+  bucket costs the weekly nothing.
+- **Banked resets badge (LLR-1771).** The weekly Codex body carries `badge: "↺N"`
+  while `rateLimitResetCredits.availableCount` is 1 or more. Only a fresh reading
+  carries it. Spend is not a badge: the unit of `credits` has never been observed.
+  NagLight before the badge field ignores the key, so the order of deploys does not
+  matter.
+- **OpenCode rolling (LLR-1772).** Read for the ledger only, with its reset and no
+  length (the endpoint names none). Never posted.
+- **The ledger (LLR-1774).** `ledger.json` beside the state file
+  (`/var/lib/homehub-ai/ledger.json`), written each cycle through the same write
+  guard as the state: every meter read, posted or not, with what is left, when it
+  resets, when it was read and whether the wall shows it. The metrics snapshot
+  copies it every 5 minutes (`ai_meters`), and the metrics page's "AI meters" view
+  shows the rows and a week of history. Percentages, times and names only.
+- **The shape watcher (LLR-1773).** One journal line, once, when a source's answer
+  changes shape: a field that was always null becomes non-null, a field takes a new
+  type, a field or bucket id appears or disappears, or a reading is refused for a new
+  reason. It logs field names and types, never values; what it has seen is kept under
+  `__shapes__` in the state file, so a restart does not log again. The first cycle
+  after a deploy records each source's shape silently. Look for it with
+  `journalctl -u homehub-ai-usage | grep "shape changed"`.
+
 ## Known gaps
 
 * **Gemini** — built from the CLI's source, not an observed response; see "Not

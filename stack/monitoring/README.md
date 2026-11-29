@@ -193,8 +193,11 @@ and for debugging by the Owner and agents. **Record only: no alert, no action.**
   and skips unchanged files. Status remains in
   `/var/lib/homehub-metrics/copy-status.json` and each snapshot's `monitors.copy`.
 - **Charts:** `https://metrics.admin.<domain>/` (Caddy, behind the admin login,
-  `stack/monitoring/metrics-site/`): nightly rows, recent snapshots, and a night's
-  raw heart rate with its sleep sessions shaded. Static files only.
+  `stack/monitoring/metrics-site/`): nightly rows, recent snapshots, a night's
+  raw heart rate with its sleep sessions shaded, and "AI meters": every AI usage
+  meter the feeder read, on the wall or not, with a week of history and the shape
+  changes it noticed (each snapshot's `ai_meters`, copied from the feeder's
+  `/var/lib/homehub-ai/ledger.json`; LLR-1776). Static files only.
 
 **Production image / reinstall:** the generic `.env.example` leaves
 `HOMEHUB_METRICS_COPY_DIR` blank (archive off until configured) and defaults

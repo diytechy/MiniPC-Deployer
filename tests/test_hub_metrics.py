@@ -1101,3 +1101,65 @@ def test_tc1507_malformed_mount_device_is_a_skip(tmp_path, majmin):
     mounts[0]["majmin"] = majmin
     assert "mounted device" in hm.copy_target(knobs, mounts)[1]
     assert not Path(knobs["HOMEHUB_METRICS_COPY_DIR"]).exists()
+
+
+# ── TC-2286: the AI meters block, from the feeder's own ledger (LLR-1776) ──
+
+def _feeder_ledger(tmp_path):
+    """Run one REAL feeder cycle (codex + opencode, observed shapes) and return
+    the ledger path it wrote: the metrics side is checked against the other side."""
+    path = ROOT / "stack" / "ai-usage" / "ai_usage_feeder.py"
+    ai = _load("ai_usage_feeder_for_metrics", path)
+    now = 1795224098
+    codex = {"rateLimits": {"primary": {"usedPercent": 26, "windowDurationMins": 300, "resetsAt": 1795231170},
+                            "secondary": {"usedPercent": 11, "windowDurationMins": 10080, "resetsAt": 1795569253}},
+             "rateLimitResetCredits": {"availableCount": 2, "credits": []}}
+    opencode = {"usage": {
+        "rolling": {"status": "ok", "percent": 7, "resetsAt": "2026-11-21T03:00:00.000Z"},
+        "weekly": {"status": "ok", "percent": 58, "resetsAt": "2026-11-23T00:00:00.000Z"},
+        "monthly": {"status": "ok", "percent": 89, "resetsAt": "2026-12-10T00:11:19.000Z"}}}
+    state = tmp_path / "homehub-ai"
+    state.mkdir()
+    env = {"AI_USAGE_SOURCES": "codex,opencode", "AI_USAGE_STATE_FILE": str(state / "usage-state.json"),
+           "STATE_DIRECTORY": str(state), "_identity": "u", "_feed_url": "http://127.0.0.1:8787/api/feed"}
+    ai.run_cycle(env, now=now, poster=lambda *a: (True, "HTTP 200"), readers={
+        "codex": lambda e: ai.parse_codex(codex, now), "opencode": lambda e: ai.parse_opencode(opencode, now)})
+    return state / "ledger.json"
+
+
+def test_tc2286_the_snapshot_carries_every_meter_the_feeder_read(tmp_path):
+    block = hm.collect_ai_meters(str(_feeder_ledger(tmp_path)))
+    assert block["ok"] is True
+    rows = {m["id"]: m for m in block["list"]}
+    assert set(rows) == {"ai-usage-codex", "ai-usage-codex-session", "ai-usage-opencode-weekly",
+                         "ai-usage-opencode-monthly", "ai-usage-opencode-rolling"}
+    assert rows["ai-usage-codex"]["wall"] is True and rows["ai-usage-codex"]["badge"] == "↺2"
+    assert rows["ai-usage-codex"]["left"] == 89.0
+    assert rows["ai-usage-opencode-rolling"]["wall"] is False
+    assert rows["ai-usage-opencode-rolling"]["label"] == "OpenCode rolling"
+    assert block["shapes"] == []
+
+
+def test_tc2286_a_missing_oversized_or_odd_ledger_is_one_block_error(tmp_path):
+    assert hm.collect_ai_meters(str(tmp_path / "absent.json"))["ok"] is False
+    big = tmp_path / "big.json"
+    big.write_text(json.dumps({"meters": {"x": {"label": "y" * (hm.AI_LEDGER_MAX_BYTES + 10)}}}))
+    assert hm.collect_ai_meters(str(big))["ok"] is False
+    odd = tmp_path / "odd.json"
+    odd.write_text(json.dumps({"meters": {"ai-usage-x": {"left": "lots", "label": 5, "wall": "yes"},
+                                          "bad": "row"},
+                               "shape_changes": [{"at": "t", "source": "codex", "what": "new a"}, 7]}))
+    block = hm.collect_ai_meters(str(odd))
+    assert block["list"] == [{"id": "ai-usage-x", "wall": False, "left": None}]
+    assert block["shapes"] == [{"at": "t", "source": "codex", "what": "new a"}]
+
+
+def test_tc2286_build_snapshot_reads_the_ledger_named_by_its_argument(tmp_path):
+    ledger = _feeder_ledger(tmp_path)
+    block = hm.compact_ai_ledger(json.loads(ledger.read_text()))
+    assert len(block["list"]) == 5
+    page = (MON / "metrics-site" / "index.html").read_text(encoding="utf-8")
+    assert 'data-view="ai"' in page and '"ai_meters"' in page
+    parser = hm.build_parser()
+    assert parser.parse_args(["--ai-ledger", str(ledger), "snapshot"]).ai_ledger == str(ledger)
+    assert parser.parse_args(["snapshot"]).ai_ledger in (hm.AI_LEDGER, os.environ.get("HOMEHUB_AI_LEDGER"))

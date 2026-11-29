@@ -9318,3 +9318,73 @@ expected = """With --respawn, two terminated children return 1 and main requests
 automated = "Yes"
 status = "Drafted"
 
+
+[test.TC-2280]
+verifies = ["SR-021", "LLR-1770"]
+level = "Unit"
+method = "Run tests/test_ai_usage_meters.py -k tc2280."
+tier = "Smoke"
+parameters = """payload={2026-11-20 plus (primary 300 min, secondary 10080 min); primary null; primary usedPercent 101 or a bool; primary resetsAt past or null}"""
+expected = """The plus payload reads ai-usage-codex 11 % and ai-usage-codex-session 26 % over 18000 s ending at primary.resetsAt; no 5-hour window posts no session gauge; an unusable 5-hour bucket leaves only the weekly reading and reaches the shape watcher as a refusal; the session spec is optional, source codex, and sorts after ai-usage-codex."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2281]
+verifies = ["SR-021", "LLR-1771"]
+level = "Unit"
+method = "Run tests/test_ai_usage_meters.py -k tc2281."
+tier = "Smoke"
+parameters = """availableCount={2,1,99,150,0,-1,true,2.0,"2",null}; body={fresh, re-posted stored, never-measured, 9-rune badge}; credits={balance 12.40}"""
+expected = """2 -> "↺2", 1 -> "↺1", 99 -> "↺99", 150 -> "↺99+", every other value -> no badge; only the fresh stamped body carries badge; a re-posted stored reading, the never-measured body and a badge over 8 runes carry none; a credits balance never becomes a badge."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2282]
+verifies = ["SR-021", "LLR-1772"]
+level = "Unit"
+method = "Run tests/test_ai_usage_meters.py -k tc2282 and tests/test_ai_usage_feeder.py -k skips_rolling."
+tier = "Smoke"
+parameters = """rolling={ok 7 % resetting 2026-11-21T03:00Z; absent; unknown status; 120 %; reset in the past}; body={rolling alone}"""
+expected = """The rolling bucket reads 7 % with window_end at its reset and window_seconds None, under a key no GaugeSpec has; an unusable rolling bucket leaves exactly the weekly and monthly readings; rolling alone is a SourceFailure."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2283]
+verifies = ["SR-021", "LLR-1774"]
+level = "Unit"
+method = "Run tests/test_ai_usage_meters.py -k tc2283 and tests/test_ai_usage_feeder.py -k exactly_one_file."
+tier = "Smoke"
+parameters = """sources={codex,opencode; then opencode failing; then codex alone}; write={real; save_ledger refused}; guard={ledger inside and outside StateDirectory}"""
+expected = """One cycle writes ledger.json beside the state with five meters (codex weekly with wall true and badge, codex 5h wall true, opencode weekly and monthly wall false, opencode rolling labelled "OpenCode rolling" with no length), and posts no rolling gauge; a failed opencode read keeps its last rows; disabling opencode drops them; the write goes through open_for_write with the ledger as the owned path and the guard refuses a ledger outside the state directory; a refused write is a "ledger" failure and the gauges are still posted; no credential reaches the file."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2284]
+verifies = ["SR-021", "LLR-1773"]
+level = "Unit"
+method = "Run tests/test_ai_usage_meters.py -k tc2284 and tests/test_ai_usage_feeder.py -k exactly_one_file."
+tier = "Smoke"
+parameters = """change={first sighting; null field turning to an object; back to null; Argon's bucket gone; a new bucket id; a child of a null parent; a new refusal with numbers; the same reason with other numbers; a new field over a restart; a null answer; a corrupt stored entry}"""
+expected = """The first sighting reports nothing; null->object is reported once naming paths and types without the value; going back to null and repeats are silent; a vanished bucket is reported once as gone groups[].buckets[<id>] and a new id as new; a child of a now-null parent is not gone; a new refusal reason is reported once and the same reason with other numbers is not; run_cycle adds exactly one "shape changed: codex: new rateLimits.duetCredit..." note, records it in the ledger, and does not log it again in a new process; a null answer records no shape; a corrupt stored entry is cleaned on load; every reader calls note_shape."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2285]
+verifies = ["SR-081", "SR-197", "LLR-1775", "LLR-1121", "LLR-1734"]
+level = "Unit"
+method = "Run tests/test_gauge_rings_derivation.py (OWN_REPO pointing at the OfficeWallNaglight checkout so normalizeGaugeRings and USAGE_PROVIDER_ORDER run under node)."
+tier = "Smoke"
+parameters = """AI_USAGE_SOURCES={claude,codex,antigravity,opencode; codex,claude,opencode; claude,claude2,codex,gemini,opencode; claude2; gemini; unset}"""
+expected = """claude,codex,antigravity,opencode derives exactly claude (mark claude), codex, antigravity (mark antigravity), unlisted hide, with no antigravity3p, antigravityargon or opencode slot; claude2, gemini and opencode derive none and Claude carries no pair badge; the panel's normalizeGaugeRings keeps every slot with no warning; the renderer's WALL_PROVIDERS equals the feeder's."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2286]
+verifies = ["SR-122", "SR-124", "LLR-1776"]
+level = "Unit"
+method = "Run tests/test_hub_metrics.py -k tc2286 (one real feeder cycle writes the ledger the block reads)."
+tier = "Smoke"
+parameters = """ledger={written by a real codex+opencode cycle; absent; over 512 KiB; odd rows and shape entries}; argv={--ai-ledger PATH; default}"""
+expected = """The block carries all five meters with wall, badge, left and labels as the feeder wrote them and no shape changes; an absent or oversized ledger is ok false; odd rows are dropped or nulled and only well-formed shape entries are kept; --ai-ledger is honoured; the page has the ai view reading ai_meters."""
+automated = "Yes"
+status = "Drafted"

@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-28 (late) - The AI usage meters wall, hub half, on `claude_online`. Not deployed.**
+- **Why:** the Owner's rulings of 2026-11-28 (HomeHub `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`, open-items A94): three rings in one column (Claude, Codex, Antigravity's Gemini pool), each with a 5-hour racetrack and a corner badge; everything else in an "AI meters" list on the metrics page; a shape watcher. The look was signed off ("Looks right").
+- **What changed:** the feeder posts `ai-usage-codex-session` (LLR-1770) and a banked-resets `badge` on the Codex weekly body (LLR-1771), reads OpenCode's rolling bucket for the ledger only (LLR-1772), logs one "shape changed" line per new answer shape (LLR-1773) and writes `ledger.json` beside its state (LLR-1774); the ring derivation makes slots for Claude, Codex and Antigravity only (LLR-1775, so the Claude+GPT and OpenCode rings leave the wall); the metrics snapshot carries `ai_meters` and the page has an "AI meters" view (LLR-1776). Ids LLR-1770..1776, TC-2280..2286, all `Drafted`.
+- **Verification:** the AI usage, ring derivation and metrics suites: 789 passed (OfficeWallNaglight checked out beside it, so `normalizeGaugeRings` ran under node). `registry-integrity`, `derived-stage`, `reserved-ids`, `privacy` and `config-validate` pass; `doc-navigability` fails exactly as before this change (10 broken links, 10 orphans).
+- **Not proven:** nothing ran on the hub. The badge needs NagLight's `badge` field (NagLight `claude_online`) to reach the panel; before that NagLight ignores it. The shape watcher's first cycle records silently, so its first line will come from a real change.
+
 **2026-11-28 - `claude_online` integrates every branch and carries the ai-template `ae0d328` upgrade. Ready for a pull request to `main`; nothing deployed.**
 - **Why:** the Owner wants every branch pulled into one `claude_online` branch so everything deploys together, with the latest ai-template applied.
 - **Merged:** `media-arr-frigate-recovery-2026-11-28` and `antigravity-pools-2026-11-28` (the entries below that say "not merged" now refer to this branch). `msp430-amplifier-trigger` is not merged: it conflicts in 14 files with the LCUS-2 relay daemon, and SN-020 keeps the MSP430 implementation on its own preservation branch. That choice awaits the Owner.

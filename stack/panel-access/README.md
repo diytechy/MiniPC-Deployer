@@ -109,12 +109,18 @@ change reaches the wall only after the kiosk shell restarts.
   every served ring (the unmarked append default). Fix the offending line, then
   re-run the converge command below.
 - **Output.** `"gaugeRings": {"slots": [...], "unlisted": "hide", "derivedFrom":
-  "AI_USAGE_SOURCES"}`. Slot order is claude, claude2, codex, grok, gemini,
-  opencode, freellmapi, filtered to the sources the feeder runs (names the feeder
-  refuses never get this far; see Fail-safe). Names are de-duplicated. `claude`
-  and `claude2` carry `mark: "claude"`, and badges `"1"`/`"2"` only when both are
-  listed. `"hide"` makes the rings follow the sources exactly. FreeLLMAPI gets no
-  special handling here.
+  "AI_USAGE_SOURCES"}`. **The wall is three rings in one column: Claude, Codex,
+  Antigravity** (the Owner, 2026-11-28; HomeHub
+  `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`, LLR-1775). Only those providers
+  (`WALL_PROVIDERS`, the same tuple as the feeder's) become slots, filtered to the
+  sources the feeder runs (names the feeder refuses never get this far; see
+  Fail-safe), so `claude,codex,antigravity,opencode` derives `{claude, mark
+  claude}`, `{codex}`, `{antigravity, mark antigravity}`. OpenCode, the Antigravity
+  Claude+GPT pool (`antigravity3p`), a second Claude account and Gemini derive no
+  slot: the feeder still reads and posts them, `"hide"` keeps them off the wall,
+  and they are listed with every other meter on the hub metrics page's "AI meters"
+  view (the feeder's ledger). Names are de-duplicated. FreeLLMAPI gets no special
+  handling here.
 - **Authority.** The SOURCE file (`/opt/homehub/site/config.json`) is never
   modified. The destination is regenerated from source plus `.env` on every run
   (firstboot runs it on every boot). Everything else in the document is

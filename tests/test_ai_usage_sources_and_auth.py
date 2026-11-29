@@ -1596,7 +1596,7 @@ def test_a_whole_cycle_with_claude2_and_gemini_writes_only_the_state_file_sr067(
                                          "gemini": feeder.read_gemini}, NOW)
     assert failures == [], failures
     assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == snapshot
-    assert sorted(p.name for p in state_dir.iterdir()) == ["usage-state.json"]
+    assert sorted(p.name for p in state_dir.iterdir()) == ["ledger.json", "usage-state.json"]
     assert SENTINEL not in (state_dir / "usage-state.json").read_text(encoding="utf-8")
     assert "ai-usage-gemini-daily" in rec.by_id()
     assert "ai-usage-claude2-weekly" in rec.by_id()

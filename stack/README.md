@@ -93,7 +93,7 @@ stack/
       user-data / meta-data     graphical autoinstall: cage kiosk, Wi-Fi, no Docker
       wall.env.example          the panel's knobs (seeded to /etc/wall-panel/wall.env)
       wall-firstboot.{service,sh}  hardware-quirk fixes, netplan, sleep timers, autologin
-      wall-wakeprep.{service,sh}   per-boot ACPI/USB wake enablement (does not persist)
+      wall-wakeprep.{service,sh}   per-boot USB wake OFF (does not persist)
       wall-sleep.sh + wall-{sleep,wake}.service   the D-W4 nightly window
       wall-kiosk.sh             cage + the shell app, with a visible failure screen
       netplan-wifi.yaml.template   rendered to /etc/netplan/60-wall-wifi.yaml (0600)

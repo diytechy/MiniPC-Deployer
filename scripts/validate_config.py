@@ -199,10 +199,9 @@ def wall_knob_refs(paths):
         found += re.findall(r"\bREPLACE_WITH_([A-Z][A-Z0-9_]*)", text)
         if p.name == "wall-wakeprep.sh":
             # These paths are supplied by the caller for hermetic tests. The
-            # script reads only the two touchscreen IDs from wall.env.
+            # script reads nothing from wall.env.
             found = set(found) - {
-                "WALL_ENV_FILE", "WALL_WAKEPREP_USB_DIR",
-                "WALL_WAKEPREP_RTC_WAKEALARM", "WALL_WAKEPREP_ACPI_WAKEUP",
+                "WALL_WAKEPREP_USB_DIR", "WALL_WAKEPREP_RTC_WAKEALARM",
             }
         refs.update(n for n in found if is_wall_knob(n))
     return refs

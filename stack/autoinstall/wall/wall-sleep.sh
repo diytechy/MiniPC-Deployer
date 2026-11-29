@@ -39,11 +39,11 @@
 #
 # SLEEP_MODE=suspend (default, "L2"):
 #   start -> arm the RTC alarm for SLEEP_END, THEN suspend. Arming FIRST is the
-#            whole design: the morning wake must not depend on anyone nudging the
-#            mouse, and a failed USB wake must not leave the panel dark all day.
+#            whole design: the morning wake must not depend on anyone pressing
+#            the power button, the only other wake (USB wake is off, 2026-11-28).
 #            Cost: no LAN presence at all while asleep — no SSH, no remote fix,
 #            for the whole window. The RTC alarm is what bounds that worst case.
-#   end   -> the machine is already awake (the RTC did it, or a mouse did it
+#   end   -> the machine is already awake (the RTC did it, or the power button did it
 #            earlier); just restore the backlight in case an earlier `start` in
 #            backlight mode left it off, and log.
 #
@@ -831,8 +831,8 @@ suspend_now() {
             return 0
         fi
     else
-        log "SLEEP_RTC_WAKE=false — suspending with the USB mouse as the ONLY wake."
-        log "The internal touchscreen will NOT wake it from S3. This is a test mode."
+        log "SLEEP_RTC_WAKE=false — suspending with the power button as the ONLY wake."
+        log "USB wake is off (wall-wakeprep). This is a test mode."
     fi
     # THE LAST LOOK BEFORE S3, under the power lock. Everything above — the
     # policy read, arm_rtc — takes time, and the decision that got us here was

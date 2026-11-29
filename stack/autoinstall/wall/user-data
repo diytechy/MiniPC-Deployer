@@ -552,7 +552,7 @@ autoinstall:
 
     # ---- 5. First-boot + per-boot units --------------------------------------
     # wall-firstboot   — once: renders every config file the quirks need.
-    # wall-wakeprep    — EVERY boot: ACPI/USB wake enablement does not persist.
+    # wall-wakeprep    — EVERY boot: USB wake OFF (the flags do not persist).
     # wall-sleep/-wake — the D-W4 sleep window; their .timer files are RENDERED
     #                    by firstboot from SLEEP_START/SLEEP_END (systemd cannot
     #                    interpolate an env var into OnCalendar).

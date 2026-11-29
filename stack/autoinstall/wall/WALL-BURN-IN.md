@@ -99,12 +99,10 @@ cat /sys/class/input/event*/device/name
       out, and confirm it comes back on its own with nobody touching anything.
       This is the primary wake; if it is not reliable, nothing else about the
       sleep window is safe.
-- [ ] **Prove the USB mouse wakes it** (the manual/early wake). Then confirm the
-      thing everyone gets wrong: **tapping the touchscreen does NOT wake it from
-      S3.** That is expected — I2C-HID devices generally cannot be a system wake
-      source — and it is exactly why the mouse is required rather than optional.
-      Hang the mouse where a person will find it.
-- [ ] **Measure the S3 claim above instead of assuming it** (LLR-914, TC-914).
+- [ ] **Prove the power button wakes it** (the only early wake; the Owner,
+      2026-11-28). `wall-wakeprep` turns every USB device's wakeup off at boot,
+      so neither a USB mouse nor the touchscreen wakes it from S3, by design.
+- [ ] **Record the wake flags instead of assuming them** (LLR-914, TC-914).
       Run the read-only report and paste its whole output here, under the dated
       heading in "Measured hardware-wake facts" below:
       `sudo bash /opt/wall-panel/stack/autoinstall/wall/wall-touch-wakeup-report.sh`
@@ -125,11 +123,28 @@ cat /sys/class/input/event*/device/name
 
 ### Measured hardware-wake facts
 
-Not yet measured. Record here, with the date, the report output and the
-one-line answer to "is the touchscreen a hardware wake source on this
-hardware?". Until a dated entry exists, the S3 claim above is inherited belief.
-- [ ] Confirm `wall-wakeprep` re-armed everything after a reboot:
-      `journalctl -u wall-wakeprep -b` and `cat /proc/acpi/wakeup | grep XHC`.
+**2026-11-28, the office wall panel (kernel 6.8.0-151, `mem_sleep` deep), read
+from the journal and four test suspends:**
+
+- The touchscreen is **USB**, not I2C-HID: ELAN `04f3:222a` on bus 1 port 6,
+  with a `power/wakeup` flag.
+- With `wall-wakeprep` arming every USB device, **every one of 13 night
+  suspends (2026-11-24 to 11-28) ended 4-8 s after it began**, logged as
+  `resumed (other)`. The USB controller's PME GPE (`gpe6D`, XHC's `_PRW` 0x6D)
+  counted exactly one event per suspend. The 2026-11-27 change that turned off
+  only the touchscreen's wake did not help.
+- Test suspends with a 2-minute RTC alarm: Bluetooth and the card reader off,
+  still woke in 5 s; the hub off as well, in 10 s; **every USB wake off, held
+  until the alarm**; everything back on except the USB2 root hub `usb1`, **held
+  until the alarm** again. So `usb1`'s wake (wake on a root port's
+  connect or disconnect) was the cause; which device drops off is not known.
+- **The RTC alarm wakes this panel from S3**: both held suspends woke 2 s after
+  the alarm time, with the fixed RTC event's status set and `gpe6D` unchanged.
+- Not measured yet: the power button wake from S3.
+
+- [ ] Confirm `wall-wakeprep` turned USB wake off after a reboot:
+      `journalctl -u wall-wakeprep -b` (`USB wakeup off: ...`) and
+      `cat /sys/bus/usb/devices/usb1/power/wakeup` (expect `disabled`).
 - [ ] Decide and configure the **Uptime-Kuma push monitor's maintenance window**
       to match `SLEEP_START`/`SLEEP_END`. A suspended panel stops pushing, so an
       untaught monitor goes red every single night — and a nightly false alarm

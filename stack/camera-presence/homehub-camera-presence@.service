@@ -51,6 +51,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
+ReadOnlyPaths=-/srv/library/Private/PictureSorter/.picturesorter/exports/household-faces
 CPUAccounting=true
 CPUQuota=75%
 CPUQuotaPeriodSec=1s

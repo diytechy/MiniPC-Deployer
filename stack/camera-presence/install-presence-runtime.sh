@@ -17,8 +17,10 @@
 # python3.12-venv (ensurepip), which the hub did not have on 2026-11-09:
 # `apt-get install --no-install-recommends python3.12-venv python3-opencv`.
 #
-# THE MODELS are not in this repository; each file named in models.manifest.json
-# is checked against its sha256 before it is installed, and the detector checks
+# THE MODELS are not in this repository; each supplied file named in
+# models.manifest.json is checked against its sha256 before installation. The
+# treadmill's optional files are preserved when a body-only bundle is supplied.
+# The detector checks
 # again at every start. The venv is swapped in whole, never edited in place.
 set -euo pipefail
 
@@ -50,15 +52,27 @@ python3 -c 'import cv2' 2>/dev/null \
 
 install -d -m 0755 "$root"
 # ── the models: verify every one against the manifest before anything moves ──
-mapfile -t names < <(python3 -c 'import json,sys; print("\n".join(sorted(json.load(open(sys.argv[1]))["models"])))' \
-    "$here/models.manifest.json")
-for name in "${names[@]}"; do
-    want=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["models"][sys.argv[2]]["sha256"])' \
-        "$here/models.manifest.json" "$name")
-    [ -f "$models/$name" ] || fail "model $name is missing from $models"
-    got=$(sha256sum "$models/$name" | cut -d' ' -f1)
+names=()
+sources=()
+hashes=()
+while read -r name want optional; do
+    source="$models/$name"
+    if [ ! -f "$source" ] && [ "$optional" = yes ]; then
+        source="$root/models/$name"
+        [ -f "$source" ] || continue
+    fi
+    [ -f "$source" ] || fail "model $name is missing from $models"
+    got=$(sha256sum "$source" | cut -d' ' -f1)
     [ "$got" = "$want" ] || fail "model $name is not the pinned bytes"
-done
+    names+=("$name")
+    sources+=("$source")
+    hashes+=("$want")
+done < <(python3 -c '
+import json, sys
+for name, spec in sorted(json.load(open(sys.argv[1]))["models"].items()):
+    print(name, spec["sha256"], "yes" if spec.get("optional") else "no")
+' "$here/models.manifest.json")
+[ "${#names[@]}" -gt 0 ] || fail "model manifest contains no installable files"
 
 # ── the venv, built beside the live one and swapped in whole ──
 if [ -x "$root/venv/bin/python" ] && cmp -s "$wheelhouse/requirements.lock" "$root/requirements.lock" \
@@ -90,11 +104,10 @@ fi
 # the previous set comes back if the swap fails.
 stage=$(mktemp -d "$root/.models.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-for name in "${names[@]}"; do
-    install -m 0644 "$models/$name" "$stage/$name"
-    want=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["models"][sys.argv[2]]["sha256"])' \
-        "$here/models.manifest.json" "$name")
-    [ "$(sha256sum "$stage/$name" | cut -d' ' -f1)" = "$want" ] || fail "staged model $name is not the pinned bytes"
+for i in "${!names[@]}"; do
+    name=${names[i]}
+    install -m 0644 "${sources[i]}" "$stage/$name"
+    [ "$(sha256sum "$stage/$name" | cut -d' ' -f1)" = "${hashes[i]}" ] || fail "staged model $name is not the pinned bytes"
 done
 chmod 0755 "$stage"
 rm -rf "$root/models.previous"

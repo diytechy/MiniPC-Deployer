@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-28 — Treadmill presence and identity in local verification.**
+- **Gate:** G1. WI-245–249 add the shared deck keyframes, IF-081 deck reporting, private PictureSorter gallery reload, calibrated identity and operator-only NagLight feeding. The deployment template carries blank deck geometry. Self-enrolment and NagLight delivery default to off.
+- **Verification:** 113 camera-presence tests pass. The real pinned models load and produce the expected output shapes on a synthetic frame. The historical replay preserves all 329 baseline room transitions, confirms deck occupancy through five of six labelled walks and adds no presence in the labelled empty spans. The remaining walk loses presence during the infrared switch.
+- **Pending:** Timing, recognition and resource use on the hub require post-aim acceptance. The PictureSorter share and private stature and lighting calibration also require live proof.
+
 **2026-11-27 - Bounded Frigate NVR trial ready for review on `frigate-trial-2026-11-27`.**
 - **Gate:** G1. Added mount-gated `homehub-frigate.service` and `stack/frigate/homehub_frigate.py` (ext4 project 7108, `root:root` `0750`, POSIX ACLs stripped, mutual reservation with MediaArr 7107, RAM-only runtime `config.yml`, multi-relay `redact-run`, conditional `[ -c /dev/dri/renderD128 ]` override, `nvr.admin.<domain>` behind `admin-auth`).
 - **Pending:** Independent Hydrogen code review, local commit/merge, and Phase 0 live container verification of `ghcr.io/blakeblackshear/frigate:0.18.3`.

@@ -689,7 +689,7 @@ has 'backlight left lit' "$ROOT/out.log" "N8 ...and the summary says so"
 # the resume but BEFORE wall-resume.service starts; that wake is stamped before
 # the handler's own stamp and must still count. The boundary is when the
 # machine went to sleep (the wall-sleep-entered hook), not the handler's start.
-resume_case() {   # resume_case NAME ENTERED_AGO WAKE_AGO [PREVIOUS_RESUME_AGO]
+resume_case() {   # resume_case NAME ENTERED_AGO WAKE_AGO [PREVIOUS_RESUME_AGO] [LEVEL]
     scenario "n8-boundary-$1"
     local now
     now="$(uptime_s)"
@@ -697,12 +697,19 @@ resume_case() {   # resume_case NAME ENTERED_AGO WAKE_AGO [PREVIOUS_RESUME_AGO]
     printf '%s\n' "$(( now - $3 ))" > "$ROOT/run/wall-occupancy/wake-requested"
     printf '%s\n' "$(( now - $3 ))" > "$ROOT/run/wall-occupancy/last-wake"
     [ -n "${4:-}" ] && printf '%s\n' "$(( now - $4 ))" > "$ROOT/run/wall-occupancy/last-resume"
-    printf '45' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+    printf '%s' "${5:-45}" > "$ROOT/sys/class/backlight/intel_backlight/brightness"
     run resumed
 }
 resume_case early 10 2
 eq "45" "$(brightness)" "N8 a wake BEFORE the handler's stamp but after the machine slept leaves the screen lit"
 has 'backlight left lit' "$ROOT/out.log" "N8 ...and the summary says so"
+# TC-2293: the request may be stamped before its writer has lit the screen.
+resume_case floor 10 2 "" 1
+eq "60" "$(brightness)" "TC-2293 a pending wake lifts the floor to the remembered level"
+has 'backlight left lit (restored from resume floor for a wake after sleep began); amplifier ' "$ROOT/out.log" \
+    "TC-2293 the resume summary names the floor recovery and keeps the left lit prefix"
+resume_case zero 10 2 "" 0
+eq "0" "$(brightness)" "TC-2293 a pending wake at zero leaves brightness alone"
 resume_case before 10 20
 eq "0" "$(brightness)" "N8 a wake from before the machine slept does not: DISPLAY_OFF"
 resume_case stale 50 20 30
@@ -769,11 +776,15 @@ second="$ROOT/sys/class/backlight/second"
 mkdir "$second"
 printf '0\n' > "$second/brightness"
 printf '100\n' > "$second/max_brightness"
+printf '0\n' > "$DEVICE/actual_brightness"
+printf '1\n' > "$second/actual_brightness"
+chmod a-r "$second/actual_brightness"
 run_floor_hook pre
 eq "1" "$(brightness)" "TC-2290 pre floors a dark backlight"
 eq "1" "$(cat "$second/brightness")" "TC-2290 pre floors every dark backlight"
 eq "$(printf '7\n%s\n%s' "$DEVICE" "$second")" "$(cat "$MARKER" 2>/dev/null)" "TC-2290 marker records the count and every floored directory"
-has '^\[wall-sleep\] resume floor: .*intel_backlight.*0 -> 1' "$ROOT/hook.log" "TC-2290 pre journals the floor"
+has '^\[wall-sleep\] resume floor: .*intel_backlight 0 -> 1 before suspend (actual 0)$' "$ROOT/hook.log" "TC-2290 pre journals the floor and actual hardware readback"
+has '^\[wall-sleep\] resume floor: .*second 0 -> 1 before suspend (actual unknown)$' "$ROOT/hook.log" "TC-2290 pre journals unknown for unreadable actual brightness"
 eq "1" "$(find "$ROOT/run" -name '*resume-floor*' | wc -l)" "TC-2290 pre leaves only the committed marker"
 
 floor_scenario floor-lit

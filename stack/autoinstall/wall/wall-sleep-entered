@@ -21,7 +21,7 @@
 # PANEL_POWER_TEST_ROOT is the hermetic suite's seam, as in wall-sleep.sh;
 # systemd passes no environment.
 dir="${PANEL_POWER_TEST_ROOT:-}/run/wall-occupancy"
-# HomeHub's night report relies on this user brightness level.
+# Keep in sync with RESUME_FLOOR in wall-sleep.sh and HomeHub's night report.
 RESUME_FLOOR=1
 stats="${PANEL_POWER_TEST_ROOT:-}/sys/power/suspend_stats/success"
 backlights="${PANEL_POWER_TEST_ROOT:-}/sys/class/backlight"
@@ -101,7 +101,14 @@ park_floor() {
             return
         fi
         floored=true
-        floor_log "$device 0 -> $RESUME_FLOOR before suspend"
+        # A sysfs request of 1 can still map to the hardware minimum. The
+        # scaled hardware readback is diagnostic and never changes parking.
+        if [ -f "$device/actual_brightness" ] && actual=$(cat "$device/actual_brightness" 2>/dev/null); then
+            case "$actual" in ''|*[!0-9]*) actual=unknown ;; esac
+        else
+            actual=unknown
+        fi
+        floor_log "$device 0 -> $RESUME_FLOOR before suspend (actual $actual)"
     done
     if [ "$floored" = true ]; then
         if [ ! -d "$marker" ] && mv -f "$pending" "$marker" 2>/dev/null; then

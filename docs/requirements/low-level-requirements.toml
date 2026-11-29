@@ -4200,7 +4200,7 @@ status = "Drafted"
 [design.LLR-1639]
 sr_refs = ["SR-184"]
 title = "resumed: stamp, screen, amplifier, camera"
-detail = """last-resume first; the backlight under the lock (left alone for a wake at or after the resume; `off keep` with KEEP_AWAKE=true; on otherwise); the detector from amp-state (active or absent and enabled -> start and check); amp-state deleted; the camera polled up to RESUME_CAMERA_WAIT_S (60) with one wall-sensors restart; one summary line. The wake comparison uses resume_boundary (LLR-1646), not the handler's own start."""
+detail = """last-resume first; the backlight under the lock (preserve a wake since sleep entry, lifting a remaining nonzero resume floor per LLR-1782; `off keep` with KEEP_AWAKE=true; on otherwise); the detector from amp-state (active or absent and enabled -> start and check); amp-state deleted; the camera polled up to RESUME_CAMERA_WAIT_S (60) with one wall-sensors restart; one summary line. The wake comparison uses resume_boundary (LLR-1646), not the handler's own start."""
 test_refs = "TC-1914"
 status = "Drafted"
 
@@ -4586,7 +4586,7 @@ status = "Drafted"
 [design.LLR-1780]
 sr_refs = ["SR-184"]
 title = "Park dark backlights at user level 1 across suspend"
-detail = """After writing the existing sleep-entered stamp, the system-sleep hook requires a readable unsigned suspend success count. It writes 1 only to backlights at 0, checks readback, and atomically records the count and the devices verified at 1. A failed readback or marker publication is rolled back. At post, an unchanged, decreased or unreadable success count rolls the recorded devices still at 1 back to 0 with readback. An increased count leaves them alone to keep phantom touches from waking the display before wall-resume applies policy. The marker is removed and the hook always exits 0. Changes and failures are journalled."""
+detail = """After writing the existing sleep-entered stamp, the system-sleep hook requires a readable unsigned suspend success count. It writes 1 only to backlights at 0, checks readback, and atomically records the count and the devices verified at 1. A failed readback or marker publication is rolled back. At post, an unchanged, decreased or unreadable success count rolls the recorded devices still at 1 back to 0 with readback. An increased count leaves them alone to keep phantom touches from waking the display before wall-resume applies policy. The marker is removed and the hook always exits 0. Changes and failures are journalled. The successful pre-floor log includes actual_brightness, or unknown if the driver read fails. This observation never changes the decision."""
 test_refs = "TC-2290;TC-2291"
 status = "Drafted"
 
@@ -4595,4 +4595,11 @@ sr_refs = ["SR-184"]
 title = "Report the backlight level and maximum found on resume"
 detail = """Before the resume policy changes the screen, wall-resume journals one line, [wall-sleep] resume found the backlight at <level> of <max>, using the same backlight discovery as policy. Missing, unreadable or invalid fields read as unknown. The final resumed summary keeps its existing format."""
 test_refs = "TC-2292"
+status = "Drafted"
+
+[design.LLR-1782]
+sr_refs = ["SR-184"]
+title = "Keep the resume floor out of the saved level and completed wakes"
+detail = """A non-keep off saves only levels above the temporary resume floor. An on uses the maximum when the saved level is absent or at or below that floor. With a recent wake stamp, wall-resume under the power lock re-reads brightness and runs the same on operation if a nonzero level at or below the floor remains. It reports successful floor recovery as left lit and reports a failed write or readback in the existing backlight field."""
+test_refs = "TC-2293"
 status = "Drafted"

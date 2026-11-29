@@ -37,6 +37,6 @@ live-stage = DevStg-Reqs
 phase = (none)
 per-phase = (default)=DevStg-Below
 per-phase-live = (default)=DevStg-Reqs
-drafted = 1775
-fingerprint = sha256:53bbcd8596a110034fe813674c7c8fc0d630de793ea34bf4ad22ba9192d6cc2e
-# computed 2026-11-29 (as-of 0b964fe)
+drafted = 1777
+fingerprint = sha256:2e1e73e7aa9d2c24c4022b41471d1239b3c5a3a78897d30832e4639117973f29
+# computed 2026-11-29 (as-of 8f8ed66)

@@ -136,15 +136,23 @@ minimum, and the driver replaces that minimum with the maximum when eDP is
 enabled. The kernel enables the panel before userspace can darken it.
 
 The sleep hook now parks dark backlights at 1 before suspend and records the
-suspend success count and the devices. On a real resume the nonzero level
+suspend success count and the devices. Its log includes the driver's scaled
+hardware reading from `actual_brightness`. An actual 0 after requesting 1
+indicates the hardware minimum, which i915 can restore at full brightness.
+On a real resume the nonzero level
 lets the touch witness decline phantom contacts until the resume handler
 applies display policy. The handler journals the level it found. If the
 count fails to advance or cannot be read, the hook rolls back a device only
-if it still reads 1.
+if it still reads 1. Display-off keeps the saved user level when it sees the
+temporary floor. Wakes with a saved 0 or 1 use the panel maximum. A stamped
+wake still at the floor is recovered under the resume lock.
 
 **NOT proven on hardware:** the hardware minimum is at most 93, which is
 required for a user level of 1 to map above that minimum and restore as 1
-instead of 187. The visible brightness at 1, the hook's journal identifier
+instead of 187. Pre-suspend hardware readback is diagnostic. Survival
+still needs a night's journal showing
+`[wall-sleep] resume found the backlight at 1 of 187`.
+The visible brightness at 1, the hook's journal identifier
 (expected `systemd-sleep`), and the live failed-suspend rollback are unverified.
 
 ### Measured hardware-wake facts

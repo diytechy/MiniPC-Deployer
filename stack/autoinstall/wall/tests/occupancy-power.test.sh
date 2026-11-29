@@ -1225,6 +1225,25 @@ run touch-wake
 eq "0" "$?" "A26 a wake over a remembered 0 exits 0"
 eq "100" "$(brightness)" "A26 ...and lights the panel at max instead of restoring 0"
 
+# TC-2293: a display-off racing resume can see the temporary level 1.
+scenario a26-resume-floor
+write_env "SLEEP_MODE=backlight"
+mkdir -p "$ROOT/run/wall-occupancy"
+printf '1' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+printf '60' > "$ROOT/run/wall-occupancy/backlight.prev"
+run panel-display-off
+eq "60" "$(cat "$ROOT/run/wall-occupancy/backlight.prev")" "TC-2293 off at 1 preserves the remembered level"
+run touch-wake
+eq "60" "$(brightness)" "TC-2293 the next wake restores the real remembered level"
+
+scenario a26-remembered-floor
+write_env "SLEEP_MODE=backlight"
+mkdir -p "$ROOT/run/wall-occupancy"
+printf '0' > "$ROOT/sys/class/backlight/intel_backlight/brightness"
+printf '1' > "$ROOT/run/wall-occupancy/backlight.prev"
+run touch-wake
+eq "100" "$(brightness)" "TC-2293 a wake over a remembered 1 restores max"
+
 # ── A27 (TC-1328/LLR-1185): the power-button-wake arm (WSN-098) ─────────────
 # wall-power-button.service counted a first press and is showing the "press
 # again within 5 s" warning, which must be readable on a dark panel. On a dark

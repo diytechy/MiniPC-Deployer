@@ -343,7 +343,7 @@ the specification names and restores what night sleep stopped.
 
 ```mermaid
 sequenceDiagram
-    %% Renders SR-181, SR-183, SR-184, SR-185, LLR-1624, LLR-1625, LLR-1631, LLR-1633, LLR-1635, LLR-1636, LLR-1637, LLR-1639, LLR-1780, LLR-1781
+    %% Renders SR-181, SR-183, SR-184, SR-185, LLR-1624, LLR-1625, LLR-1631, LLR-1633, LLR-1635, LLR-1636, LLR-1637, LLR-1639, LLR-1780, LLR-1781, LLR-1782
     participant S as panel shell (decider)
     participant H as root helper (sleep verb)
     participant A as wall_night_admission.py
@@ -381,7 +381,7 @@ sequenceDiagram
             N->>N: systemctl suspend --no-block; release
         end
     end
-    K->>F: pre: stamp sleep-entered, park eligible dark backlights at 1 and record the count and devices
+    K->>F: pre: stamp sleep-entered, park eligible dark backlights at 1, log actual brightness and record count and devices
     K->>K: attempt suspend
     K->>F: post: compare suspend success count
     alt success unconfirmed
@@ -390,7 +390,7 @@ sequenceDiagram
         F->>F: remove marker and leave the floor in place for the touch witness
         K-->>R: suspend.target
         R->>R: stamp last-resume and journal the level found
-        R->>R: screen per policy under the lock, preserving a wake since sleep-entered
+        R->>R: screen per policy under the lock, lifting any remaining floor for a stamped wake
         R->>R: amplifier from amp-state; camera within 60 s or one wall-sensors restart; one summary line
     end
 ```

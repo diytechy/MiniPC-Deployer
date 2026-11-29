@@ -229,6 +229,8 @@ ABSENCE_STATE_DIR="${POWER_TEST_ROOT}/run/wall-occupancy"
 # later wake lit the panel at the maximum. /run is a tmpfs and the release
 # reboots, so the old /run/wall-backlight.prev needs no migration.
 BACKLIGHT_PREV="$ABSENCE_STATE_DIR/backlight.prev"
+# Keep in sync with RESUME_FLOOR in the wall-sleep-entered system-sleep hook.
+RESUME_FLOOR=1
 ABSENT_SINCE_FILE="$ABSENCE_STATE_DIR/absent-since"
 # ── the night sleep stamps (Sleep B; SR-181, LLR-1622) ───────────────────────
 # ONE CLOCK: every one of these holds boot-relative whole seconds from
@@ -566,6 +568,7 @@ power_button_hold_active() {
     [ "$now" -le "$until" ] && [ $((until - now)) -le "$POWER_BUTTON_HOLD_S" ]
 }
 
+# Implements: SR-184, LLR-1782
 backlight_set() {   # backlight_set off|on [keep]
     # `off keep` leaves the remembered level alone: after a resume the firmware
     # may have restored ANY level, and remembering that would replace the
@@ -586,23 +589,21 @@ backlight_set() {   # backlight_set off|on [keep]
             log "WARNING: Door stream broker could not be stopped — refusing to turn the display off."
             return 1
         fi
-        # Remember the level so `on` restores what the user actually had —
-        # but NOT when the panel is already dark. A second `off` reads the 0
-        # the first one wrote, and remembering it makes every later `on` write
-        # 0, read 0 back and report success to a dark panel. That ran all of
-        # the night of 2026-10-14: the 06:45 wake and every tap "lit" it at 0.
+        # An off request can see 0 after another off, or the temporary floor
+        # before resume applies policy. Saving either would make later wakes
+        # write a level too dark for the user, even with successful readback.
         cur="$(cat "$d/brightness" 2>/dev/null | tr -d '[:space:]')"
         [ -n "$cur" ] || cur="$max"
-        if [ "$cur" != "0" ] && [ "$keep" != keep ]; then
+        if [ "$cur" -gt "$RESUME_FLOOR" ] 2>/dev/null && [ "$keep" != keep ]; then
             mkdir -p "$(dirname "$BACKLIGHT_PREV")" 2>/dev/null || true
             printf '%s' "$cur" > "$BACKLIGHT_PREV" 2>/dev/null || true
         fi
         want=0
     else
         cur="$(cat "$BACKLIGHT_PREV" 2>/dev/null | tr -d '[:space:]')"
-        # 0 is off, never a level to restore. A remembered 0 (written before
-        # the guard above existed) falls back to max like a missing file.
-        case "$cur" in ''|0) cur="$max" ;; esac
+        # Old saved levels at or below the floor fall back to max, like an
+        # absent saved level. Only levels above the floor are wake targets.
+        [ "$cur" -gt "$RESUME_FLOOR" ] 2>/dev/null || cur="$max"
         want="$cur"
     fi
     if ! echo "$want" > "$d/brightness" 2>/dev/null; then
@@ -1406,9 +1407,9 @@ resume_boundary() {
     printf '%s' "$resume"
 }
 
-# Read one sysfs field for the HomeHub night report. An absent, unreadable
-# or malformed value is diagnostic-only and has a printable fallback.
-# Implements: SR-184, LLR-1781
+# Read a sysfs field as unsigned decimal. An absent, unreadable or malformed
+# value returns the printable sentinel unknown.
+# Implements: SR-184, LLR-1781, LLR-1782
 resume_backlight_value() {
     local value
     if [[ -f "$1" ]] && value="$(cat "$1" 2>/dev/null)" && [[ "$value" =~ ^[0-9]+$ ]]; then
@@ -1419,7 +1420,7 @@ resume_backlight_value() {
 }
 
 # `resumed`: section 6.2. After EVERY resume, whoever suspended.
-# Implements: SR-184, LLR-1639, LLR-1781
+# Implements: SR-184, LLR-1639, LLR-1781, LLR-1782
 run_resumed() {
     local previous resume boundary stamp policy backlight amp_record amp level device found maximum
     previous="$(read_stamp "$LAST_RESUME_FILE" || echo 0)"
@@ -1441,6 +1442,17 @@ run_resumed() {
         if { stamp="$(read_stamp "$WAKE_REQUESTED_FILE")" && [ "$stamp" -ge "$boundary" ]; } \
                 || { stamp="$(read_stamp "$WAKE_STAMP_FILE")" && [ "$stamp" -ge "$boundary" ]; }; then
             backlight="left lit (a wake landed after the machine went to sleep)"
+            # A stamped request can reach the lock before its wake writer.
+            # Re-read under the lock and lift a lingering floor for that wake.
+            if device="$(backlight_dir)" &&
+                    level="$(resume_backlight_value "$device/brightness")" &&
+                    [ "$level" -ge 1 ] 2>/dev/null && [ "$level" -le "$RESUME_FLOOR" ]; then
+                if backlight_set on; then
+                    backlight="left lit (restored from resume floor for a wake after sleep began)"
+                else
+                    backlight="NOT lit (could not restore from resume floor for a wake after sleep began)"
+                fi
+            fi
         elif [ "$policy" = "KEEP_AWAKE=true" ]; then
             # DISPLAY_OFF. Written whatever the screen shows: the firmware or
             # the driver may restore a level on resume. `keep` leaves the level

@@ -90,8 +90,11 @@ def test_wakeprep_warns_when_there_is_no_rtc_alarm(tmp_path):
     log = run_wakeprep(tmp_path)
     assert "WARNING: no writable wakealarm" in log
     assert "NO" in log and "timed wake" in log
-    # The early-wake claim comes only from the USB scan, after it (Sol review round 2).
+    # The early-wake claim comes only from the USB scan, after it (Sol review round 2):
+    # the RTC warning itself says nothing about the power button (round 3).
     assert log.index("timed wake") < log.index("early wake: the power button only")
+    rtc_warning = [line for line in log.splitlines() if "WARNING" in line]
+    assert rtc_warning and not any("power button" in line for line in rtc_warning)
     assert hub.read_bytes() == b"disabled\n"
 
 

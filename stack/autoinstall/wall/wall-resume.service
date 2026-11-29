@@ -3,7 +3,7 @@
 # docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 6.2).
 #
 # Runs after every resume, whoever started the suspend: the RTC at the morning
-# wake, a mouse at 01:00, the power button, a manual `systemctl suspend`, or the
+# wake, the power button at 01:00, a manual `systemctl suspend`, or the
 # legacy schedule (NIGHT_SLEEP=off). `wall-sleep.sh resumed`:
 #   1. writes /run/wall-occupancy/last-resume (uptime seconds) - the night
 #      sleep verb refuses `resumed-recently` for the absence minutes after it;

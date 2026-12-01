@@ -645,7 +645,7 @@ def test_password_characters_systemd_would_alter_are_refused(tmp_path, monkeypat
 
 # ── Round 5 : the materialiser's own quoting must be accepted ────────────────────
 
-MATERIALIZER = REPO.parent / "HomeHub" / "scripts" / "deploy" / "Materialize-Deploy.ps1"
+MATERIALIZER = Path(os.environ.get("HOMEHUB_REPO") or REPO.parent / "HomeHub") / "scripts" / "deploy" / "Materialize-Deploy.ps1"
 QUOTING_LINE = "if ($plain -match '\\s') { $plain = '\"' + $plain + '\"' }"
 
 

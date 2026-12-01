@@ -4603,3 +4603,10 @@ title = "Keep the resume floor out of the saved level and completed wakes"
 detail = """A non-keep off saves only levels above the temporary resume floor. An on uses the maximum when the saved level is absent or at or below that floor. With a recent wake stamp, wall-resume under the power lock re-reads brightness and runs the same on operation if a nonzero level at or below the floor remains. It reports successful floor recovery as left lit and reports a failed write or readback in the existing backlight field."""
 test_refs = "TC-2293"
 status = "Drafted"
+
+[design.LLR-1790]
+sr_refs = ["SR-017"]
+title = "Validate and render the wall kiosk's Door picture source"
+detail = """wall.env.example defaults WALL_DOOR_VIEW_SOURCE to broker and leaves WALL_DOOR_VIEW_HOST empty. wall-firstboot.sh accepts exactly broker or hub and a bare DNS name of up to 253 characters with labels up to 63 characters. Empty host is valid with broker. Numeric final labels that the WebSocket URL parser treats as an IPv4 address or alias are refused. An invalid value fails the step and renders broker. An invalid hostname is discarded. Firstboot renders both applied values into kiosk.env (0644). The existing kiosk reader exports them literally. OfficeWallNaglight WSN-134 owns playback and JPEG fallback."""
+test_refs = "TC-2300;TC-2301"
+status = "Drafted"

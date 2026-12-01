@@ -249,3 +249,57 @@ def test_touch_trial_is_commented_out_in_the_example_so_it_is_off_by_default():
     env_lines = (SCRIPT.parent / "wall.env.example").read_text(encoding="utf-8").split("\n")
     assert "# PANEL_TOUCH_ADAPTIVE_TRIAL=1" in env_lines
     assert not any(line.startswith("PANEL_TOUCH_ADAPTIVE_TRIAL=") for line in env_lines)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required to render kiosk.env")
+@pytest.mark.parametrize("source,host,wanted_source,wanted_host,fails", [
+    (None, None, "broker", "", False),
+    ("broker", "camera.example.test", "broker", "camera.example.test", False),
+    ("hub", "Camera.xn--example.3test", "hub", "Camera.xn--example.3test", False),
+    ("Hub", "camera.example.test", "broker", "camera.example.test", True),
+    ("", None, "broker", "", True),
+    ("hub", "", "broker", "", True),
+    ("hub", "https://camera.example.test", "broker", "", True),
+    ("hub", "camera.example.test:443", "broker", "", True),
+    ("hub", "camera.example.test/path", "broker", "", True),
+    ("hub", "operator@camera.example.test", "broker", "", True),
+    ("hub", "camera..example.test", "broker", "", True),
+    ("hub", "-camera.example.test", "broker", "", True),
+    ("hub", "camera.example.test.", "broker", "", True),
+    ("hub", "127.0.0.1", "broker", "", True),
+    ("hub", "0x7f000001", "broker", "", True),
+    ("hub", "a" * 64 + ".test", "broker", "", True),
+    ("hub", ".".join(["a" * 63] * 4), "broker", "", True),
+    ("broker", "camera.test\nINJECTED=1", "broker", "", True),
+])
+def test_tc2300_door_view_settings_are_validated_and_rendered(
+        tmp_path, source, host, wanted_source, wanted_host, fails):
+    text = (SCRIPT.parent / "wall-firstboot.sh").read_text(encoding="utf-8")
+    knobs = text.split("# BEGIN door-video-knobs\n", 1)[1].split("# END door-video-knobs", 1)[0]
+    start = text.index("KIOSK_ENV=/etc/wall-panel/kiosk.env")
+    end = text.index('chmod 0644 "$KIOSK_ENV"', start) + len('chmod 0644 "$KIOSK_ENV"')
+    block = text[start:end].replace("/etc/wall-panel/kiosk.env", "kiosk.env")
+    env = dict(os.environ)
+    for key, value in (("WALL_DOOR_VIEW_SOURCE", source), ("WALL_DOOR_VIEW_HOST", host)):
+        env.pop(key, None)
+        if value is not None:
+            env[key] = value
+    script = ('set -eo pipefail\nfail_step() { echo "FAIL: $*" >&2; }\n'
+              'ENV_FILE=/example/wall.env\n' + knobs + block)
+    done = subprocess.run(["bash", "-c", script], capture_output=True, encoding="utf-8",
+                          cwd=tmp_path, env=env, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert ("FAIL:" in done.stderr) == fails
+    kiosk = tmp_path / "kiosk.env"
+    lines = kiosk.read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("WALL_DOOR_VIEW_")] == [
+        "WALL_DOOR_VIEW_SOURCE=" + wanted_source, "WALL_DOOR_VIEW_HOST=" + wanted_host]
+    assert "INJECTED=1" not in lines
+    if os.name != "nt":
+        assert stat.S_IMODE(kiosk.stat().st_mode) == 0o644
+
+
+def test_tc2301_public_template_ships_on_the_broker_with_no_host():
+    text = (SCRIPT.parent / "wall.env.example").read_text(encoding="utf-8")
+    assert [line for line in text.splitlines() if line.startswith("WALL_DOOR_VIEW_")] == [
+        "WALL_DOOR_VIEW_SOURCE=broker", "WALL_DOOR_VIEW_HOST="]

@@ -140,6 +140,7 @@ ALLOWED_SITE_FILES = {
     "js/tracker.js",
     "js/views/audio-chrome.js",
     "js/views/bluetooth.js",
+    "js/views/door-video.js",
     "js/views/door.js",
     "js/views/frame.js",
     "js/views/gauges.js",

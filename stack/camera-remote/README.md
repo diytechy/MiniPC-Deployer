@@ -66,7 +66,7 @@ no relay).
     `format=nv12,hwupload` and `h264_vaapi` on `/dev/dri/renderD128`, MPEG-TS
     to stdout, which go2rtc reads as a pipe. Rate control is the encoder's
     default (the ruling). Two settings differ from the encoder's defaults, both
-    for joining a live stream: a keyframe every 2 s (`-g 20`; the default 120
+    for joining a live stream: a keyframe every 1 s (`-g 10`, since 2026-12-01; 2 s before; the default 120
     frames would make a viewer wait up to 12 s) and no B-frames (`-bf 0`).
     **Neither was part of the hub's measurement**; the shorter keyframe
     interval raises the bitrate somewhat.
@@ -292,7 +292,7 @@ Delivering the Caddyfile makes Caddy request a certificate for
 
 Anything on the hub: the VA-API encode inside this service (measured on the
 hub on 2026-11-12 in the same image, by hand, not through this code), the
-CPU of `always`, the bandwidth at `-g 20`, a phone's browser (MSE, the CSP,
+CPU of `always`, the bandwidth at `-g 10`, a phone's browser (MSE, the CSP,
 the browser's basic-auth prompt and its credentials sent on the websocket),
 the living room's streams through a real relay (and whether its main stream
 plays over MSE on the phone), the projection knobs on the real door, the

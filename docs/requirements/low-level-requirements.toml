@@ -3878,7 +3878,7 @@ status = "Drafted"
 [design.LLR-1577]
 sr_refs = ["SR-174"]
 title = "The straightened picture's FFmpeg"
-detail = """vertical_fov derives v_fov for square pixels: flat, the panel's formula (2 atan(tan(h/2) h/w)); cylindrical, 2 atan((h in radians / 2) h/w) (v360's cylindrical output: the angle across linear, the height tan(v/2)). flat_filter is fps=10, v360 with the projection (LLR-1589; the panel's at the defaults) and v_fov to four places, format=nv12,hwupload; flat_argv puts the vaapi device first, reads /config/door.ffconcat with the concat demuxer, maps video only, encodes h264_vaapi with -g 20 -bf 0 and no rate-control flag, writes MPEG-TS to stdout; flat_source refuses an argument holding whitespace or a quote (go2rtc splits on whitespace). The software encoder exists only for the lab, reachable by no verb or knob."""
+detail = """vertical_fov derives v_fov for square pixels: flat, the panel's formula (2 atan(tan(h/2) h/w)); cylindrical, 2 atan((h in radians / 2) h/w) (v360's cylindrical output: the angle across linear, the height tan(v/2)). flat_filter is fps=10, v360 with the projection (LLR-1589; the panel's at the defaults) and v_fov to four places, format=nv12,hwupload; flat_argv puts the vaapi device first, reads /config/door.ffconcat with the concat demuxer, maps video only, encodes h264_vaapi with -g 10 -bf 0 and no rate-control flag, writes MPEG-TS to stdout; flat_source refuses an argument holding whitespace or a quote (go2rtc splits on whitespace). The software encoder exists only for the lab, reachable by no verb or knob."""
 test_refs = "TC-1829;TC-1846"
 status = "Drafted"
 

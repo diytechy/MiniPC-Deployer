@@ -194,11 +194,13 @@ FLAT_FPS = 10
 # RATE CONTROL IS THE ENCODER'S DEFAULT, on purpose (the Owner, 2026-11-12
 # about 18:45: h264_vaapi at its default quality, no rate cap; measured on the
 # real door at evening light: 0.35 Mbit/s, plan 1.5). Two settings differ from
-# the encoder's defaults, both for joining a live stream: a keyframe every 2 s
+# the encoder's defaults, both for joining a live stream: a keyframe every 1 s
 # (h264_vaapi's default is 120 frames, 12 s at 10 fps, and a browser or the
 # panel joining starts at the next keyframe) and no B-frames. NOT part of that
 # measurement: the shorter keyframe interval raises the bitrate somewhat.
-FLAT_GOP = 2 * FLAT_FPS
+# 1 s since 2026-12-01 (the Owner: the panel's Door view now joins this stream
+# directly, WSN-134; the doorbell itself sends a keyframe every 1 s). Was 2 s.
+FLAT_GOP = FLAT_FPS
 # rtsp's socket timeout for the relay read, in microseconds: a relay that stops
 # sending ends FFmpeg, and go2rtc's producer with it, instead of hanging.
 FLAT_INPUT_TIMEOUT_US = 10 * 1000 * 1000

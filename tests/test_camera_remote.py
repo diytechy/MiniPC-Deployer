@@ -421,7 +421,7 @@ def test_tc1829_rate_control_is_the_encoders_default():
     argv = cr.flat_argv()
     for flag in ("-b:v", "-maxrate", "-bufsize", "-rc_mode", "-qp", "-global_quality", "-crf", "-q:v"):
         assert flag not in argv
-    assert argv[argv.index("-g") + 1] == "20" and argv[argv.index("-bf") + 1] == "0"
+    assert argv[argv.index("-g") + 1] == "10" and argv[argv.index("-bf") + 1] == "0"
 
 
 def test_tc1829_vertical_fov_matches_the_panels_formula():

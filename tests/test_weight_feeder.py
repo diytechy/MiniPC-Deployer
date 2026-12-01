@@ -2161,7 +2161,7 @@ def test_the_knobs_are_declared_where_deploy_reads_them():
              "WEIGHT_STATE_FILE", "WEIGHT_TIMEOUT_SECONDS"]
     for knob in knobs:
         assert "\n%s=" % knob in env_example, "%s is not in .env.example" % knob
-    schema = REPO.parent / "HomeHub" / "scripts" / "deploy" / "FieldSchema.psd1"
+    schema = Path(os.environ.get("HOMEHUB_REPO") or REPO.parent / "HomeHub") / "scripts" / "deploy" / "FieldSchema.psd1"
     if not schema.exists():
         pytest.skip("HomeHub is not checked out beside this repo")
     text = schema.read_text(encoding="utf-8-sig")
@@ -2213,7 +2213,7 @@ def test_no_goal_shaped_knob_is_declared_anywhere_deploy_reads_sr022():
     location knobs to `170` and proves that still yields no goal.
     """
     files = [REPO / "stack" / ".env.example"]
-    schema = REPO.parent / "HomeHub" / "scripts" / "deploy" / "FieldSchema.psd1"
+    schema = Path(os.environ.get("HOMEHUB_REPO") or REPO.parent / "HomeHub") / "scripts" / "deploy" / "FieldSchema.psd1"
     if schema.exists():
         files.append(schema)
     banned = ("WEIGHT_GOAL", "WEIGHT_TARGET", "GOAL_WEIGHT", "TARGET_WEIGHT")
@@ -3514,7 +3514,7 @@ def test_no_hub_knob_can_turn_the_check_off_on_or_off_sr022():
     from their phone.
     """
     files = [REPO / "stack" / ".env.example"]
-    schema = REPO.parent / "HomeHub" / "scripts" / "deploy" / "FieldSchema.psd1"
+    schema = Path(os.environ.get("HOMEHUB_REPO") or REPO.parent / "HomeHub") / "scripts" / "deploy" / "FieldSchema.psd1"
     if schema.exists():
         files.append(schema)
     for path in files:

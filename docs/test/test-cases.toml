@@ -9428,3 +9428,23 @@ parameters = """off at 1 with a real saved level; on with a saved 1; recent wake
 expected = """Off at 1 preserves the real saved value and the next wake applies it. A previously saved 1 yields max. Under the resume lock, a stamped wake lifts a nonzero floor and the summary retains the left lit prefix. A stamped wake at 0 leaves the backlight unchanged."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2300]
+verifies = ["SR-017", "LLR-1790"]
+level = "Unit"
+method = "Run the real wall-firstboot validation and kiosk.env render blocks through Bash with fixture settings."
+tier = "Smoke"
+parameters = """unset, exact and invalid source; empty, valid, URL, numeric and malformed hostname; label and overall length bounds"""
+expected = """Valid inputs render literally. Unset inputs render broker and empty host. Invalid settings report a firstboot failure and render broker. Invalid host text is absent from the output. The file mode is 0644."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2301]
+verifies = ["SR-017", "LLR-1790"]
+level = "Unit"
+method = "Read the public wall.env.example."
+tier = "Smoke"
+parameters = """Door picture template settings"""
+expected = """Exactly one source defaults to broker and exactly one hostname defaults to empty."""
+automated = "Yes"
+status = "Drafted"

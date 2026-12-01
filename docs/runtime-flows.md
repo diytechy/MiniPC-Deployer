@@ -1449,3 +1449,20 @@ sequenceDiagram
     M->>N: -o br-+ does not match, mark kept
     N->>L: MASQUERADE to the hub's LAN address (unchanged)
 ```
+
+### Rendering the kiosk's Door picture source (SR-017, LLR-1790)
+
+```mermaid
+sequenceDiagram
+    participant C as wall.env
+    participant F as wall-firstboot.sh
+    participant E as kiosk.env
+    participant K as wall-kiosk.sh
+    C->>F: WALL_DOOR_VIEW_SOURCE and WALL_DOOR_VIEW_HOST
+    F->>F: Validate source enum and bare DNS hostname (LLR-1790)
+    opt Invalid settings
+        F->>F: Record failed step and choose broker
+    end
+    F->>E: Render applied values in mode 0644
+    E->>K: Export the two values literally at kiosk start
+```

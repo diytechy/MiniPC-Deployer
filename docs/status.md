@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-01 — Door video configuration on `door-mse-2026-12-01`. Stage `DevStg-Reqs`, LLR-1790 and TC-2300..2301 Drafted.**
+- **Built:** firstboot validates the two Door picture settings and renders them into `kiosk.env`. The shipped source is `broker`. The paired site inventory includes the new OfficeWallNaglight video player (WSN-134). HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md` records the plan.
+- **Verified:** full Python 3.12 suite on Windows passed 7,778, failed 8 and skipped 303. The Door settings and paired inventory passed. The eight failures cover the unchanged camera Caddy rules (two), hub monitoring's `HOMEHUB_AI_LEDGER` example, Codex gauge parity, Windows metrics path separators, MyAir retry counting and the MediaArr and Frigate permissions doubles (two). Firstboot syntax and configuration validation passed.
+- **Pending:** coordinator review and hardware acceptance before switching the panel to `hub`.
+
 **2026-11-30 — Treadmill presence and identity merged into `claude_online`. Stage `DevStg-Reqs`.**
 - WI-245–249 add the shared deck keyframes, IF-081 deck reporting, private PictureSorter gallery reload, calibrated identity and operator-only NagLight feeding. The deployment template carries blank deck geometry. Self-enrolment and NagLight delivery default to off.
 - In the 2026-11-28 verification, 113 camera-presence tests passed. The real pinned models load and produce the expected output shapes on a synthetic frame. The historical replay preserves all 329 baseline room transitions, confirms deck occupancy through five of six labelled walks and adds no presence in the labelled empty spans. The remaining walk loses presence during the infrared switch.

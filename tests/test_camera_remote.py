@@ -426,7 +426,7 @@ def test_tc1829_rate_control_is_the_encoders_default():
 
 def test_tc1829_vertical_fov_matches_the_panels_formula():
     assert abs(cr.vertical_fov(960, 540, 110) - 77.5521) < 1e-4
-    panel = ROOT.parent / "OfficeWallNaglight" / "doorstream" / "service.py"
+    panel = Path(os.environ.get("OWN_REPO") or ROOT.parent / "OfficeWallNaglight") / "doorstream" / "service.py"
     if not panel.exists():
         pytest.skip("OfficeWallNaglight is not beside this repo")
     text = panel.read_text(encoding="utf-8")

@@ -57,4 +57,6 @@ truth for what each id means.
 | 2026-11-28 | The AI usage meters wall, hub half: the Codex 5-hour gauge and banked-resets badge, OpenCode's rolling bucket for the ledger, the ledger file, the shape watcher, the three-ring derivation, the metrics log's AI meters block and page (branch `claude_online`; HomeHub `docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md`, open-items A94; the panel half is OfficeWallNaglight's, the badge field NagLight's). Starts above the alsaloop range (LLR-1760..1769, TC-2270..2279) | LLR-1770..1779; TC-2280..2289 (used: LLR-1770..1776, TC-2280..2286; LLR-1121, LLR-1734, TC-1215, TC-1960 and TC-2244 amended in their tests; no new SR - SR-021, SR-081, SR-122, SR-124 and SR-197 cover it) |
 | 2026-11-29 | Park dark backlights across suspend and journal the restored level (branch `resume-backlight-floor-2026-11-29`; SR-184). | LLR-1780..1789; TC-2290..2299 (used: LLR-1780..1782, TC-2290..2293) |
 
+| 2026-12-01 | Door view plays the hub's H.264, panel image half (HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md`, OfficeWallNaglight WSN-134) | LLR-1790; TC-2300..2301 (used: all; SR-017 covers the kiosk configuration) |
+
 The plan is HomeHub `docs/archive/2026-10-23/IMPLEMENTATION_PLAN_2026-10-22.md`.

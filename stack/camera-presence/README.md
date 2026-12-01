@@ -124,3 +124,71 @@ offline build's cached detections and compares every presence change with the
 offline replay's: identical on both recorded days (2026-11-13, 94 and 43
 changes). It does not exercise the models, the live decoders, or the dark-frame
 and whole-frame gates (neither changed a verdict on those days).
+# Treadmill deck and identity
+
+The room zones continue to exclude the treadmill column. The optional deck
+geometry adds a separate body test on the main stream's keyframes. The couch
+and deck checks share a decoder. Two hits in three consecutive distinct
+keyframes confirm deck occupancy. The last hit holds it for
+`CAMERA_LIVINGROOM_PRESENCE_HOLD_SEC` (30 seconds by default).
+
+The additive IF-081 field `treadmill` reports that held deck state. `zone` is
+`room`, `treadmill` or `room+treadmill` according to the active holds.
+`CAMERA_LIVINGROOM_PRESENCE_TREADMILL=false` selects the legacy record.
+Couch engagement drives wake by default. `CAMERA_LIVINGROOM_TREADMILL_WAKES`
+is the separate opt-in for deck engagement.
+
+Set `CAMERA_LIVINGROOM_TREADMILL_CROP`, `_DECK_X`, `_DECK_Y` and `_HEIGHT`
+from the current aim in HomeHub T1 configuration. All use full-frame fractions.
+Use representative post-aim standing boxes to measure the ranges. Keep the
+crop large enough for the legs, head and feet across all expected heights.
+The template ships with empty geometry. The historical replay uses the old
+aim and serves as a regression check.
+
+The service polls PictureSorter's account-only `HOUSEHOLD_FACES_DIR` every
+`HOUSEHOLD_FACES_POLL_SEC` and retains its last validated export on read errors.
+The local reader accepts schema 1 and 2 and bounds the archive at 32 MiB
+expanded. Inspect export or local camera sample counts with the presence
+runtime interpreter:
+
+```sh
+python camera_presence.py --camera livingroom gallery-check
+python camera_presence.py --camera livingroom gallery-samples
+python camera_presence.py --camera livingroom gallery-revoke SESSION_ID
+```
+
+Identity uses the pinned `det_500m.onnx` and `w600k_r50.onnx` files from
+the sensor model bundle. The face adapter uses OfficeWallNaglight's
+`sensors/face_core.py` at `614bae8` (SHA-256
+`b5511e1175dc88162c1119a88f37a2b087f150b2501fdc133a234bacbc8b8668`).
+The installer accepts a body-only bundle and preserves any installed, verified
+identity files. Set `CAMERA_LIVINGROOM_TREADMILL_IDENTITY=false` for an
+anonymous deployment.
+
+Add the current aim's measured centimetres per frame fraction and per-person
+standing heights to T1. Stature can veto a face tally and supplies the smallest
+deck height band. Identity state is published locally in owner-readable
+`/var/lib/homehub-presence/treadmill.json`. Camera enrolments require a clear
+tally and an agreeing stature measurement. They are private and revocable.
+`CAMERA_LIVINGROOM_GALLERY_SELF_ENROL` defaults to false.
+
+Synthetic IR profiles use schema 2 chips and a fitted
+`/var/lib/homehub-presence/treadmill-ir-calibration.json`. Its keys are
+`chroma_max`, optional per-light `thresholds`, and `transform` with
+`gamma`, `contrast`, `samples`, `blur_sigma`, `noise_sigma` and
+`jpeg_quality`. Calibrate using labelled, held-out sessions from this camera
+and retain the resulting settings on the hub. `fit_treadmill_ir.py --help`
+describes the local fit. Supply a JSON grid with `chroma_max` and
+`transforms` (the measured parameter candidates) plus a private NPZ of
+aligned `chips`, boolean `target` labels and Unicode `session` groups.
+Measure the effective chip size from the recorded inter-ocular distance
+relative to the ArcFace template. The fitter prints aggregate scores and
+writes calibration only after leave-one-session-out acceptance.
+
+`CAMERA_LIVINGROOM_TREADMILL_NAGLIGHT` defaults to false. Enable it after
+the owner confirms all treadmill users are enrolled and live acceptance
+passes. Configure the operator's PictureSorter ID and the local tracker
+identity. Final operator sessions with an agreeing stature and comparable
+lighting profiles reach the loopback NagLight feeder as paired start/stop
+markers. The tracker requires a quantified `treadmill` habit with unit `s`
+in the owner's definitions.

@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-11-30 — Treadmill presence and identity merged into `claude_online`. Stage `DevStg-Reqs`.**
+- WI-245–249 add the shared deck keyframes, IF-081 deck reporting, private PictureSorter gallery reload, calibrated identity and operator-only NagLight feeding. The deployment template carries blank deck geometry. Self-enrolment and NagLight delivery default to off.
+- In the 2026-11-28 verification, 113 camera-presence tests passed. The real pinned models load and produce the expected output shapes on a synthetic frame. The historical replay preserves all 329 baseline room transitions, confirms deck occupancy through five of six labelled walks and adds no presence in the labelled empty spans. The remaining walk loses presence during the infrared switch.
+- **Pending:** Timing, recognition and resource use on the hub require post-aim acceptance. The PictureSorter share and private stature and lighting calibration also require live proof.
+
 **2026-11-29 - Resume-floor review fixes on `resume-backlight-floor-2026-11-29`. Stage `DevStg-Reqs`, with LLR-1780..1782 and TC-2290..2293 Drafted for Owner review.**
 - **Change:** display-off preserves the saved level when it sees the floor. A saved 0 or 1 wakes at max. A stamped wake still at the floor is recovered under the resume lock. The hook logs scaled hardware brightness before suspend. HomeHub report commit `17f227d` uses the 15-second cap and measures from the exit to a successful darkening or the resume summary.
 - **Verification:** all eight new or updated panel assertions passed in focused tests and failed under seven targeted mutations. The panel night-sleep Python suite passed 149 tests and config validation passed.

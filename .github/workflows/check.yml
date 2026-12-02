@@ -73,7 +73,9 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install ruff pytest pytest-cov
+          # PyYAML: validate_config.py and the tests that drive it parse the
+          # autoinstall user-data YAML; without it those tests cannot import.
+          pip install ruff pytest pytest-cov pyyaml
           # Then YOUR project's deps, the same choice scripts/setup.sh makes, so
           # tests can import your package here as they do locally. Let it fail
           # loudly (don't add `|| true`, which would hide an install error).

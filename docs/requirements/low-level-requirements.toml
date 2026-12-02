@@ -2339,7 +2339,7 @@ status = "Drafted"
 sr_refs = ["SR-121"]
 title = "feed_naglight posts nightlySuccess on success and nothing on failure"
 detail = """post_file_share_backup_state accepts nightlySuccess (same *T*Z shape check as lastSuccess, body {id,nightlySuccess}). feed_naglight true posts nightlySuccess=date -u +%Y-%m-%dT%H:%M:%SZ at that moment, logs the HTTP code, and on a non-200 or unanswered post warns and returns 0 (a deliberate divergence from library-backup.sh, which fails its unit). feed_naglight false posts nothing and logs that the age keeps growing. An unset URL logs and returns 0. backup.sh keeps exactly one success call, on the backup ok path; every failure path (report_failure, ERR trap, DIE_REPORTER, refusals, fib-ladder failure) calls it with false."""
-test_refs = "TC-1470;TC-1471;TC-1472;TC-1473;TC-1474;TC-1475"
+test_refs = "TC-1470;TC-1471;TC-1472;TC-1473;TC-1474;TC-1475;TC-2304"
 status = "Drafted"
 
 [design.LLR-1313]

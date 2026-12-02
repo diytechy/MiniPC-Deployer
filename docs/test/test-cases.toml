@@ -9468,3 +9468,13 @@ parameters = "warnings={none; three; quiet after three}; frame={received; missin
 expected = """Each probe log line and status JSON reports the window's warning count and latest seen time. A fresh quiet window yields zero and null. A three-warning window yields three and the final journal timestamp, which persists when the next window is quiet. A freeze bundle carries the same sample as the triggering probe. Both warning counts yield the same frame verdict, capture and restart behavior for a given probe and recovery setting."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2304]
+verifies = ["SR-121", "LLR-1300"]
+level = "Integration"
+method = "Run stack/backup/tests/backup-die.test.sh through stack/run-hermetic-tests.sh. Use the real backup entry point with recording transport stubs, then exercise the shared die helper in fresh shells."
+tier = "Full"
+parameters = "reporter={backup failure handler; callback returning nonzero; no callback registered}"
+expected = "An offsite config refusal exits 1, writes a failed RUN.json and a BACKUP FAILED log entry with the original error, and sends no feed request. A failing callback receives the original error once and produces a warning. With a failing or unregistered callback, die prints the original error and exits 1. An unregistered callback produces no call."
+automated = "Yes"
+status = "Drafted"

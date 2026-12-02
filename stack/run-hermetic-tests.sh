@@ -32,6 +32,7 @@ SUITES=(
     "backup/tests/library-backup-layout.test.sh"
     "backup/tests/library-backup-legacy.test.sh"
     "backup/tests/nightly-success-feed.test.sh"
+    "backup/tests/backup-die.test.sh"
     "samba/tests/file-share-backup-producer.test.sh"
     "samba/tests/library-guard-stale-mount.test.sh"
     "samba/tests/library-guard-media.test.sh"

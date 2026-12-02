@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-02 — WI-128 on `codex_online`. Stage `DevStg-Reqs`, TC-2304 Drafted.**
+- The hermetic backup test exercises the offsite config refusal in `backup.sh`. It verifies exit 1, a failed run JSON and log with the original error, and zero feed requests. It also covers a failing reporter and the shared helper's default with no reporter registered.
+- TC-2304 passed all 14 checks. The full shell runner reported `1172 PASS  1 FAIL across 28 suite(s)`, with the AI CLI A1 failure present at the starting commit.
+- Coordinator review and Owner acceptance are pending. HomeHub WI-128 can close after acceptance.
+
 **2026-12-01 — WI-182 (panel F6) on `codex_online`. Stage `DevStg-Reqs`, LLR-1792 and TC-2303 Drafted.**
 - The freeze watchdog publishes a compositor animation warning count for each EBUSY window and the latest observed journal time in its cycle log, status JSON and freeze bundle summary. Frame probe failures and the existing `RECOVER` setting govern the freeze response.
 - The watchdog pytest file passed all 17 tests under an ordinary Ubuntu user. Bash syntax and trace integrity passed. Strict trace retains the two baseline SR-033 orphan references.
@@ -3273,3 +3278,30 @@ warning time is an integer Unix timestamp retained for the watchdog process
 lifetime. It starts at JSON null until a warning is seen.
 
 **Review.** agy Gemini 4 Neon at low effort reported no actionable findings.
+
+## 2026-12-02 — Backup `die` failure-path coverage
+
+TC-2304 verifies SR-121 and LLR-1300. A dated target in a temporary directory
+avoids the shared backup lock. The offsite refusal runs after the failure
+reporter is registered and the run directory is created. The test compares
+the complete original error with the note in `RUN.json` and the `BACKUP FAILED`
+entry in `backup.log`. The transport record stays empty. The helper is also
+exercised with a callback returning 47 and with the default empty reporter.
+
+Both touched shell scripts passed `bash -n`. Four temporary mutations were
+caught, covering missing reporter registration, a success post on failure,
+a reporter that overrides the exit status, and an unexpected default reporter.
+The smoke gate passed in WSL with 444 tests passed and 17 skipped. Trace
+integrity and derived-stage freshness passed. Strict trace still reports the
+two SR-033 references to WSN-062 and WSN-063. The opt-in hook's `okf`,
+`open-items` and `component-view` checks report generated views absent from
+the starting tree. The checkout uses its default hook configuration.
+
+The full hermetic runner exited 1 on the existing AI CLI A1 finding in
+`scripts/agent_common.py`. The kids output suite skipped because `jq` was absent,
+then passed separately with `jq` unpacked into a temporary directory. The WSL
+kernel lacks `xt_connmark`, so the tailnet check skipped that case. The backup
+fixture exercises a local dated target. Live mount cleanup and flat-layout
+set-aside are outside its coverage.
+
+**Review.** The coordinator will run agy Gemini 4 Neon at low effort.

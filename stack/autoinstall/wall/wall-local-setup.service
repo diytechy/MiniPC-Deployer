@@ -1,0 +1,40 @@
+[Unit]
+Description=Wall panel local capability setup and wake helper
+After=wall-sensors.service network-online.target
+
+[Service]
+Type=simple
+# THE RUN DIRECTORY EXISTS BEFORE THE SANDBOX IS BUILT (SR-185, LLR-1641; HomeHub
+# docs/SLEEP_B_DESIGN_v5_2026-11-11.md section 4.1). Every wall-sleep.sh arm this
+# helper runs inherits its ProtectSystem=strict namespace, where /run is
+# read-only except the paths below. /run/wall-occupancy used to be listed with a
+# `-` (optional) and was created lazily by the first wake - so at the helper's
+# start it was usually missing, the entry was dropped, and inside the helper the
+# power lock, the wake stamp and the saved brightness were all unwritable
+# (confirmed on the panel 2026-11-12). The `+` runs this one command OUTSIDE the
+# sandbox, so a helper restarted with the directory absent (a release's restart,
+# a hand-run firstboot, a manual restart) still starts with it bound. Firstboot's
+# tmpfiles rule creates it at every boot as well; this line is the belt.
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /run/wall-occupancy
+ExecStart=/usr/bin/python3 /usr/local/lib/wall-panel/wall-local-setup.py
+User=root
+Group=panel
+RuntimeDirectory=wall-local-setup
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=false
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# No `-` on /run/wall-occupancy: it always exists now (above), and an optional
+# entry that silently drops is exactly how the lock and the stamps were lost.
+# The power lock (power.lock), the saved brightness (backlight.prev), every
+# wake and sleep stamp and the SSH activity record all live in it.
+ReadWritePaths=/etc/wall-panel /run/wall-local-setup /run/wall-occupancy
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

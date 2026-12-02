@@ -1,0 +1,39 @@
+# homehub-camera-relay-preload@<camera> - re-add the relay's video&audio preload when
+# go2rtc dropped it (SR-155, LLR-1491; stack/camera-relay/README.md "Preload").
+#
+# go2rtc tries a configured preload once, 1 s after it starts, and never again:
+# with the camera unreachable at that moment (a boot during one of its outages)
+# the preload is gone until the relay's next restart, and the first reader asking
+# for audio then re-dials the camera under presence. This oneshot asks the relay's
+# loopback API whether the stream holds a preload and adds one when it does not
+# (lab, 2026-11-22: once added it survives camera drops). Silent when the preload
+# is there or the relay passes no audio. Started by the matching .timer.
+#
+# It runs only while the relay runs: the relay's RuntimeDirectory (and the
+# config in it) exists only then. Root, to read the stack .env for the API login;
+# it talks to 127.0.0.1 only and writes nothing.
+[Unit]
+Description=Camera relay (%i): re-add the video&audio preload if go2rtc dropped it
+Documentation=file:///opt/homehub/stack/camera-relay/README.md
+After=homehub-camera-relay@%i.service
+ConditionPathExists=/run/homehub-camera-relay-%i/go2rtc.yaml
+AssertPathExists=/opt/homehub/stack/camera-relay/camera_relay.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/homehub/stack/camera-relay/camera_relay.py --env-file /opt/homehub/stack/.env --camera %i preload-ensure
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+SyslogLevel=notice
+LogLevelMax=notice
+Nice=10

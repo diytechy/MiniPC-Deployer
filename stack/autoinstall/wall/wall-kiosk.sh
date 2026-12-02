@@ -137,6 +137,12 @@ journal_sink() {
 # (NagLight sends no CORS headers). The app reads this as PANEL_URL.
 export PANEL_URL="https://${WALL_HOST}:${WALL_PORT}/"
 export PANEL_KIOSK=1
+# Only the path is public. Electron reads the separate 0600 private config.
+if [ -n "${WALL_HOST_CONFIG:-}" ]; then
+    export PANEL_HOST_CONFIG="$WALL_HOST_CONFIG"
+else
+    unset PANEL_HOST_CONFIG
+fi
 log "config from: $KIOSK_ENV_SOURCE"
 log "PANEL_URL=$PANEL_URL"
 case "${WALL_HOST:-}" in
@@ -166,7 +172,78 @@ else
     log "GPU: NO /dev/dri/renderD* — allowing wlroots' software renderer (WLR_RENDERER_ALLOW_SOFTWARE=1)."
     log "GPU: expected in a VM; on the PANEL it means the iGPU is not bound and video will be CPU-decoded."
 fi
+# ── legacy KMS: the compositor drives the GPU without atomic modesetting ─────
+# WALL_DRM_LEGACY_KMS=true exports WLR_DRM_NO_ATOMIC=1, which makes wlroots (cage)
+# use the legacy KMS interface on the same i915 driver instead of ATOMIC
+# modesetting. It began as a one-day A/B test for the 2026-09-15 frame-callback
+# wedges and has stayed on: no wedge of that kind since. The knob's default is
+# true, so a missing or empty value (a kiosk.env older than this script) means
+# legacy too; only an explicit false unsets the variable (atomic), and it is
+# never exported as 0 — wlroots treats any set value as "on". Going back is
+# wall.env: WALL_DRM_LEGACY_KMS=false, then `sudo /usr/local/sbin/wall-firstboot.sh`
+# and restart the kiosk. firstboot refuses an invalid value and falls back to
+# the default; here an invalid one is logged and falls back the same way.
+# BEGIN wlr-legacy-kms
+case "${WALL_DRM_LEGACY_KMS:-true}" in
+    false)
+        unset WLR_DRM_NO_ATOMIC
+        log "drm: WALL_DRM_LEGACY_KMS=false — atomic KMS" ;;
+    true|*)
+        case "${WALL_DRM_LEGACY_KMS:-true}" in
+            true) ;;
+            *) log "drm: WARNING WALL_DRM_LEGACY_KMS='${WALL_DRM_LEGACY_KMS}' is not true/false — using the default, true" ;;
+        esac
+        export WLR_DRM_NO_ATOMIC=1
+        log "drm: legacy KMS (WLR_DRM_NO_ATOMIC=1)" ;;
+esac
+# END wlr-legacy-kms
 [ "$HAVE_LOGGER" -eq 1 ] || echo "[wall-kiosk] WARNING: no logger(1) — journalctl -t wall-kiosk will be EMPTY"
+
+# ── the pointer image: nothing at all ───────────────────────────────────────
+# Owner item 22 (2026-09-13): "Cursor appears whenever I touch any screen; can
+# the cursor icon be made fully transparent if it is needed?"
+#
+# It can, and it has to be done HERE rather than in the shell. Chromium sets a
+# cursor image only for a pointer that has ENTERED its surface, so the shell's
+# `cursor: none` cannot touch anything the compositor draws on its own — the
+# same measurement wall-park-cursor.service exists for. And the panel now has a
+# pointer device by design: the touch filter's scroll uinput device declares
+# REL_X + REL_Y + BTN_LEFT along with its wheel axes because libinput discards
+# the wheels of a device udev has not tagged ID_INPUT_MOUSE, so every finger
+# DRAG is pointer activity on the seat and the compositor draws a cursor for it.
+#
+# /usr/local/share/wall-cursors/default is a theme of 1x1 fully transparent
+# cursors written by panel-invisible-cursor.py. It is reached by XCURSOR_PATH
+# and NOT by XCURSOR_THEME, and that is measured, not assumed: libwlroots.so.12
+# on this panel contains XCURSOR_PATH and no XCURSOR_THEME string at all, and
+# cage 0.1.5 creates its xcursor manager with a NULL theme name, which wlroots
+# resolves to the theme literally called "default". So the only lever the
+# environment still has is where "default" is found.
+#
+# THIS COVERS THE COMPOSITOR'S OWN POINTER IMAGE, NOT EVERY CURSOR. A Wayland
+# client may attach its own cursor surface with wl_pointer.set_cursor instead of
+# looking anything up in a theme, and Chromium does that once a pointer has
+# entered its surface — which is why the shell's `cursor: none` remains the
+# other half of item 22 rather than being superseded here.
+#
+# WALL_CURSOR_TRANSPARENT=false leaves it alone, which is how a service session
+# gets a visible arrow back without editing this file.
+WALL_CURSOR_THEME_DIR="${WALL_CURSOR_THEME_DIR:-/usr/local/share/wall-cursors}"
+case "${WALL_CURSOR_TRANSPARENT:-true}" in
+    true|TRUE|yes|1)
+        if [ -f "$WALL_CURSOR_THEME_DIR/default/cursors/default" ]; then
+            export XCURSOR_PATH="$WALL_CURSOR_THEME_DIR"
+            export XCURSOR_THEME="default"   # harmless here, correct elsewhere
+            export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+            log "cursor: transparent theme at $WALL_CURSOR_THEME_DIR (XCURSOR_PATH)"
+        else
+            log "cursor: WARNING no transparent theme at $WALL_CURSOR_THEME_DIR/default —"
+            log "cursor: expect the compositor's arrow on every touch (item 22). Re-run"
+            log "cursor: sudo /usr/local/sbin/wall-firstboot.sh, or panel-invisible-cursor.py."
+        fi ;;
+    *)
+        log "cursor: WALL_CURSOR_TRANSPARENT='${WALL_CURSOR_TRANSPARENT}' — the compositor draws its normal pointer" ;;
+esac
 
 # ── the crash-loop counter ───────────────────────────────────────────────────
 # A DEAD PANEL MUST BE A VISIBLE EVENT, and until now only half of that was
@@ -195,7 +272,13 @@ while true; do
     if [ -x "${WALL_APP_CMD%% *}" ]; then
         log "starting: cage -- $WALL_APP_CMD"
         started=$(date +%s)
-        # -d: don't draw a cursor for a touch-only panel.
+        # -d IS NOT A CURSOR FLAG, whatever this comment used to say. cage's
+        # own usage string on the panel (cage 0.1.5, read 2026-09-13) is
+        # "-d  Don't draw client side decorations, when possible" — cage has no
+        # cursor option at all, and the arrow this line was credited with
+        # suppressing was never suppressed. The pointer image is handled by the
+        # transparent XCURSOR_PATH theme exported above; -d stays for what it
+        # actually does, which is still what a kiosk wants.
         # The client's own output goes to the journal live (the wrapper's
         # chmod-4755 diagnosis and Electron's "cannot open shared object file"
         # both arrive here) and its tail is kept for the screen below.

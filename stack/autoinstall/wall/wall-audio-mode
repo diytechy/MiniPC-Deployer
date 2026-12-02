@@ -1,0 +1,440 @@
+#!/bin/sh
+# wall-audio-mode {trigger|panel|bus|status} — switch the panel's output chain.
+#
+# THREE MODES SINCE 2026-09-13 (item 23). `bus` is the merged-bus graph with the
+# Mute/Headset/Speaker switch; `trigger` is the chain it replaces, kept intact so
+# that a redesign which changes the LIVE audio graph has a one-command rollback
+# with the Owner in the room. `panel` is unchanged.
+#
+# WHY THIS IS A SCRIPT AND NOT A MIXER SETTING: `pcm.!default` is static in ALSA
+# configuration, so the mode has to swap an included file. Three consequences
+# follow, and all three were found by review rather than by use:
+#
+# 1. ALSA RESOLVES `default` WHEN A CLIENT OPENS IT. Swapping the symlink does
+#    not retarget a PCM that is already open, so the kiosk keeps playing into
+#    the old chain -- into a loopback nothing is forwarding any more, or onto
+#    the panel speaker while the amplifier waits for a trigger that never comes.
+#    The kiosk is restarted here for that reason. It runs from a tty autologin
+#    loop rather than a unit, so killing it is how it reloads.
+#
+# 2. dmix and dsnoop keep their parameters in SysV IPC, and a segment left from
+#    the previous mode is REUSED rather than rebuilt. Clients then read a stale
+#    layout and get garbage that looks convincingly like a signal, with nothing
+#    logged anywhere.
+#
+# 3. The forwarding and trigger units must be DISABLED in panel mode, not merely
+#    stopped: panel mode defines no `kiosk_monitor`, so on the next boot an
+#    enabled wall-kiosk-loop would fail and be restarted every two seconds for
+#    as long as the panel stays in that mode.
+#
+# AUTO-MUTE STAYS DISABLED IN BOTH MODES, so that a cable in the built-in jack
+# cannot silently retarget the codec: in trigger mode the panel's own speaker
+# must stay muted whatever is plugged in, and in panel mode an inserted plug
+# must not mute the speaker that is supposed to be playing. Since 2026-09-13
+# that jack carries no trigger tone at all -- it is a plain audio output held
+# for the headset leg (HomeHub item 23).
+set -eu
+
+MODE_FILE=/etc/wall-panel/audio-mode
+LINK=/etc/wall-panel/audio-out.conf
+CONF_DIR=/etc/wall-panel
+# Card ids are generated into audio-cards.env by firstboot from wall.env, and
+# the defaults below are only a fallback for a panel whose file predates it.
+ADAPTER=ICUSBAUDIO7D
+BUILTIN=PCH
+# shellcheck source=/dev/null
+[ -r /etc/wall-panel/audio-cards.env ] && . /etc/wall-panel/audio-cards.env
+ADAPTER=${WALL_AUDIO_ADAPTER_CARD:-$ADAPTER}
+BUILTIN=${WALL_AUDIO_BUILTIN_CARD:-$BUILTIN}
+FAILED=0
+
+usage() { echo "usage: $0 {trigger|panel|bus|status}" >&2; exit 2; }
+
+note_failure() {
+    FAILED=$((FAILED + 1))
+    echo "FAILED: $*" >&2
+}
+
+# Mixer changes are reported, not swallowed. A Speaker left unmuted in trigger
+# mode puts the panel's own driver back into a room the amplifier is serving,
+# and a Headphone left muted silences the headset leg with nothing saying why.
+mix() {
+    _card=$1; shift
+    amixer -c "$_card" -q sset "$@" 2>/dev/null || note_failure "amixer -c $_card sset $*"
+}
+
+unit() {
+    _action=$1; shift
+    systemctl "$_action" "$@" 2>/dev/null || note_failure "systemctl $_action $*"
+}
+
+# THE MIC LEGS ARE STOPPED HARDER THAN EVERYTHING ELSE, AND THE MODE SWITCH
+# REFUSES TO CONTINUE UNTIL THEY ARE (item 23 step 4; terra review round 3).
+#
+# A mode switch changes /etc/wall-panel/audio-out.conf. An ALSA client that is
+# ALREADY OPEN keeps the graph it opened with, so a forwarder that survived the
+# stop goes on doing exactly what it was doing -- and for wall-mic-rear that is
+# sending the room's microphone to the desktop's input, now in a mode whose
+# whole point is that the Owner has rolled the audio work back. Every other leg
+# surviving a stop is a wrong noise, which somebody in the room can hear. This
+# one is a live microphone, which nobody can.
+#
+# `unit stop` notes a failure and carries on, which is right for the rest of the
+# sweep and wrong here. So: stop, check, escalate to kill, check again, and if a
+# mic leg is STILL active, refuse the mode switch entirely and say why. Refusing
+# leaves the panel in the mode it was already in, with the graph it already had,
+# which is the state the Owner can reason about.
+# "INACTIVE" AND "I COULD NOT ASK" ARE DIFFERENT ANSWERS, and `is-active
+# --quiet` gives the same exit code for both (terra, round 5). `show -p
+# ActiveState --value` exits 0 and prints, so a query failure is visible.
+# Empty output, or anything but inactive/failed, means STILL THERE.
+mic_leg_gone() {
+    _state=$(systemctl show -p ActiveState --value "$1" 2>/dev/null) || return 1
+    case "$_state" in
+        inactive|failed) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+stop_mic_legs_or_refuse() {
+    unit stop wall-mic-rear.service wall-bt-call.service
+    for _mic in wall-mic-rear.service wall-bt-call.service; do
+        mic_leg_gone "$_mic" && continue
+        echo "audio-mode: $_mic did not stop (or could not be queried); killing it" >&2
+        systemctl kill --signal=SIGKILL "$_mic" >/dev/null 2>&1 || true
+        # systemctl kill returns before the unit has gone; give it a moment.
+        for _try in 1 2 3 4 5 6 7 8 9 10; do
+            mic_leg_gone "$_mic" && break
+            sleep 0.5
+        done
+        if ! mic_leg_gone "$_mic"; then
+            echo "audio-mode: REFUSING to change mode. $_mic is still running (or" >&2
+            echo "  could not be queried, which is the same thing for a microphone) and" >&2
+            echo "  an already-open ALSA client keeps the graph it opened with, so it" >&2
+            echo "  would go on sending a live microphone to the desktop's input in the" >&2
+            echo "  new mode. Stop it by hand (systemctl stop $_mic), confirm with" >&2
+            echo "  'systemctl is-active $_mic', then run this again." >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
+# WHAT WAS RUNNING BEFORE THIS MODE SWITCH. Measured on the panel 2026-09-13:
+# `wall-audio-mode bus` left bluealsa-aplay stopped. The script stops it
+# unconditionally (it is a client of `default`, consequence 1 above) but only
+# started it again if it was ENABLED -- and a unit that is running while
+# statically enabled, socket-activated or simply started by hand reads as
+# "disabled", so the mode switch silently took Bluetooth audio away. A mode
+# switch may leave something off that was already off; it may not turn off
+# something that was on.
+ACTIVE_BEFORE=""
+remember_active() {
+    # An `a && b` list as the loop body returns a's status when a fails, so the
+    # function returned 3 for the first inactive unit and `set -e` killed the
+    # whole mode switch silently (measured on the panel 2026-09-14 after the
+    # boot-presence fix landed: wall-spdif-in was inactive, the script exited
+    # before touching anything, and the mode stayed trigger). Use if.
+    for _u in "$@"; do
+        if systemctl is-active --quiet "$_u" 2>/dev/null; then
+            ACTIVE_BEFORE="$ACTIVE_BEFORE $_u"
+        fi
+    done
+    return 0
+}
+
+was_active() {
+    case " $ACTIVE_BEFORE " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+start_if_enabled() {
+    if was_active "$1"; then
+        unit start "$1"
+        return
+    fi
+    case "$(systemctl is-enabled "$1" 2>/dev/null)" in
+        disabled|masked) echo "$1 left stopped (disabled)" ;;
+        *) unit start "$1" ;;
+    esac
+}
+
+# Remove only OUR direct-plugin IPC: the segments carry ipc_gid=audio, which is
+# what distinguishes them, and shared memory is removed only when nothing is
+# attached. A blanket sweep of low-numbered keys would take unrelated services'
+# objects and could pull a segment out from under a client still using it.
+clear_ipc() {
+    ipcs -m -c 2>/dev/null | awk '$6 == "audio" {print $1}' | while read -r id; do
+        nattch=$(ipcs -m -i "$id" 2>/dev/null | awk '/nattch/ {print $NF}')
+        [ "${nattch:-1}" = "0" ] && ipcrm -m "$id" 2>/dev/null || true
+    done
+    ipcs -s -c 2>/dev/null | awk '$6 == "audio" {print $1}' | while read -r id; do
+        ipcrm -s "$id" 2>/dev/null || true
+    done
+}
+
+# The kiosk holds its PCM across a mode change unless it is restarted. It is not
+# a systemd service -- wall-kiosk.sh runs it from an autologin tty in a restart
+# loop -- so this is how it reloads.
+restart_kiosk() {
+    if pgrep -f 'runtime/electron' >/dev/null 2>&1; then
+        pkill -f 'runtime/electron' 2>/dev/null || true
+        echo "kiosk restarted so it reopens its PCM"
+    fi
+}
+
+# Keep these two files as one small transaction from the operator's point of
+# view. The selected ALSA chain is the symlink and the mode file is the policy
+# record read by the legs; leaving either at the old value would make a later
+# adapter arrival reason from a different graph than the one the Owner chose.
+# There cannot be one filesystem-atomic write across two pathnames, so stage
+# the file first and roll the link back if publishing the file fails.
+set_mode_selection() {
+    case "$1" in
+        trigger) _target="$CONF_DIR/asound-trigger-mode.conf" ;;
+        panel)   _target="$CONF_DIR/asound-panel-mode.conf" ;;
+        bus)     _target="$CONF_DIR/asound-bus-mode.conf" ;;
+        *) return 2 ;;
+    esac
+    _selection_tmp="$MODE_FILE.tmp.$$"
+    # `a && b` as a bare statement returns a's status when a fails, and under
+    # `set -e` that kills the whole mode switch silently -- the trap documented
+    # on remember_active above. Use if, both here and in the wrapper.
+    _had_link=0
+    if _old_link=$(readlink "$LINK" 2>/dev/null); then
+        _had_link=1
+    else
+        _old_link=""
+    fi
+    # TERRA ROUND 2, major: REFUSE BEFORE MUTATING if $LINK exists but is not a
+    # symlink we can read. `ln -sfn` would replace that object, and the rollback
+    # below could only `rm` it -- destroying a file the Owner put there while
+    # reporting "nothing was changed". There is nothing to restore it from, so
+    # the only honest move is to decline before anything moves. `-e` alone is
+    # false for a dangling symlink, hence the `-L` arm.
+    if [ "$_had_link" -eq 0 ] && { [ -e "$LINK" ] || [ -L "$LINK" ]; }; then
+        echo "FATAL: $LINK exists but is not a readable symlink; refusing to" \
+             "replace it, because a rollback could not put it back." >&2
+        return 4
+    fi
+    printf '%s\n' "$1" > "$_selection_tmp" || return 1
+    if ! ln -sfn "$_target" "$LINK"; then
+        rm -f "$_selection_tmp"
+        return 1
+    fi
+    if ! mv -f "$_selection_tmp" "$MODE_FILE"; then
+        rm -f "$_selection_tmp"
+        # TERRA 2026-09-17, major: a FAILED rollback is worse than the failure
+        # it is rolling back -- the link names the new chain while the mode
+        # file still names the old one, and every later reader disagrees about
+        # which graph is selected. Say so loudly rather than returning the same
+        # code as a clean rollback. `_had_link` distinguishes "there was no
+        # link" from "readlink failed", which an empty string conflated.
+        if [ "$_had_link" -eq 1 ]; then
+            ln -sfn "$_old_link" "$LINK" || return 3
+        else
+            rm -f "$LINK" || return 3
+        fi
+        return 1
+    fi
+    return 0
+}
+
+# One place that turns a selection failure into the right refusal. Callers used
+# to ignore set_mode_selection entirely (Terra 2026-09-17, major): a failed
+# write logged "selection recorded" and exited 0, so firstboot went green with
+# no selection on disk at all.
+require_mode_selection() {
+    _sel_rc=0
+    set_mode_selection "$1" || _sel_rc=$?
+    if [ "$_sel_rc" -eq 0 ]; then
+        return 0
+    fi
+    if [ "$_sel_rc" -eq 3 ]; then
+        echo "FATAL: mode selection is INCONSISTENT -- $LINK and $MODE_FILE" \
+             "disagree and the rollback failed. Audio is not safe to use" \
+             "until one of them is corrected by hand." >&2
+    elif [ "$_sel_rc" -eq 4 ]; then
+        : # set_mode_selection has already said why, in more detail than here.
+    else
+        echo "FATAL: could not record the requested mode '$1'" \
+             "($MODE_FILE / $LINK); nothing was changed." >&2
+    fi
+    # TERRA ROUND 2, major: RETURN THE STATUS, do not flatten it to 1. The
+    # first version advertised a distinct inconsistent-state code in the
+    # requirement and then converted it here, so the distinction existed only
+    # in the log line -- unreachable to any caller, and untestable except by
+    # reading stderr. A caller that treats 3 like 1 is making a choice; a
+    # caller that CANNOT tell them apart is not.
+    return "$_sel_rc"
+}
+
+# `/proc/asound/<card-id>` is created by ALSA for the configured card id, not
+# its unstable numeric index.  An absent removable adapter is not a partial
+# switch: its BindsTo consumers have nowhere to run, and the udev re-add rule
+# will run the stored policy when it returns.  Do this BEFORE stopping clients
+# or touching mixers, but still record both halves of the requested selection.
+adapter_present() {
+    [ -d "/proc/asound/$ADAPTER" ]
+}
+
+apply_trigger() {
+    require_mode_selection trigger || return $?
+    mix "$BUILTIN" 'Auto-Mute Mode' Disabled
+    mix "$BUILTIN" Speaker mute
+    mix "$BUILTIN" Master 100% unmute
+    mix "$BUILTIN" Headphone 100% unmute
+    mix "$ADAPTER" Speaker unmute
+    unit enable wall-kiosk-loop.service wall-amp-trigger.service
+}
+
+apply_panel() {
+    require_mode_selection panel || return $?
+    mix "$BUILTIN" 'Auto-Mute Mode' Disabled
+    mix "$BUILTIN" Master 100% unmute
+    mix "$BUILTIN" Speaker unmute
+    # Muted so the panel's own speaker is the single output in this mode; the
+    # jack is an ordinary output now and would otherwise play in parallel.
+    mix "$BUILTIN" Headphone mute
+    mix "$ADAPTER" Speaker mute
+    # Disabled, not just stopped: this mode defines no kiosk_monitor, so an
+    # enabled unit would restart-loop after every boot.
+    unit disable wall-kiosk-loop.service wall-amp-trigger.service
+}
+
+apply_bus() {
+    require_mode_selection bus || return $?
+    # The built-in codec is out of the audio path entirely in this mode: the
+    # trigger tone is retired (DECISIONS_RATIFIED 2026-09-13) and the panel's own
+    # speaker is the fallback mode's business, not this one's.
+    mix "$BUILTIN" 'Auto-Mute Mode' Disabled
+    mix "$BUILTIN" Speaker mute
+    mix "$BUILTIN" Headphone mute
+    # The 5.1 adapter's own Speaker control is left to wall-audio-output: it is
+    # the switch's mute, and setting it here would put audio in the room before
+    # the stored position has been read.
+    #
+    # The kiosk loopback forwarder has no job in bus mode -- the kiosk plays
+    # straight onto the bus, which IS a loopback -- and it is disabled rather
+    # than stopped so an enabled unit cannot restart-loop after a boot against a
+    # kiosk_monitor this graph does not define.
+    unit disable wall-kiosk-loop.service
+    unit enable wall-spdif-in.service wall-amp-trigger.service \
+        wall-audio-state.service wall-audio-resume.service wall-audio-apply.path
+    # The legs are NEVER enabled: wall-audio-output starts exactly the one the
+    # stored switch position calls for.
+    unit disable wall-mic-rear.service wall-bt-call.service \
+        wall-bus-speaker.service wall-speaker-out.service \
+        wall-bus-headset.service wall-bus-builtin.service
+    # wall-line-in is the 3.5 mm feed the S/PDIF capture replaces by
+    # construction -- one capture stream, one selector position.
+    unit disable wall-line-in.service
+}
+
+case "${1:-}" in
+  trigger|panel|bus)
+    [ "$(id -u)" -eq 0 ] || { echo "must be root" >&2; exit 1; }
+    mkdir -p "$CONF_DIR"
+    if ! adapter_present; then
+        # The deferral is only legitimate once the selection is ACTUALLY on
+        # disk: the whole contract with the udev re-add is that it will find a
+        # recorded mode to reassert. Reporting a deferral we did not record
+        # would leave firstboot green and the next re-add reasserting the old
+        # mode (Terra 2026-09-17, major).
+        require_mode_selection "$1" || exit $?
+        echo "mode: $1 (adapter $ADAPTER absent; selection recorded and legs deferred)" >&2
+        exit 0
+    fi
+    # BEFORE ANYTHING ELSE MOVES. A mic leg that will not die is the one
+    # condition that aborts a mode switch: see stop_mic_legs_or_refuse.
+    stop_mic_legs_or_refuse || exit 1
+    remember_active wall-amp-trigger.service wall-kiosk-loop.service         wall-line-in.service bluealsa.service bluealsa-aplay.service         wall-spdif-in.service
+    unit stop wall-amp-trigger.service wall-kiosk-loop.service wall-line-in.service
+    # The bus-mode forwarders too: they hold dmix/dsnoop segments that the
+    # sweep below would otherwise skip as still-attached, which is the
+    # stale-segment failure that "looks convincingly like a signal".
+    unit stop wall-spdif-in.service wall-bus-speaker.service         wall-speaker-out.service wall-bus-headset.service wall-bus-builtin.service
+    # bluealsa-aplay IS A CLIENT OF `default` LIKE THE KIOSK, and consequence 1
+    # above applies to it word for word: it resolves `default` when it opens a
+    # stream, so a connected phone would keep playing into the OLD chain after a
+    # mode switch -- into a loopback nothing forwards any more, or onto the panel
+    # speaker while still driving the amplifier's detector. Consequence 2 bites
+    # harder still: clear_ipc skips any segment with attachments, so an aplay
+    # holding the old dmix would leave a stale segment behind for the next mode
+    # to reuse, which is the failure that "looks convincingly like a signal".
+    # Stopped here and started again below, on exactly the kiosk's reasoning.
+    unit stop bluealsa-aplay.service
+    restart_kiosk
+    # Give the kiosk a moment to release its PCM before the segments go.
+    sleep 2
+    clear_ipc
+    case "$1" in
+        trigger) apply_trigger ;;
+        panel)   apply_panel ;;
+        bus)     apply_bus ;;
+    esac
+    alsactl store 2>/dev/null || note_failure "alsactl store"
+    # Only start what the operator has left enabled. WALL_LINE_IN_ENABLED and
+    # WALL_VOLUME_KEYS_ENABLED are expressed as the unit's enablement, so a mode
+    # switch must not quietly re-enable something firstboot was told to leave
+    # off. The trigger daemon is different: its unit always runs and it idles on
+    # WALL_AMP_ENABLED, so that the kiosk's loopback -- which is part of the
+    # audio path in this mode, not part of the trigger -- keeps forwarding.
+    start_if_enabled wall-line-in.service
+    # Enabled-only, like wall-line-in: a mode switch must not quietly turn
+    # Bluetooth audio back on for a panel that was configured without it.
+    start_if_enabled bluealsa-aplay.service
+    if [ "$1" = trigger ]; then
+        unit start wall-kiosk-loop.service
+        start_if_enabled wall-amp-trigger.service
+    fi
+    if [ "$1" = bus ]; then
+        # The S/PDIF feed and the detector are chain-wide; WHICH LEG RUNS is not
+        # decided here. wall-audio-output owns that, from the stored switch
+        # position, so that a mode switch cannot put audio in the room when the
+        # Owner left the switch on Mute.
+        start_if_enabled wall-spdif-in.service
+        start_if_enabled wall-amp-trigger.service
+        # The request watcher is part of the graph, not an optional extra: it is
+        # how the broker's request ever reaches root.
+        unit start wall-audio-apply.path
+        # THE STORED POSITION IS APPLIED THROUGH ITS UNIT, NOT BY CALLING THE
+        # SCRIPT. Measured 2026-09-13: after `wall-audio-mode bus` the state unit
+        # was left inactive, because apply_bus only ENABLED it and this line ran
+        # the command behind its back -- so `systemctl status wall-audio-state`
+        # was dead and `journalctl -u wall-audio-state` was empty, which is
+        # exactly where acceptance check 10 goes looking. `restart` rather than
+        # `start` because the unit is RemainAfterExit=yes: starting an
+        # already-active oneshot runs nothing at all.
+        #
+        # It is also what writes this boot's monotonic stamp, so a headset
+        # adapter plugged in AFTER this point is a plug event and one plugged in
+        # before it is not (Owner ruling 2026-09-13).
+        unit restart wall-audio-state.service
+        # The presence reporter is udev-driven and BindsTo the adapter alias, so
+        # it is started only if the adapter is actually there -- asking for it
+        # with nothing plugged in would be a failure, not a fix.
+        # is-active, NOT list-units: a device unit that has been unplugged can
+        # stay LOADED and inactive, and asking for a BindsTo= service with no
+        # device behind it fails the whole mode switch (review, 2026-09-13).
+        if systemctl is-active --quiet dev-wall_headset_adapter.device 2>/dev/null; then
+            start_if_enabled wall-headset-present.service
+        fi
+    fi
+    if [ "$FAILED" -ne 0 ]; then
+        echo "mode: $1 (with $FAILED failure(s) above -- audio may be wrong)" >&2
+        exit 1
+    fi
+    echo "mode: $1"
+    ;;
+  status|"")
+    printf 'mode:   %s\n' "$(cat "$MODE_FILE" 2>/dev/null || echo trigger)"
+    printf 'chain:  %s\n' "$(readlink -f "$LINK" 2>/dev/null || echo MISSING)"
+    for u in wall-line-in wall-kiosk-loop wall-amp-trigger bluealsa bluealsa-aplay              wall-spdif-in wall-bus-speaker wall-speaker-out wall-bus-headset wall-bus-builtin              wall-headset-present wall-mic-rear wall-bt-call; do
+        printf '%-18s %-10s %s\n' "$u:" \
+            "$(systemctl is-active "$u.service" 2>/dev/null)" \
+            "$(systemctl is-enabled "$u.service" 2>/dev/null)"
+    done
+    ;;
+  *) usage ;;
+esac

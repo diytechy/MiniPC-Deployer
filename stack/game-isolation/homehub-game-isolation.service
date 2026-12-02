@@ -1,0 +1,48 @@
+[Unit]
+# Closes the gap `internal: true` leaves open: a container on an internal docker
+# network can still address the HOST's bridge IP. See game-isolation.sh for the
+# measurements that justify this unit existing at all.
+Description=Block the Gun Master 3 relay subnet from addressing this host
+Documentation=file:///opt/homehub/stack/game-isolation/game-isolation.sh
+# BEFORE docker, and this was WRONG in the first version. It said After=docker,
+# reasoning that the rule names a subnet whose bridge docker creates. But the
+# rule does NOT need the bridge to exist - iptables holds a rule for a subnet
+# with no interface quite happily - and ordering after docker means that on every
+# reboot the relay (which then carried `restart: unless-stopped`) is started by
+# docker BEFORE this unit runs. That window is exactly when an already-
+# compromised relay would reach the host, and it recurred on every single boot.
+#
+# THAT SECOND HALF WAS ALSO FIXED FROM THE OTHER END on 2026-08-29: the relay
+# now carries `restart: "no"` and is started only by
+# homehub-gunmaster3-relay.service, which `Requires=` this unit - so a failure
+# here does not merely lose a race, it stops the relay existing at all. Both
+# guards are kept: Before=docker.service is the ordering, Requires= on the
+# relay unit is the propagation, and neither is sufficient alone.
+#
+# Before=docker.service closes the window: the fence is up before anything can
+# be started behind it. Requires= is deliberately absent HERE - this must run
+# even if docker is masked or broken, because a rule with no containers is
+# harmless and a container with no rule is the failure this exists to prevent.
+Before=docker.service
+DefaultDependencies=no
+After=network-pre.target
+# AFTER THE OTHER TWO FENCES, because this one asserts it is the FIRST INPUT rule and
+# they insert at the head of INPUT too. Started side by side, one lands between this
+# unit's insert and its check: measured on 2026-11-04, the first reboot in 13 days,
+# this unit failed and took the relay down with it (Requires=). Firstboot used to
+# restart it later in the same boot, which is why nothing had shown; it was disabled
+# for the storage transition. homehub-dns-console runs after this and inserts above
+# it, which keeps that fence above ts-input, as its own check requires.
+After=homehub-llm-isolation.service homehub-rustdesk-isolation.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/homehub/stack/game-isolation/game-isolation.sh
+# The rule is NOT removed on stop. Deliberate: a stopped unit must not silently
+# re-open the host to a service that may still be running. Removing it is a
+# manual, deliberate act.
+
+[Install]
+WantedBy=multi-user.target

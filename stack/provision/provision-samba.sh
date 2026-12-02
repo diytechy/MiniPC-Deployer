@@ -110,6 +110,15 @@ log "installed /etc/samba/smb.conf (global + $(grep -c '^\[' "$FRAGMENT") share 
 # Paths come from the fragment itself, so this cannot drift from the map.
 while IFS= read -r p; do
     [ -n "$p" ] || continue
+    # ONLY THE LIBRARY, checked mounted above. A §3c share sits on its own drive
+    # and nothing here knows that drive is mounted: creating /srv/media/Clips
+    # with the media drive away would put the folder on the system disk. Its
+    # own provisioner makes it, on the drive it has proved.
+    case "$p" in
+        "$LIBRARY_ROOT"|"$LIBRARY_ROOT"/*) ;;
+        *) [ -d "$p" ] || log "WARNING: share path $p does not exist and is not on the library; left for its own provisioner."
+           continue ;;
+    esac
     if [ ! -d "$p" ]; then
         # LOUD, not quiet. The library IS mounted at this point (checked above),
         # so a missing share path means the storage map disagrees with the
@@ -123,6 +132,11 @@ while IFS= read -r p; do
         # EOPNOTSUPP on ntfs3 and under `set -e` would abort this script AFTER
         # smb.conf was already written, skipping account provisioning entirely.
         mkdir -p "$p" 2>/dev/null || log "         ERROR: could not create $p"
+    fi
+    if [ "$p" = "$LIBRARY_ROOT/Private/PictureSorter" ] && [ -d "$p" ]; then
+        for _ps_sub in "To Sort" "Needs Edits" "Backups"; do
+            [ -d "$p/$_ps_sub" ] || mkdir -p "$p/$_ps_sub" 2>/dev/null || log "         ERROR: could not create $p/$_ps_sub"
+        done
     fi
 done < <(awk -F'=' '/^[[:space:]]*path[[:space:]]*=/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2 }' "$FRAGMENT")
 

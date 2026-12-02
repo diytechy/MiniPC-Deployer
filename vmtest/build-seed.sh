@@ -32,7 +32,7 @@
 # throwaway placeholder generated fresh for this local, NAT-isolated VM. NONE
 # of it is a real production secret and NONE of it should be reused anywhere
 # else. Real materialization for the physical AWOW happens later via
-# SECRET_HANDOFF (WI-10.3, RATIFIED 2026-07-25; tooling not yet written) — see
+# SECRET_HANDOFF (WI-10.3, RATIFIED 2026-07-25; tooling in HomeHub) — see
 # stack/README.md and docs/status.md OI list.
 #
 # Usage:
@@ -56,6 +56,9 @@ REPO_ROOT="$(repo_root)"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/vmtest/.out}"
 # Q10.9 B+: where export-images.sh put the docker-save tars (its default).
 IMAGES_OUT="${IMAGES_OUT:-$REPO_ROOT/vmtest/.out/images}"
+# 2026-08-06: where export-apt.sh put the baked .debs (its default for hub).
+APT_OUT="${APT_OUT:-$REPO_ROOT/vmtest/.out/apt}"
+ICEDRIVE_OUT="${ICEDRIVE_OUT:-$REPO_ROOT/vmtest/.out/icedrive}"
 
 for arg in "$@"; do
     case "$arg" in
@@ -85,6 +88,20 @@ stage_images_into_payload "$OUT_DIR" "$IMAGES_OUT"
 # OfficeWallNaglight's build belongs in THIS image, not the panel's. Absent is
 # tolerated: a checkout without that private sibling still builds a hub.
 stage_wall_site_into_payload "$OUT_DIR" "$REPO_ROOT"
+
+# 2026-08-06: the baked apt repo. `packages:` is empty in the shipped user-data,
+# so this is where openssh-server, cockpit, docker-ce and the rest come from —
+# and a seed built without it produces the 2026-08-06 machine exactly. Unlike
+# the images stager this REFUSES rather than warns; ALLOW_MISSING_APT=1 opts
+# out, loudly, for exercising the seed machinery alone.
+#   bash vmtest/export-apt.sh --target hub --out vmtest/.out/apt
+stage_apt_into_payload "$OUT_DIR" "$APT_OUT" hub
+
+# SR-015 is no longer opt-in (the Owner, 2026-08-26), so the app that layer
+# exists for rides along too. Absent is tolerated and logged: the pin starts
+# unset, and a hub with no AppImage still gets its graphical session.
+#   bash vmtest/export-icedrive.sh --out vmtest/.out/icedrive --from <file>
+stage_icedrive_into_payload "$OUT_DIR" "$ICEDRIVE_OUT"
 
 # LAST, after every stager: the payload's permissions are decided here, not
 # inherited from whatever filesystem this ran on. Booting the gate VM on

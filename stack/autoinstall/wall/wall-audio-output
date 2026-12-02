@@ -1,0 +1,2911 @@
+#!/usr/bin/env python3
+"""wall-audio-output — the one writer of the panel's audio switch state.
+
+THE THIN SHELL. Every decision lives in wall_audio_state (pure, unit-tested);
+this file only reads files, runs systemctl/amixer, writes the state atomically
+and journals one line per change. If you find yourself adding an `if` about
+what a mode MEANS, it belongs next door.
+
+WHY A ROOT HELPER AND NOT THE BROKER ITSELF. The audio broker
+(stack/panel-audio, SR-023) runs as `panel` under ProtectSystem=strict with
+AF_UNIX as its only address family: it can neither write /etc nor talk to
+systemd. So the broker writes a REQUEST into its own runtime directory and
+wall-audio-apply.path runs this script, as root, to answer it. The privilege
+boundary stays exactly where SR-023 put it, and the renderer still cannot name
+a unit, a card or a mixer control.
+
+Usage:
+  wall-audio-output status
+  wall-audio-output set {mute|headset|speaker|builtin}
+  wall-audio-output input-mute {on|off}
+  wall-audio-output speaker-sleep {on|off}   # fade + relay off with the screen (Speaker only)
+  wall-audio-output spdif-level {-12..12}    # the desktop's S/PDIF level in dB, 0 = unity
+  wall-audio-output volume {0..100|up|down|up:PCT|down:PCT|snap:PCT}
+  wall-audio-output volume set:TARGET:MODE:OUTPUT:EXPECT:REVISION
+        one ABSOLUTE level, applied only while the mode, output, level and
+        state revision it was computed on all still hold. Answers on stdout
+        with `ok:OUTPUT:LEVEL:REVISION` or `refused:REASON`. The rocker's
+        apply actor uses this and nothing else; see
+        PANEL_VOLUME_ROCKER_RESPONSIVENESS_PLAN_2026-09-18.md.
+  wall-audio-output headset {add|remove} [--boot|--runtime] [--via usb|bluetooth]
+  wall-audio-output apply-state              # re-assert the stored state (boot, resume)
+  wall-audio-output apply-request [PATH]     # one broker request, deduplicated
+  wall-audio-output trim                     # show the centre/sub trim table
+  wall-audio-output trim KEY=VALUE ...       # move it, and re-render the ALSA file
+  wall-audio-output trim --render            # re-render from the stored values only
+
+Options: --dry-run prints each privileged command instead of running it, and
+writes no file except a state file named explicitly with --state (the hermetic
+suite drives the whole applier that way; see save_state).
+
+Config:  /etc/wall-panel/audio-state.json   the state (this script owns it)
+         /etc/wall-panel/audio-mode         trigger|panel|bus; hardware is only
+                                            touched in `bus`
+         /etc/wall-panel/audio-cards.env    generated card map
+         /etc/wall-panel/audio-trim.env     the eight front/centre/sub/back trim values
+         /etc/wall-panel/audio-trim.conf    rendered from them, read by ALSA
+Exit:    0 applied (or nothing to do), 1 a refused/failed apply, 2 usage.
+Implements: SR-028, LLR-014
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import errno
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+try:
+    import fcntl
+except ImportError:  # not Linux: the tests run on the dev box, the panel does not
+    fcntl = None
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wall_audio_state as policy  # noqa: E402  (path set above; installed side by side)
+
+# The one test seam in this script: the hermetic suite points it at a temp tree
+# so that running the REAL applier cannot read or write the panel's /etc.
+CONF_DIR = Path(os.environ.get("WALL_PANEL_CONF_DIR") or "/etc/wall-panel")
+STATE_FILE = CONF_DIR / "audio-state.json"
+MODE_FILE = CONF_DIR / "audio-mode"
+CARDS_FILE = CONF_DIR / "audio-cards.env"
+# Overridable for the same reason CONF_DIR is: the hermetic suite drives the
+# real applier and must not read or write the panel's /run.
+LIVE_RUN_DIR = Path("/run/wall-panel")
+RUN_DIR = Path(os.environ.get("WALL_PANEL_RUN_DIR") or LIVE_RUN_DIR)
+# Resolved at apply time and read by wall-bus-headset.service through
+# EnvironmentFile=, because the headset card's id is the generic "Device" and
+# ALSA configuration cannot look a card up by USB id.
+HEADSET_ENV = RUN_DIR / "audio-headset.env"
+# WHERE THE BLUETOOTH HEADSET'S ADDRESS COMES FROM (B4/B5). `wall-bluetooth-device
+# observe` resolves it -- it is the only thing on the panel that talks to BlueZ --
+# and writes this document; the applier READS it and is the only writer of
+# HEADSET_ENV. Two writers on one environment file is the overloaded-name defect
+# this panel has paid for more than once, so the two sides get two files and one
+# direction.
+#
+# It is under /run/wall-bluetooth, beside the inventory the same process
+# publishes, and it carries an ADDRESS because that is what BlueALSA's PCM names
+# are made of. It never crosses IF-015: the broker reads the inventory document,
+# which carries aliases only (LLR-979).
+BT_HEADSET_DOC = Path("/run/wall-bluetooth/headset.json")
+DEFAULT_REQUEST = Path("/run/wall-audio-router/request.json")
+# One apply at a time. Four independent things call this script -- a udev
+# add/remove, the rocker, the path unit answering a broker request, and the
+# boot/resume re-assert -- and without a lock two of them interleave: the
+# read-modify-write of the state loses an update, and worse, one apply can
+# start a leg while another is stopping it, leaving the room fed by two
+# forwarders or by none. The lock is held across the WHOLE of load, decide,
+# save and apply, not just the write.
+LOCK_FILE = RUN_DIR / "audio-apply.lock"
+# The boot/resume stamp behind the Owner's 2026-09-13 ruling: the switch
+# position must survive a power cycle "regardless of whether the adapter is
+# plugged in over the boot". See is_boot_presence for the whole mechanism and
+# for why it is a monotonic mark rather than an uptime threshold. In /run, not
+# /etc, because it describes THIS boot and must vanish with it.
+BOOT_STAMP = RUN_DIR / "audio-boot-apply.json"
+# ── the echo canceller seam (step 6) ──────────────────────────────────────
+# Whether `mic_selected` resolves to the CANCELLED microphone is a fact about
+# the machine -- is the daemon installed, and did the Owner turn it on -- so it
+# is decided here, in the shell, and handed to the pure policy rather than
+# guessed there. Both halves are required: a knob set on a panel with no binary
+# would publish a PCM name nothing feeds, and the mic legs would open a device
+# that never produces a sample.
+# Overridable for the same reason CONF_DIR and RUN_DIR are: the hermetic suite
+# drives the real applier and must be able to say whether a canceller exists
+# without one being installed on the machine running the tests.
+AEC_BINARY = Path(os.environ.get("WALL_PANEL_AEC_BINARY")
+                  or "/usr/local/sbin/wall-audio-aec")
+# ONE FILE, READ BY BOTH HALVES (terra, 2026-09-14, finding 6). An earlier draft
+# had firstboot enabling the unit from `wall.env` while this applier chose
+# `mic_clean` from a file nothing wrote, so an enabled daemon could sit there
+# cancelling a microphone no leg was reading. wall-firstboot.sh now RENDERS this
+# file from the wall.env knob, and it is the only thing either half consults.
+AEC_ENABLE_FILE = CONF_DIR / "audio-aec.env"
+AEC_ENABLE_VAR = "WALL_AUDIO_AEC"
+# ITEM J's EFFECTIVE MUTE, PUBLISHED FOR THE CANCELLER. The daemon needs it to
+# report `muted` rather than a live post-filter level while the legs are
+# stopped; it cannot read /etc under its own sandbox, and parsing the state JSON
+# in an audio loop to learn one boolean would be work paid over and over.
+INPUT_MUTE_ENV = RUN_DIR / "audio-input-mute.env"
+INPUT_MUTE_VAR = "WALL_AUDIO_INPUT_MUTED"
+
+
+def aec_available():
+    """True when the cancelled microphone may be selected. Implements: LLR-016.
+
+    DELIBERATELY NOT "is the unit running". A unit that is momentarily
+    restarting must not make the applier re-point every mic leg at the raw
+    capture and back again; the question is whether the canceller is INSTALLED
+    AND CHOSEN, and the daemon's own `Restart=always` owns the rest. If it is
+    down, `mic_clean` simply has no data and the leg's guard reports it -- which
+    is a visible, bounded failure rather than a silent flap.
+    """
+    if read_env(AEC_ENABLE_FILE, AEC_ENABLE_VAR, "0") != "1":
+        return False
+    return AEC_BINARY.exists()
+# THE EPOCH MARKER (contract 2026-09-14, section 1.1). /run is tmpfs, so the
+# absence of this file at `apply-state` time is exactly "a new life of the
+# backend": a boot, or somebody clearing /run by hand. Its presence carries the
+# generation this life is running as, so a resume re-assert, a rocker press, a
+# udev event and a broker request all find the SAME number and none of them
+# advances it. The durable half lives in the state file, which is what makes the
+# epoch monotonic across reboots rather than restarting from zero each time.
+EPOCH_MARKER = RUN_DIR / "audio-epoch.json"
+
+# Measured 2026-09-13: the headset adapter is 0d8c:0014 ("Device"), the 5.1
+# adapter 0d8c:0102 (ICUSBAUDIO7D). The USB id is matched rather than the card
+# id because "Device" is what the kernel calls ANY nameless C-Media adapter.
+HEADSET_USB_ID = "0d8c:0014"
+# Overridable for the same reason CONF_DIR and RUN_DIR are. Since the adapter
+# presence gate (282d45a) an apply with no ICUSBAUDIO7D card under it defers
+# and starts nothing, so a hermetic run on a machine with no sound card could
+# only ever exercise the deferral; the suite plants a card*/id here instead.
+PROC_ASOUND = Path(os.environ.get("WALL_PANEL_PROC_ASOUND") or "/proc/asound")
+# Where udevadm is asked about the headset card; a seam for the tests, which
+# have neither a sound card nor udev.
+SYS_CLASS_SOUND = Path("/sys/class/sound")
+# The softvol control created by asound-bus-mode.conf. It lives on the Loopback
+# card, which is always present, so the level survives a leg being stopped.
+BUS_CONTROL = "Bus"
+# The desktop's level (SR-144): a softvol of its own on the same card, declared
+# by `pcm.spdif_level`, which wall-spdif-in.service delivers into.
+SPDIF_LEVEL_CONTROL = "Spdif In Playback Volume"
+SPDIF_LEVEL_PCM = "spdif_level"
+
+# ── the centre/sub trim (step 3, D4, review finding 8) ─────────────────────
+# Two files, for the same reason audio-cards has two: ALSA reads one and the
+# scripts read the other, and neither has to parse the other's syntax. The env
+# file is the Owner's eight numbers; the conf file is the `route` rendered from
+# them. Both live in CONF_DIR, so the hermetic suite gets its own pair.
+TRIM_ENV = CONF_DIR / "audio-trim.env"
+TRIM_CONF = CONF_DIR / "audio-trim.conf"
+TRIM_ENV_PREFIX = "WALL_AUDIO_TRIM_"
+# Front full, centre and sub each half of each input -- which is exactly the
+# (L+R)/2 mono sum the Owner asked for in D4, expressed as two coefficients
+# rather than one so that the tuning session can make the sum asymmetric if the
+# room turns out to want that.
+#
+# BACK (added 2026-11-01) carries the room's music on the adapter's Back jack,
+# channels 4/5, at the same unity as the front. It is a knob of its own so that
+# `wall-audio-output trim back=0` turns the Back jack off without touching the
+# front. An env file written before this key existed simply lacks it and
+# load_trim hands it the default: an existing panel gains the Back jack on its
+# next boot's `trim --render`, with no edit to its stored numbers.
+TRIM_DEFAULTS = {"front_l": 1.0, "front_r": 1.0,
+                 "center_l": 0.5, "center_r": 0.5,
+                 "sub_l": 0.5, "sub_r": 0.5,
+                 "back_l": 1.0, "back_r": 1.0}
+TRIM_KEYS = ("front_l", "front_r", "center_l", "center_r", "sub_l", "sub_r",
+             "back_l", "back_r")
+# The convenience names a person actually types at an amplifier: `center=0.35`
+# moves both halves of the mono sum at once and keeps it a sum.
+TRIM_GROUPS = {"front": ("front_l", "front_r"),
+               "center": ("center_l", "center_r"),
+               "sub": ("sub_l", "sub_r"),
+               "back": ("back_l", "back_r")}
+# (source channel, destination channel) in the adapter's FIXED 8-channel map
+# FL FR FC LFE RL RR SL SR, measured on the panel. Physical jacks, by ear on the
+# panel 2026-11-01: Front = 0/1, Center/Sub = 2/3, Back = 4/5, Surround (the old
+# adapter's "Side") = 6/7. 6/7 are rendered as explicit zeros and have no knob:
+# that pair is wired to the desktop's line input (the 2026-09-18 pair probe,
+# d439e1e) and must never carry the room's music. 4/5 USED to be in that
+# group, on the strength of the pre-2026-09-18 belief that they were the mic
+# return; that belief was disproved by the same probe, so since 2026-11-01 they
+# carry the music on the Back jack (the `back` knob).
+TRIM_TTABLE = {"front_l": (0, 0), "front_r": (1, 1),
+               "center_l": (0, 2), "center_r": (1, 2),
+               "sub_l": (0, 3), "sub_r": (1, 3),
+               "back_l": (0, 4), "back_r": (1, 5)}
+TRIM_SILENT_CHANNELS = (6, 7)
+# A coefficient above 1.0 is digital gain on a signal that is already at the
+# bus's full scale, so it clips rather than getting louder. Some headroom is
+# allowed anyway -- a quiet sub on a lazy amplifier input is a real case, and
+# +12 dB is where the argument stops being about trim and starts being about
+# wiring. Refused above this rather than clamped: a number this far out is a
+# typo, and silently accepting half of it would be worse than saying no.
+TRIM_MAX = 4.0
+TRIM_MAX_DB = 20.0 * math.log10(TRIM_MAX)
+
+# ── the mic legs (step 4: item 23 C, D3, D4) ──────────────────────────────
+# Same two-file shape as the trim, for the same reason: ALSA reads one, the
+# scripts read the other, neither parses the other's syntax, and the numbers
+# worth tuning at a desk move with a subcommand rather than an editor.
+MIC_ENV = CONF_DIR / "audio-mic.env"
+MIC_CONF = CONF_DIR / "audio-mic.conf"
+MIC_ENV_PREFIX = "WALL_AUDIO_MIC_"
+# THE CAPTURE GAIN DEFAULT IS A MEASUREMENT, NOT A GUESS. The panel microphone
+# was found CLIPPING at the level it had been left at (capture 62 %, +12 dB,
+# peak 32768, -15.2 dBFS RMS). Read back off the panel on 2026-09-14 after the
+# AEC measurement run had lowered it live: `Capture` 15/63 = 24 % = -6.00 dB
+# with `Internal Mic Boost` 0, and that is what is seeded here so a firstboot
+# re-run agrees with the hardware instead of shouting over it.
+#
+# REAR_LEVEL is the adapter's own per-channel value for the MIC RETURN pair, on
+# its 0..197 / -36.93..0 dB scale. The pair is channels 6 and 7 (MIC_REAR_CHANNELS
+# below); this comment used to say 4 and 5, which was the pre-2026-09-18 belief
+# the pair probe disproved. 66 is what the Owner's bench session set the FRONT
+# pair to, i.e. a level already proven sane out of this adapter's analog
+# section. It is a bench number: turn it with
+# `wall-audio-output mic rear_level=N` while watching the desktop's input meter.
+# Channels 4/5 are NOT governed by this: they carry music on the Back jack and
+# follow the front level (see set_back_level).
+MIC_DEFAULTS = {"capture_percent": 62, "boost": 0, "headset_capture_percent": 60,
+                "rear_level": 66, "rear_gain": 1.0}
+MIC_INT_KEYS = ("capture_percent", "boost", "headset_capture_percent", "rear_level")
+MIC_KEYS = ("capture_percent", "boost", "headset_capture_percent",
+            "rear_level", "rear_gain")
+MIC_LIMITS = {"capture_percent": (0, 100), "boost": (0, 3),
+              "headset_capture_percent": (0, 100), "rear_level": (0, 197)}
+# The desktop Line In cable is on the adapter's Side jack.  The first physical
+# pair probe on 2026-09-18 proved channels 6/7 reach that cable; a tone on the
+# nominal Rear pair (4/5) did not move the receiving meter at all.  Keep the
+# historical REAR names in the persisted interface, but route them to the
+# measured connector rather than the intended-on-paper one.
+MIC_REAR_CHANNELS = (6, 7)
+# Every other channel of that map, written into the generated route as an
+# EXPLICIT zero. This is now the ONLY thing keeping the microphone out of the
+# speakers: the adapter has a single mute switch for all eight channels (numid 7
+# is one boolean, measured), so it cannot be used to silence the front while the
+# rear carries the mic. See wall_audio_state.plan for the whole argument.
+MIC_SILENT_CHANNELS = (0, 1, 2, 3, 4, 5)
+MIC_GAIN_MAX = 4.0
+MIC_SOURCE_VAR = "WALL_AUDIO_MIC_SOURCE"
+MIC_SOURCE_ENV = RUN_DIR / "audio-mic-source.env"
+# WHICH OUTPUT THE LAST APPLY LEFT THE HARDWARE IN. It lives in /run (tmpfs), so
+# it is absent after every boot, and absent means "unknowable": the first apply
+# of a boot may mute the built-in speaker without knowing it was ever raised.
+APPLIED_OUTPUT_VAR = "WALL_AUDIO_APPLIED_OUTPUT"
+APPLIED_OUTPUT_ENV = RUN_DIR / "audio-applied-output.env"
+MIC_REAR_PCM = "mic_rear"
+MIC_REAR_UNIT = "wall-mic-rear.service"
+# numid of the adapter's eight-value `Speaker Playback Volume`.
+ADAPTER_SPEAKER_NUMID = 8
+
+# The two chains speaker_out can slave onto, named in asound-bus-mode.conf.
+# `speaker_multi` is the 8-channel route with the centre and sub; the stereo one
+# is exactly what shipped before step 3 and is the fallback.
+SPEAKER_CHAIN_MULTI = "speaker_multi"
+SPEAKER_CHAIN_STEREO = "speaker_stereo"
+SPEAKER_CHAIN_VAR = "WALL_AUDIO_SPEAKER_CHAIN"
+SPEAKER_CHAIN_ENV = RUN_DIR / "audio-speaker.env"
+SPEAKER_OUT_UNIT = "wall-speaker-out.service"
+
+
+def log(message):
+    """One line to the journal. stderr, so systemd stamps the unit identity."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def read_env(path, key, default):
+    """One KEY=value out of a generated env file, or the default."""
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith(key + "="):
+                value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if value:
+                    return value
+    except OSError:
+        pass
+    return default
+
+
+def current_mode():
+    """trigger | panel | bus. A missing file means trigger, as it always has."""
+    try:
+        value = MODE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "trigger"
+    return value if value in ("trigger", "panel", "bus") else "trigger"
+
+
+def adapter_present(card, proc_asound=PROC_ASOUND):
+    """Whether the configured 5.1 adapter card is enumerated now.
+
+    The ALSA id is stable while its number and USB path are not. An absent
+    adapter is an expected slow-boot/replug state; a present adapter whose
+    mixer or legs fail remains an apply failure.
+    Implements: SR-038, LLR-936
+    """
+    try:
+        candidates = proc_asound.glob("card*/id")
+    except OSError:
+        return False
+    for identifier in candidates:
+        try:
+            if identifier.read_text(encoding="utf-8").strip() == card:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def headset_card(proc_asound=PROC_ASOUND):
+    """The ALSA card id of the headset adapter, or None if it is not plugged in.
+
+    Two files per card, both measured on the panel 2026-09-13:
+    `/proc/asound/cardN/usbid` carries "0d8c:0014" for exactly this device, and
+    `/proc/asound/cardN/id` carries the id ALSA knows it by. The id file is read
+    rather than the sibling `/proc/asound/<id> -> cardN` symlink: both exist, but
+    only one of them is a plain read that cannot be confused by a second card
+    whose id differs only by a suffix.
+
+    This is the only place the panel decides which card is the headset, and it is
+    recomputed on every apply -- a re-enumeration can change the index and, on a
+    panel with a second nameless adapter, even the id (Device, Device_1).
+    """
+    try:
+        entries = sorted(Path(proc_asound).glob("card*/usbid"))
+    except OSError:
+        return None
+    for usbid in entries:
+        try:
+            if usbid.read_text(encoding="utf-8").strip().lower() != HEADSET_USB_ID:
+                continue
+            card = (usbid.parent / "id").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        # An id with a space or a slash in it would be unquotable in the
+        # EnvironmentFile and unusable as an ALSA card name; refuse rather than
+        # hand alsaloop something that will fail obscurely.
+        if card and card == card.strip() and not set(card) & set(" \t\n\"'/"):
+            return card
+        log("headset adapter present but its card id %r is unusable" % card)
+        return None
+    return None
+
+
+# The same shape `wall-bluetooth-device` validates on its own side. Repeated
+# rather than imported because this script does not import the broker's tree and
+# must not start: an address is the one value that reaches a BlueALSA PCM name,
+# and a malformed one there is a leg that fails in a way nobody can read.
+BT_ADDRESS = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
+
+
+def bt_headset(path=None):
+    """(address, alias) of the connected Bluetooth headset, or (None, None).
+
+    THE OBSERVER DECIDES, NOT THIS SCRIPT. Which connected device counts as a
+    headset -- trusted, and advertising the hands-free UNIT role -- is a BlueZ
+    question, and `wall-bluetooth-device` is the only thing here that may ask
+    one. This reads the answer.
+
+    EVERY FAILURE IS "NO BLUETOOTH HEADSET", which resolves Headset to the USB
+    adapter or to the red icon. That is the same direction the rest of the
+    switch fails in: a leg that does not run is a degraded panel, and falling
+    back to the wired headset is what the Owner's ruling asks for anyway.
+    """
+    try:
+        with open(path or BT_HEADSET_DOC, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(stored, dict):
+        return None, None
+    address = str(stored.get("address") or "").upper()
+    if not BT_ADDRESS.fullmatch(address):
+        return None, None
+    alias = stored.get("alias")
+    return address, alias if isinstance(alias, str) and alias else None
+
+
+def headset_syspath(proc_asound=PROC_ASOUND, sys_class_sound=SYS_CLASS_SOUND):
+    """The sysfs path of the headset card, for udevadm. None if it is not there.
+
+    IT IS `cardN`, NOT THE ALSA ID, AND THE DIFFERENCE IS THE WHOLE FUNCTION.
+    sysfs names the class entry by the card NUMBER (`/sys/class/sound/card1`);
+    the ALSA id `headset_card` returns is the name the adapter enumerates under
+    ("Device" for this nameless C-Media part) and has no sysfs entry of its own.
+    Looking the id up under /sys/class/sound therefore never resolves, udevadm
+    is never asked, and -- because every doubt resolves to "coldplug" -- no
+    runtime plug would EVER auto-switch again. Caught by review, 2026-09-13.
+
+    So the number is taken from the same scan that finds the card: the parent
+    directory of the matching `/proc/asound/cardN/usbid` IS `cardN`.
+    """
+    try:
+        entries = sorted(Path(proc_asound).glob("card*/usbid"))
+    except OSError:
+        return None
+    for usbid in entries:
+        try:
+            if usbid.read_text(encoding="utf-8").strip().lower() != HEADSET_USB_ID:
+                continue
+        except OSError:
+            continue
+        path = Path(sys_class_sound) / usbid.parent.name
+        return str(path) if path.exists() else None
+    return None
+
+
+def device_initialized_usec(syspath, run=subprocess.run):
+    """When udev first finished processing this device, in CLOCK_MONOTONIC usec.
+
+    `USEC_INITIALIZED` is set by udev the first time it processes a device and
+    is never rewritten by a later `change`, so it answers exactly the question
+    the ruling asks: did this adapter come into existence before or after the
+    stored position was applied? It is the same clock `time.monotonic()` reads.
+
+    None on any doubt at all -- no udevadm, no property, an unparseable value --
+    and the caller treats None as "boot", which is the safe direction: the worst
+    case is an Owner who has to move the switch by hand, never a panel that
+    moves it for them.
+    """
+    if not syspath:
+        return None
+    try:
+        done = run(["/usr/bin/udevadm", "info", "--query=property", "--path", syspath],
+                   check=False, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    for line in (done.stdout or "").splitlines():
+        key, _, value = line.partition("=")
+        if key == "USEC_INITIALIZED":
+            try:
+                return int(value.strip())
+            except ValueError:
+                return None
+    return None
+
+
+def system_is_up(run=subprocess.run):
+    """Has systemd finished booting? None when the question cannot be answered.
+
+    `systemctl is-system-running` prints `initializing`/`starting` until
+    `startup-finished`, then `running` (or `degraded`, which is still up). This
+    is the gate that a SLOW BOOT CANNOT OUTRUN, and it is why the design does
+    not lean on systemd-udev-settle: settle only drains the queue it can see, so
+    an adapter behind a slow hub that enumerates a second after settle returned
+    would look like a runtime plug and fire the one-shot against the ruling.
+    While systemd still says `starting`, coldplug is still plausible and the
+    Owner's stored position wins. A slow boot simply stays `starting` longer --
+    there is no number here to be wrong about.
+    """
+    try:
+        done = run(["/usr/bin/systemctl", "is-system-running"],
+                   check=False, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    answer = (done.stdout or "").strip()
+    if answer in ("running", "degraded", "maintenance", "stopping"):
+        return True
+    if answer in ("initializing", "starting"):
+        return False
+    return None
+
+
+def read_boot_stamp(path=None):
+    """The monotonic microsecond at which this boot's stored position was applied.
+
+    The path defaults to BOOT_STAMP at CALL time, not at definition time, so the
+    tests can point the pair at a temp file.
+    """
+    path = BOOT_STAMP if path is None else path
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = raw.get("monotonic_usec") if isinstance(raw, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        # A negative stamp would sit before every real initialization time and
+        # turn every coldplug into a plug event -- the exact failure this file
+        # exists to prevent. Refuse it; None is read as "coldplug".
+        return None
+    return value
+
+
+def write_boot_stamp(path=None, dry_run=False, monotonic_usec=None):
+    """Mark the moment the stored position became true. Called by apply-state.
+
+    `monotonic_usec` IS SAMPLED BY THE CALLER, AT THE START OF THE APPLY, AND
+    THE FILE IS WRITTEN AT THE END. Two review findings meet here. Writing the
+    file early would classify a device that enumerated during the apply as a
+    plug event before the stored position had been applied at all; sampling the
+    clock late would classify a plug that arrived DURING the apply -- and whose
+    presence unit is sitting on the flock waiting for us -- as coldplug, and
+    swallow a real one. Sampling early and publishing late is right on both
+    counts: the mark means "the world as this apply found it".
+
+    A dry run still writes a stamp that is NOT the panel's own, on exactly
+    save_state's reasoning: the hermetic suite drives the real applier through
+    a boot and then a plug, and the difference between them is this file.
+    """
+    path = BOOT_STAMP if path is None else path
+    if dry_run and Path(path) == LIVE_RUN_DIR / "audio-boot-apply.json":
+        print("write %s (suppressed: --dry-run on the live boot stamp)" % path)
+        return
+    if monotonic_usec is None:
+        monotonic_usec = int(time.monotonic() * 1_000_000)
+    stamp = {"monotonic_usec": max(0, int(monotonic_usec))}
+    write_atomic(path, json.dumps(stamp) + "\n", mode=0o644)
+
+
+def read_epoch_marker(path=None):
+    """This life of the backend, as (generation, request high-water mark).
+
+    (None, -1) means /run carries no usable marker: either the panel has just
+    booted (tmpfs is empty) or somebody removed it. That is NOT "carry on with
+    whatever the state file says" -- see `_locked_apply`, which treats a missing
+    marker as an epoch break and refuses every request that names a generation
+    until `apply-state` re-establishes one.
+
+    THE MARK IS IN THE MARKER, NOT ONLY IN THE STATE (terra, 2026-09-14,
+    finding 1). Carrying only the generation left a hole: a state file rolled
+    back to an OLD `request_seq` while the marker still named the CURRENT epoch
+    meant a delayed request with the live generation and a sequence above the
+    rolled-back mark was accepted and applied. The high-water mark has to be
+    restored from the same authority the generation is, or the rollback quietly
+    re-opens every request the applier had already refused.
+
+    Inputs:  path: the marker file (a test seam); defaults to EPOCH_MARKER at
+             CALL time, so the hermetic suite's WALL_PANEL_RUN_DIR is honoured.
+    Outputs: (int generation or None, int mark >= -1)
+    Implements: SR-028, LLR-014
+    """
+    path = EPOCH_MARKER if path is None else path
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, -1
+    if not isinstance(raw, dict):
+        return None, -1
+    value = raw.get("generation")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        # A malformed marker is worse than none: it would pin this life to a
+        # number nothing agrees on. Read it as absent and let apply-state mint a
+        # fresh epoch over it.
+        return None, -1
+    mark = raw.get("request_seq")
+    if not isinstance(mark, int) or isinstance(mark, bool) or mark < -1:
+        mark = -1
+    return value, mark
+
+
+def write_epoch_marker(generation, request_seq=-1, path=None, dry_run=False):
+    """Publish the epoch this life of the backend is running as, and its mark.
+
+    A dry run still writes a marker it was GIVEN (the same rule save_state and
+    write_boot_stamp follow), because the hermetic suite drives the real applier
+    across a simulated reboot and the presence or absence of this file is the
+    whole difference between "same epoch" and "new epoch".
+    """
+    path = EPOCH_MARKER if path is None else path
+    if dry_run and Path(path) == LIVE_RUN_DIR / "audio-epoch.json":
+        print("write %s (suppressed: --dry-run on the live epoch marker)" % path)
+        return
+    write_atomic(path, json.dumps({"generation": int(generation),
+                                   "request_seq": int(request_seq)}) + "\n",
+                 mode=0o644)
+
+
+def open_epoch(state, dry_run=False):
+    """Decide this life's generation. Only `apply-state` may call this.
+
+    A marker in /run means this life already has an epoch and it is kept. No
+    marker means /run was cleared -- a boot -- so the epoch ADVANCES by one from
+    the durable value in the state file, which is what makes it monotonic across
+    reboots instead of restarting at zero and colliding with requests minted
+    before the power cut.
+
+    Inputs:  state: a normalized state dict (mutated in place, like the rest of
+             the apply path)
+    Outputs: (state, [journal lines])
+    Implements: SR-028, LLR-014
+    """
+    existing, mark = read_epoch_marker()
+    if existing is not None:
+        lines = []
+        if state["generation"] != existing:
+            # The durable file and the marker disagree: a state file was rolled
+            # back or replaced under a running panel. The MARKER wins, because
+            # every request minted in this life was stamped from it, and the
+            # state file is brought back up to it.
+            lines.append("epoch %d restored from the run marker (state file said %d)"
+                         % (existing, state["generation"]))
+            state["generation"] = existing
+        if mark > state["request_seq"]:
+            lines.append("request mark %d restored from the run marker "
+                         "(state file said %d)" % (mark, state["request_seq"]))
+            state["request_seq"] = mark
+        return state, lines
+    generation = state["generation"] + 1
+    if generation > 9007199254740991:
+        # Unreachable in practice (one per boot), but a wrapped epoch would be a
+        # silently accepted stale request, so it is refused loudly instead.
+        raise policy.StateError("epoch exhausted")
+    state["generation"] = generation
+    write_epoch_marker(generation, state["request_seq"], dry_run=dry_run)
+    return state, ["epoch %d opened (no run marker: this is a new backend life)"
+                   % generation]
+
+
+def is_boot_presence(initialized_usec, stamp=None, system_up=None):
+    """Is this presence report coldplug (a fact) or a runtime plug (an event)?
+
+    THE MECHANISM, AND WHY IT IS THIS ONE.
+
+    Three were available. An `/proc/uptime` threshold is a guess with a number
+    in it, and the number is wrong on exactly the boot that is slow enough to
+    matter -- a USB bus that enumerates at t+12 s on a cold morning would fire
+    the one-shot against the ruling. An explicit `--boot` flag set by the udev
+    rule cannot be written honestly: udev rules cannot portably tell a coldplug
+    event from a hot-plug one (`SYNTH_UUID` semantics differ by systemd
+    version), and a flag baked into the rule would also be wrong for every
+    runtime re-trigger. What is left is a comparison between marks on ONE
+    monotonic clock, and this function is TWO gates over that clock, not one:
+
+    GATE 1 -- HAS THE BOOT FINISHED AT ALL? While `systemctl is-system-running`
+    still says `starting`, a device appearing is still plausibly coldplug, and
+    the Owner's stored position wins. A slow boot stays `starting` for longer,
+    all by itself; there is no number here to be wrong about. This gate exists
+    because the first draft leaned on `systemd-udev-settle`, and review was
+    right that settle only drains the queue it can SEE: an adapter behind a slow
+    hub that enumerates one second after settle returned would have been read as
+    a plug event and fired the one-shot against the ruling.
+
+    GATE 2 -- DID THIS DEVICE PREDATE THE STORED POSITION? `USEC_INITIALIZED`
+    is when udev first processed THIS device; the stamp is what `apply-state`
+    sampled when it began applying the stored position. Earlier means it was
+    there across the boot. This is what catches the reports that arrive long
+    after the boot has finished -- a `udevadm trigger`, a manual `systemctl
+    start`, the presence unit being re-run -- none of which is a plug.
+
+    An unanswerable gate 1 (no systemctl) is BOOT. A boot that has finished with
+    no stamp at all is a RUNTIME report: `/run` has been cleared or the state
+    unit never ran, and a genuine plug must still work -- and `wall_audio_state`
+    refuses to auto-switch for an adapter it already believed present, which is
+    what stops that fallback from firing on a device that never went anywhere.
+    """
+    if system_up is None:
+        system_up = system_is_up()
+    if system_up is not True:
+        return True
+    if stamp is None:
+        stamp = read_boot_stamp()
+    if stamp is None:
+        return False
+    if initialized_usec is None:
+        return True
+    return initialized_usec <= stamp
+
+
+@contextlib.contextmanager
+def apply_lock(path=None, dry_run=False):
+    """Serialize applies. Blocking, because every caller's work must still land.
+
+    A rocker press that gave up because a udev event held the lock would be a
+    volume change the Owner made and cannot see. The critical section is a
+    handful of subprocess calls, so waiting is bounded in practice.
+    """
+    if dry_run:
+        yield
+        return
+    if fcntl is None:
+        # Only reachable off Linux, where there is no panel to serialize against.
+        # The panel itself always has fcntl, so this is never the live path; it
+        # is here so the applier can be imported and driven by the dev box tests.
+        yield
+        return
+    path = Path(path or LOCK_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)
+
+
+class Applier:
+    """Runs (or, with dry_run, prints) the privileged half of one apply."""
+
+    def __init__(self, dry_run=False, run=subprocess.run):
+        self.dry_run = dry_run
+        self._run = run
+        self.commands = []
+
+    def command(self, argv, required=True, quiet=False, timeout=15):
+        """Run one command; returns 0 on success, 1 on a failure that counts.
+
+        `required` False means a failure is logged rather than counted -- a card
+        that has just been unplugged has no controls to set, which is the normal
+        headset case and not an error. `quiet` suppresses the log line for an
+        attempt that is expected to fail and will be retried, so that a normal
+        start does not put twenty identical lines in the journal.
+        """
+        self.commands.append(list(argv))
+        if self.dry_run:
+            print(" ".join(argv))
+            return 0
+        try:
+            done = self._run(argv, check=False, capture_output=True, text=True,
+                             timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not quiet:
+                log("FAILED: %s: %s" % (" ".join(argv), exc))
+            return 1 if required else 0
+        if done.returncode != 0:
+            detail = (done.stderr or done.stdout or "").strip().splitlines()
+            if not quiet:
+                log("%s: %s: %s" % ("FAILED" if required else "note",
+                                    " ".join(argv), detail[0] if detail else "no detail"))
+            return 1 if required else 0
+        return 0
+
+    def capture(self, argv, timeout=15):
+        """Run one command for its STDOUT. Returns the text, or None.
+
+        Separate from `command` because a read is not a change: it is not
+        recorded in `self.commands` as something that was done to the panel, and
+        under `dry_run` it still runs, because a dry run that cannot read the
+        hardware cannot tell the caller what it would have written. Every
+        failure -- a missing binary, a timeout, a non-zero exit -- answers None,
+        and every caller must treat None as "leave the hardware alone".
+        """
+        try:
+            done = self._run(argv, check=False, capture_output=True, text=True,
+                             timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log("could not read %s: %s" % (" ".join(argv), exc))
+            return None
+        if done.returncode != 0:
+            return None
+        return done.stdout
+
+
+def write_atomic(path, text, mode=0o644, dry_run=False):
+    """Replace a file in one rename, so no reader ever sees half a state.
+
+    The state file is read by the amplifier detector and by the broker's status
+    path while it is being written; a truncate-then-write would hand them an
+    empty output field, which `normalize` would answer with `speaker` -- audio
+    in the room at a moment nobody asked for it.
+    """
+    if dry_run:
+        print("write %s" % path)
+        return
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".new")
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+
+
+def _muted_default():
+    """The default state, with the microphone MUTED.
+
+    What an unreadable or unparseable state file falls back to. `default_state()`
+    is Speaker and UNMUTED, which is right for a panel that has never been
+    configured and wrong for one whose state file we just failed to read: the
+    applier PERSISTS what it loaded before it applies it, so an unreadable file
+    was being rewritten as a valid, unmuted one and the units' own gate then saw
+    consent that nobody gave (terra, round 4).
+    """
+    state = policy.default_state()
+    state["input_muted"] = True
+    return state
+
+
+def load_state(path=STATE_FILE):
+    """The stored state, normalized. A missing or unreadable file is the default.
+
+    Returns (state, note) where note is a journal line when the file had to be
+    replaced -- a state file that silently reverted to speaker at full level is
+    exactly the kind of change the Owner must be able to find afterwards.
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # A panel that has never been configured. There is no prior mute to
+        # lose, so this is the ONE fallback that stays unmuted; a fresh image
+        # whose microphone needed a button press nobody has a button for yet
+        # (the chrome is step 5) would be a worse failure than the one below.
+        return policy.default_state(), "no state file yet; defaults applied"
+    except (OSError, ValueError) as exc:
+        # A file that EXISTS and cannot be read is different in kind: it may
+        # have said `input_muted: true` a moment ago, and the applier PERSISTS
+        # what it loaded before it applies it -- so returning the unmuted
+        # default here rewrote an unreadable file into valid, unmuted consent
+        # that nobody gave, and the units' own gate then saw it (terra, round 4).
+        return _muted_default(), ("state file unusable (%s); defaults applied "
+                                  "with the MICROPHONE MUTED" % exc)
+    state = policy.normalize(raw)
+    # What was ACTUALLY replaced, field by field: the loaded document against
+    # the normalized one. The previous spelling compared the normalized state
+    # with itself, which is equal by construction, so a partial or
+    # malformed-but-parseable file was silently corrected -- exactly the
+    # "reverted to speaker at full level with nothing in the journal" case this
+    # note exists to prevent.
+    replaced = sorted(key for key, value in state.items()
+                      if not isinstance(raw, dict) or raw.get(key) != value)
+    if replaced:
+        return state, "state file repaired: %s" % ", ".join(replaced)
+    return state, None
+
+
+def save_state(state, path=STATE_FILE, dry_run=False):
+    """Persist the state. A dry run still writes a state file it was GIVEN.
+
+    --dry-run suppresses the privileged half -- systemctl, amixer, /run -- and
+    nothing else, so that a test can drive a sequence of real requests through
+    the real applier and read back what each one decided. Writing the PANEL's
+    own state file from a dry run would defeat the word, so that one alone is
+    refused, out loud.
+    """
+    if dry_run and Path(path) == STATE_FILE:
+        print("write %s (suppressed: --dry-run on the live state file)" % path)
+        return
+    write_atomic(path, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o644)
+
+
+# How long to wait for the softvol control to appear after a leg starts, and
+# how often to look. Sized from the forwarders' own start: alsaloop opens its
+# PCMs immediately, so this is a fraction of a second in the normal case and the
+# ceiling only matters on a panel that is already struggling.
+BUS_CONTROL_ATTEMPTS = 20
+BUS_CONTROL_INTERVAL_SECONDS = 0.1
+# After this many fruitless attempts (0.5 s), open the leg's PCM ourselves once
+# rather than keep waiting for someone else to. See set_bus_level.
+BUS_CONTROL_PREOPEN_AFTER = 5
+# The PCM that DECLARES the softvol for each position. Named here because the
+# pre-open must open the plugin that creates the control, not the bus: `Bus`
+# lives on speaker_out, headset_out, builtin_out and bt_headset_out in asound-bus-mode.conf,
+# and opening `bus` would create nothing.
+#
+# HEADSET HAS TWO, BECAUSE IT RESOLVES (B4). The pre-open has to open the
+# plugin the LEG will open, or the control is declared on the wrong chain and
+# the level lands nowhere; `bus_control_pcm` below picks, from the one
+# resolution in the policy.
+BUS_CONTROL_PCM = {"speaker": "speaker_out", "headset": "headset_out",
+                   "builtin": "builtin_out"}
+BUS_CONTROL_PCM_BT_HEADSET = "bt_headset_out"
+
+
+def bus_control_pcm(state):
+    """Which plugin declares the softvol for the position `state` selects."""
+    if (state["output"] == "headset"
+            and policy.headset_via(state) == policy.HEADSET_VIA_BLUETOOTH):
+        return BUS_CONTROL_PCM_BT_HEADSET
+    return BUS_CONTROL_PCM.get(state["output"])
+
+
+
+def PRE_OPEN_ARGS(pcm):
+    """The pre-open: open `pcm`, write ONE frame of digital silence, exit.
+
+    It was `aplay -q -D <pcm> /dev/null`, which never opens the device at all:
+    aplay reads a WAV header first and /dev/null has none ("read_header: read
+    error", exit 1). Measured on the panel 2026-09-14 00:58 -- every probe and
+    every softvol pre-open had been failing silently, which is why the Bus
+    control "never appeared" on the first mode switch and why the 8-channel
+    speaker chain always "would not open" while `aplay -D speaker_multi` of a
+    real file played fine. Raw S16 stereo at the bus rate with `-s 1` writes a
+    single zero frame: inaudible, and the chain is genuinely opened.
+    """
+    return ["/usr/bin/aplay", "-q", "-D", pcm, "-t", "raw", "-f", "S16_LE",
+            "-r", "48000", "-c", "2", "-s", "1", "/dev/zero"]
+
+def declare_bus_control(applier, pcm):
+    """Open the leg's PCM once so softvol creates its control, before any audio.
+
+    `aplay -D speaker_out` of one raw zero frame opens the plugin chain (see PRE_OPEN_ARGS)
+    and exits; the control it declares stays on the Loopback card afterwards.
+    Called BEFORE the forwarder starts, and that ordering is the point: review
+    found that creating the control after the leg was already running left a
+    window in which a freshly created softvol sat at its default -- full scale --
+    with the forwarder feeding it. Nothing is audible during the pre-open
+    itself, because there is no source and no frames.
+
+    Never required, and given a short timeout of its own: this runs while the
+    apply lock is held, so an ALSA open that wedges must not hold the switch.
+    """
+    return applier.command(PRE_OPEN_ARGS(pcm),
+                           required=False, quiet=True, timeout=5) == 0
+
+
+def set_bus_level(applier, card, level, expected=True, sleep=time.sleep, pcm=None):
+    """Set the bus softvol, retrying until the control exists. True if it took.
+
+    `expected` False means no leg is running (mute, or headset with no adapter),
+    so the control legitimately does not exist and one attempt is enough.
+
+    `pcm` IS THE FIX FOR THE 2026-09-13 INSTALL FAILURE. `wall-audio-mode bus`
+    ran the first apply of the boot and logged `amixer sset Bus 60%` failing:
+    softvol creates its control when a CLIENT OPENS the PCM that declares it,
+    and on a panel that has just had its whole graph swapped there may be no
+    client for longer than the retry window. Waiting harder would only make the
+    window a bigger guess, so after BUS_CONTROL_PREOPEN_AFTER fruitless
+    attempts the applier opens the PCM itself -- `aplay -D <pcm>` of one raw zero frame (PRE_OPEN_ARGS),
+    which opens, writes no frames and exits, so the control exists afterwards
+    and not one sample reaches the room. It is tried once, it is not required,
+    and the retry loop stays bounded either way.
+    Implements: SR-028, LLR-014
+    """
+    attempts = BUS_CONTROL_ATTEMPTS if expected else 1
+    preopened = False
+    for attempt in range(attempts):
+        if pcm and expected and attempt == BUS_CONTROL_PREOPEN_AFTER and not preopened:
+            preopened = True
+            applier.command(PRE_OPEN_ARGS(pcm),
+                            required=False, quiet=True)
+        # required=True so that a missing control is REPORTED to this loop as a
+        # failure; the caller decides what it means, and never counts it as a
+        # failed apply -- the audio is playing either way, only the level is in
+        # question.
+        if applier.command(["/usr/bin/amixer", "-c", card, "-q", "sset",
+                            BUS_CONTROL, "%d%%" % level],
+                           quiet=attempt < attempts - 1) == 0:
+            return True
+        if attempt < attempts - 1:
+            sleep(BUS_CONTROL_INTERVAL_SECONDS)
+    return not expected
+
+
+def set_spdif_level(applier, card, db):
+    """Set the desktop's softvol. True if it took. Implements: SR-144, LLR-1443.
+
+    The control normally exists: wall-spdif-in holds the PCM open whenever the
+    panel is in bus mode. It will not when that leg is down, a sleeping desktop
+    being the ordinary reason, so a refusal is answered by declaring it and asking
+    once more. The value is the level minus the range's floor; one value fills
+    every channel (measured for this kind of control: see panel-amp-trigger.py
+    FadeStage.argv). A failure is a journal line and not a failed apply, the same
+    judgement set_bus_level's caller makes: the audio plays either way.
+    """
+    argv = ["/usr/bin/amixer", "-c", card, "-q", "cset",
+            "name=%s" % SPDIF_LEVEL_CONTROL, str(db - policy.SPDIF_LEVEL_MIN_DB)]
+    if applier.command(argv, quiet=True) == 0:
+        return True
+    declare_bus_control(applier, SPDIF_LEVEL_PCM)
+    if applier.command(argv, quiet=True) == 0:
+        return True
+    log("S/PDIF level %+d dB could not be applied: the control never appeared" % db)
+    return False
+
+
+def load_trim(path=None):
+    """The eight trim coefficients, with a note for anything that had to be replaced.
+
+    Field by field, exactly as `policy.normalize` treats the state file and for
+    the same reason: a typo in one number must not throw the other seven away and
+    leave the room with no centre channel. A key the file lacks (the back keys,
+    on a panel whose env file predates them) takes its default silently.
+
+    Inputs:  path: the env file, or None for TRIM_ENV
+    Outputs: (dict of TRIM_KEYS -> float, [journal lines])
+    Implements: SR-028, LLR-014
+    """
+    path = TRIM_ENV if path is None else Path(path)
+    values = dict(TRIM_DEFAULTS)
+    notes = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return values, []
+    except OSError as exc:
+        return values, ["trim file unusable (%s); defaults applied" % exc]
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, raw = line.partition("=")
+        name = name.strip()
+        if not name.startswith(TRIM_ENV_PREFIX):
+            continue
+        key = name[len(TRIM_ENV_PREFIX):].lower()
+        if key not in TRIM_DEFAULTS:
+            notes.append("trim %s is not a channel this panel has: ignored" % key)
+            continue
+        ok, value = parse_trim_value(raw.strip().strip('"').strip("'"))
+        if not ok:
+            notes.append("trim %s=%r refused (%s); using %.3f"
+                         % (key, raw.strip(), value, TRIM_DEFAULTS[key]))
+            continue
+        values[key] = value
+    return values, notes
+
+
+def parse_trim_value(raw):
+    """(True, float) for an acceptable coefficient, (False, reason) otherwise."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return False, "not a number"
+    if value != value or value in (float("inf"), float("-inf")):
+        return False, "not a finite number"
+    if value < 0.0:
+        # A negative coefficient is a phase inversion, which on a summed mono
+        # feed to a centre and a sub is a cancellation, not a trim. If anyone
+        # ever wants one it should be a deliberate new knob with its own name.
+        return False, "negative: a phase inversion is not a trim"
+    if value > TRIM_MAX:
+        return False, ("above %.1f (%+.1f dB): that is a wiring problem, not a trim"
+                       % (TRIM_MAX, TRIM_MAX_DB))
+    return True, value
+
+
+def render_trim_conf(values):
+    """The ALSA `route` for the speaker leg, as text. Pure; the caller writes it.
+
+    This is the ONLY definition of `pcm.speaker_multi`. asound-bus-mode.conf
+    loads it through a hook with `errors false`, so a missing or unreadable file
+    leaves the name undefined rather than taking the whole configuration -- and
+    with it `default`, the bus and the headset leg -- down with it. The applier's
+    probe then finds the multi chain unopenable and falls back to stereo.
+    Implements: SR-028, LLR-014
+    """
+    lines = [
+        "# /etc/wall-panel/audio-trim.conf — GENERATED by `wall-audio-output trim`.",
+        "# Edit with that command, not by hand: this file is rewritten whole.",
+        "# The 8-channel map is the adapter's and is fixed:",
+        "#   0 FL  1 FR  2 FC  3 LFE  4 RL  5 RR  6 SL  7 SR",
+        "pcm.speaker_multi {",
+        "    type route",
+        "    slave {",
+        '        pcm "speaker_hw8"',
+        "        channels 8",
+        "    }",
+    ]
+    for key in TRIM_KEYS:
+        source, destination = TRIM_TTABLE[key]
+        lines.append("    ttable.%d.%d %.4f  # %s" % (source, destination,
+                                                     values[key], key))
+    # The cross terms the six knobs do not name: front stays stereo because L
+    # does not reach FR and R does not reach FL.
+    lines.append("    ttable.1.0 0.0000  # R does not reach FL: front stays stereo")
+    lines.append("    ttable.0.1 0.0000  # L does not reach FR")
+    # The cross terms the back knobs do not name: Back is stereo too, so R does
+    # not reach RL and L does not reach RR.
+    lines.append("    ttable.1.4 0.0000  # R does not reach RL: back stays stereo")
+    lines.append("    ttable.0.5 0.0000  # L does not reach RR")
+    for channel in TRIM_SILENT_CHANNELS:
+        # Written out rather than left implicit: "silent on purpose" and
+        # "forgotten" must not look the same in a generated file. 6/7 carry the
+        # desktop's line input (measured 2026-09-18), and the room's music must
+        # never reach them.
+        lines.append("    ttable.0.%d 0.0000" % channel)
+        lines.append("    ttable.1.%d 0.0000" % channel)
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def render_trim_env(values):
+    """The eight coefficients, as the env file the next run reads back."""
+    lines = ["# GENERATED by `wall-audio-output trim`. Must agree with audio-trim.conf."]
+    for key in TRIM_KEYS:
+        lines.append("%s%s=%.4f" % (TRIM_ENV_PREFIX, key.upper(), values[key]))
+    return "\n".join(lines) + "\n"
+
+
+def parse_trim_assignments(assignments, values):
+    """Fold `key=value` arguments into a copy of `values`, or raise ValueError.
+
+    NOTHING IS WRITTEN UNTIL EVERY ARGUMENT HAS PARSED. A tuning session that
+    typed three changes and fat-fingered the fourth must not end up with the
+    first three applied and no idea which: the command either moves the whole
+    table or none of it.
+    """
+    wanted = dict(values)
+    for assignment in assignments:
+        name, separator, raw = assignment.partition("=")
+        if not separator:
+            raise ValueError("%r is not KEY=VALUE (keys: %s)"
+                             % (assignment,
+                                ", ".join(sorted(TRIM_GROUPS) + list(TRIM_KEYS))))
+        key = name.strip().lower()
+        ok, value = parse_trim_value(raw.strip())
+        if not ok:
+            raise ValueError("%s=%s refused: %s" % (key, raw.strip(), value))
+        if key in TRIM_GROUPS:
+            for member in TRIM_GROUPS[key]:
+                wanted[member] = value
+        elif key in TRIM_DEFAULTS:
+            wanted[key] = value
+        else:
+            raise ValueError("%r is not a channel this panel has (keys: %s)"
+                             % (key, ", ".join(sorted(TRIM_GROUPS) + list(TRIM_KEYS))))
+    return wanted
+
+
+def trim_command(arguments):
+    """`wall-audio-output trim [--render] [KEY=VALUE ...]`. Returns an exit code.
+
+    WHY THIS IS A SUBCOMMAND AND NOT A DOCUMENTED FILE EDIT. Owner ruling on
+    finding 8: the level tuning is a dedicated session after everything else is
+    in. That session happens standing at an amplifier, one number at a time, and
+    it must not require anybody to remember that an ALSA ttable indexes
+    destination channels in the hardware's fixed order -- nor to restart the
+    right unit afterwards for the change to be heard.
+
+    IT TAKES THE APPLY LOCK, AND THE FIRST DRAFT DID NOT. The trim is a property
+    of the ROOM rather than of the switch position, so it looked orthogonal to
+    everything `apply_lock` serializes. Review found the interleaving that makes
+    it not: this command reads "the speaker leg is running", an apply for Mute or
+    Headset then stops that leg, and the `restart` below starts it again --
+    leaving the graph in a position the Owner did not choose, with a forwarder
+    running against a stopped tap. The window is small and the fix is free, so
+    the whole of read, render and restart happens under the same lock every
+    other writer takes.
+
+    And it asks the STORED POSITION as well as systemd. `is-active` alone is a
+    fact about a moment; `output == "speaker"` is what the Owner chose. Only
+    when both agree is a restart something the Owner would recognize.
+    Implements: SR-028, LLR-014
+    """
+    values, notes = load_trim(arguments.trim_env)
+    for line in notes:
+        log(line)
+    try:
+        wanted = parse_trim_assignments(arguments.value or [], values)
+    except ValueError as exc:
+        log("refused: %s" % exc)
+        return 1
+
+    changed = [key for key in TRIM_KEYS if abs(wanted[key] - values[key]) > 1e-9]
+    if not arguments.render and not arguments.value:
+        # The bare command is a report, and it says where both files live so
+        # that the next person does not have to find them.
+        print(json.dumps({"trim": {key: round(wanted[key], 4) for key in TRIM_KEYS},
+                          "env": str(arguments.trim_env),
+                          "conf": str(arguments.trim_conf),
+                          "chain": read_env(SPEAKER_CHAIN_ENV, SPEAKER_CHAIN_VAR,
+                                            SPEAKER_CHAIN_MULTI)},
+                         indent=2, sort_keys=True))
+        return 0
+
+    write_atomic(arguments.trim_env, render_trim_env(wanted), mode=0o644,
+                 dry_run=arguments.dry_run)
+    write_atomic(arguments.trim_conf, render_trim_conf(wanted), mode=0o644,
+                 dry_run=arguments.dry_run)
+    for key in changed:
+        log("trim %s %.3f -> %.3f" % (key, values[key], wanted[key]))
+    if not changed:
+        log("trim unchanged; %s re-rendered" % arguments.trim_conf)
+
+    # ALSA reads a plugin's configuration when the PCM is OPENED, so a running
+    # leg keeps the table it started with. Restart it -- but only if it is
+    # already running, because starting it here would put audio in the room from
+    # a command that was only meant to move a number.
+    applier = Applier(dry_run=arguments.dry_run)
+    state, _ = load_state(arguments.state)
+    selected = state["output"] == "speaker" and current_mode() == "bus"
+    # `required=True` on the probe on purpose, so that a systemctl that is
+    # missing or that errors counts as NOT RUNNING and nothing is restarted.
+    # With required=False an exception would answer 0 -- "active" -- and the
+    # command would start audio on a panel that had none, which is the one thing
+    # a number-moving command must never do. `quiet` because "not active" is the
+    # normal answer here, not a fault worth a journal line.
+    running = applier.command(["/usr/bin/systemctl", "is-active", "--quiet",
+                               SPEAKER_OUT_UNIT], quiet=True) == 0
+    if running and selected:
+        if applier.command(["/usr/bin/systemctl", "restart", SPEAKER_OUT_UNIT],
+                           required=False) == 0:
+            log("speaker leg restarted: the new trim table is open")
+    else:
+        log("speaker leg is not running on Speaker: the new trim table is opened "
+            "next time the switch reaches Speaker")
+    return 0
+
+
+# -- the mic knobs, their generated route, and the hardware they touch -----
+
+def load_mic(path=None):
+    """The mic knobs, with a note for anything that had to be replaced.
+
+    Field by field, exactly as `load_trim` and `policy.normalize` do it: one bad
+    number must not throw the rest away and leave the panel with no microphone
+    policy at all.
+
+    Outputs: (dict of MIC_KEYS -> int|float, [journal lines])
+    Implements: SR-029, LLR-016
+    """
+    path = MIC_ENV if path is None else Path(path)
+    values = dict(MIC_DEFAULTS)
+    notes = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return values, []
+    except OSError as exc:
+        return values, ["mic file unusable (%s); defaults applied" % exc]
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, raw = line.partition("=")
+        key = name.strip()
+        if not key.startswith(MIC_ENV_PREFIX):
+            continue
+        key = key[len(MIC_ENV_PREFIX):].lower()
+        if key not in MIC_DEFAULTS:
+            notes.append("mic %s is not a knob this panel has: ignored" % key)
+            continue
+        ok, value = parse_mic_value(key, raw.strip().strip(chr(34)).strip(chr(39)))
+        if not ok:
+            notes.append("mic %s=%r refused (%s); using %s"
+                         % (key, raw.strip(), value, MIC_DEFAULTS[key]))
+            continue
+        values[key] = value
+    return values, notes
+
+
+def parse_mic_value(key, raw):
+    """(True, value) for an acceptable knob, (False, reason) otherwise.
+
+    Refused, never clamped, for the reason the trim gives: a number this far out
+    is a typo, and a microphone level is not something to guess halfway at.
+    """
+    if key in MIC_INT_KEYS:
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return False, "not a whole number"
+        low, high = MIC_LIMITS[key]
+        if not low <= value <= high:
+            return False, "outside %d..%d" % (low, high)
+        return True, value
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return False, "not a number"
+    if value != value or value in (float("inf"), float("-inf")):
+        return False, "not a finite number"
+    if value < 0.0:
+        return False, "negative: a phase inversion is not a gain"
+    if value > MIC_GAIN_MAX:
+        return False, "above %.1f: that is a wiring problem, not a gain" % MIC_GAIN_MAX
+    return True, value
+
+
+def render_mic_conf(values):
+    """The ALSA `route` that puts the mono mic on the adapter's REAR pair.
+
+    THIS IS THE ONLY THING KEEPING THE MICROPHONE OUT OF THE SPEAKERS, and that
+    is why every channel it does not own is written out as an explicit zero
+    rather than left implicit. The adapter has ONE mute switch for all eight
+    channels (numid 7 is a single boolean, measured 2026-09-14), so hardware
+    cannot make this guarantee while the mic leg is running; `speaker_multi`'s
+    matching zeros on channels 6-7 are the other half of the same bargain,
+    keeping the room's music out of the desktop's input.
+
+    Loaded by asound-bus-mode.conf through a hook with `errors false`: a missing
+    file leaves `mic_rear_route` undefined and the rear leg simply does not run,
+    rather than taking the whole configuration -- and with it `default`, the bus
+    and both output legs -- down with it.
+    Implements: SR-029, LLR-016
+    """
+    gain = values["rear_gain"]
+    lines = [
+        "# /etc/wall-panel/audio-mic.conf - GENERATED by `wall-audio-output mic`.",
+        "# Edit with that command, not by hand: this file is rewritten whole.",
+        "# The 8-channel map is the adapter's and is fixed:",
+        "#   0 FL  1 FR  2 FC  3 LFE  4 RL  5 RR  6 SL  7 SR",
+        "# Source channel 0 is the ONLY source: mic_selected is mono.",
+        "pcm.mic_rear_route {",
+        "    type route",
+        "    slave {",
+        '        pcm "usb_out_mix"',
+        "        channels 8",
+        "    }",
+    ]
+    for channel in MIC_REAR_CHANNELS:
+        lines.append("    ttable.0.%d %.4f  # the microphone, to the desktop's input"
+                     % (channel, gain))
+    for channel in MIC_SILENT_CHANNELS:
+        lines.append("    ttable.0.%d 0.0000  # the mic must never reach this channel"
+                     % channel)
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def render_mic_env(values):
+    """The knobs, as the env file the next run reads back."""
+    lines = ["# GENERATED by `wall-audio-output mic`. Must agree with audio-mic.conf."]
+    for key in MIC_KEYS:
+        value = values[key]
+        lines.append("%s%s=%s" % (MIC_ENV_PREFIX, key.upper(),
+                                  value if key in MIC_INT_KEYS else "%.4f" % value))
+    return "\n".join(lines) + "\n"
+
+
+def parse_mic_assignments(assignments, values):
+    """Fold `key=value` arguments into a copy of `values`, or raise ValueError.
+
+    NOTHING IS WRITTEN UNTIL EVERY ARGUMENT HAS PARSED -- the trim command's
+    rule, and for the same reason: a bench session that typed three changes and
+    fat-fingered the fourth must not be left with the first three applied.
+    """
+    wanted = dict(values)
+    for assignment in assignments:
+        name, separator, raw = assignment.partition("=")
+        if not separator:
+            raise ValueError("%r refused: not KEY=VALUE (keys: %s)"
+                             % (assignment, ", ".join(MIC_KEYS)))
+        key = name.strip().lower()
+        if key not in MIC_DEFAULTS:
+            # "refused" in EVERY refusal message, whatever the reason. An
+            # operator scanning a bench session's output for the word should not
+            # have to know that an unknown knob is worded differently from an
+            # out-of-range one.
+            raise ValueError("%r refused: not a knob this panel has (keys: %s)"
+                             % (key, ", ".join(MIC_KEYS)))
+        ok, value = parse_mic_value(key, raw.strip())
+        if not ok:
+            raise ValueError("%s=%s refused: %s" % (key, raw.strip(), value))
+        wanted[key] = value
+    return wanted
+
+
+def parse_adapter_levels(text):
+    """The eight values of `Speaker Playback Volume` out of `amixer cget`, or None.
+
+    amixer prints them on a line of their own, `  : values=66,66,24,...`.
+    Anything that is not exactly eight integers answers None, and the caller
+    then leaves the hardware alone: a rear level is worth having, and it is not
+    worth writing a guess into a control whose other six values are the Owner's
+    bench work.
+    """
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith(":") or "values=" not in line:
+            continue
+        raw = line.split("values=", 1)[1].strip()
+        parts = raw.split(",")
+        if len(parts) != 8:
+            return None
+        try:
+            return [int(part.strip()) for part in parts]
+        except ValueError:
+            return None
+    return None
+
+
+def rear_levels(current, level):
+    """The eight values with ONLY the mic-return pair (6 and 7) moved to `level`.
+
+    The other six are the Owner's bench session (66,66,24,24,*,*,24,24 measured
+    2026-09-14) and this function is the promise that they are not touched.
+    """
+    wanted = list(current)
+    for channel in MIC_REAR_CHANNELS:
+        wanted[channel] = level
+    return wanted
+
+
+def set_rear_level(applier, adapter, level):
+    """Read the adapter's eight playback values, move the mic-return pair, write back.
+
+    The pair is channels 6/7 (the Surround jack, MIC_REAR_CHANNELS); "rear" is
+    only the legacy name of the knob and of the journal wording.
+
+    Read-modify-write rather than a blind `cset` of all eight, because six of
+    those numbers were arrived at by somebody standing at an amplifier and this
+    command has no business having an opinion about them. A read that does not
+    answer eight integers moves NOTHING and says so.
+    """
+    captured = applier.capture(["/usr/bin/amixer", "-c", adapter, "cget",
+                                "numid=%d" % ADAPTER_SPEAKER_NUMID])
+    current = parse_adapter_levels(captured)
+    if current is None:
+        log("the adapter's 8 playback levels could not be read: the mic return's "
+            "rear level is left as it is (check `amixer -c %s cget numid=%d`)"
+            % (adapter, ADAPTER_SPEAKER_NUMID))
+        return False
+    wanted = rear_levels(current, level)
+    if wanted == current:
+        return True
+    # IT REPORTED SUCCESS WHETHER OR NOT THE WRITE LANDED (terra, round 2). The
+    # direction decides, exactly as it does for the mute: failing to RAISE the
+    # mic-return pair is quiet, while failing to LOWER it leaves the
+    # desktop's input wired to live channels after the leg has gone -- which is
+    # the independent hardware barrier this function exists to be.
+    lowering = level < max(current[channel] for channel in MIC_REAR_CHANNELS)
+    return applier.command(["/usr/bin/amixer", "-c", adapter, "-q", "cset",
+                            "numid=%d" % ADAPTER_SPEAKER_NUMID,
+                            ",".join(str(value) for value in wanted)],
+                           required=lowering) == 0
+
+
+BACK_CHANNELS = (4, 5)
+FRONT_LEVEL_CHANNELS = (0, 1)
+
+
+def back_levels(current):
+    """The eight values with ONLY channels 4 and 5 set equal to channels 0 and 1.
+
+    Pure. Never touches 0-3 or 6/7: 2/3 are the Owner's centre/sub bench trim
+    and 6/7 are the mic return that set_rear_level owns.
+    """
+    wanted = list(current)
+    for back, front in zip(BACK_CHANNELS, FRONT_LEVEL_CHANNELS):
+        wanted[back] = current[front]
+    return wanted
+
+
+def set_back_level(applier, adapter):
+    """Make the Back jack's hardware level (channels 4/5) follow the Front's.
+
+    Read-modify-write exactly like set_rear_level: read all eight values, change
+    only 4 and 5, write the eight back. A read that does not answer eight
+    integers moves NOTHING and says so. Called on every apply with the adapter
+    present, so it holds after boot and after a USB re-enumeration; it is a
+    no-op (no write) when 4/5 already equal 0/1. A refused write is journaled and
+    returned False, but not a counted failure: a quiet Back jack is a degraded room, not a safety fault
+    (the music/mic separation is the generated route's explicit zeros). The
+    write is made `required` only so that Applier.command returns the truth and
+    journals it; apply_plan deliberately ignores the result.
+
+    WHY ALWAYS AND NOT ONLY IN SPEAKER. Nothing feeds channels 4/5 except the
+    speaker route, and only when the Owner is in Speaker; in every other
+    position the adapter is muted or fed only the mic on 6/7. A level on a
+    channel nothing feeds is inert, and applying it unconditionally means the
+    state is the same after any sequence of positions and re-enumerations,
+    where a Speaker-only write would leave a freshly enumerated adapter at
+    whatever it came up with until the next Speaker apply.
+
+    Inputs:  applier: Applier; adapter: the card id
+    Outputs: True if the levels are (now) as wanted, False otherwise
+    Implements: SR-028, LLR-1420
+    """
+    captured = applier.capture(["/usr/bin/amixer", "-c", adapter, "cget",
+                                "numid=%d" % ADAPTER_SPEAKER_NUMID])
+    current = parse_adapter_levels(captured)
+    if current is None:
+        log("the adapter's 8 playback levels could not be read: the Back jack's "
+            "level is left as it is (check `amixer -c %s cget numid=%d`)"
+            % (adapter, ADAPTER_SPEAKER_NUMID))
+        return False
+    wanted = back_levels(current)
+    if wanted == current:
+        return True
+    return applier.command(["/usr/bin/amixer", "-c", adapter, "-q", "cset",
+                            "numid=%d" % ADAPTER_SPEAKER_NUMID,
+                            ",".join(str(value) for value in wanted)],
+                           required=True) == 0
+
+
+def mic_command(arguments, dry_run=False):
+    """`wall-audio-output mic [--render] [KEY=VALUE ...]`. Returns an exit code.
+
+    Like `trim`, and deliberately so. It NEVER starts a leg that is stopped -- a
+    command that only moves a number must not put a live microphone anywhere --
+    and it restarts the rear leg if it is ALREADY running, because ALSA reads a
+    plugin's configuration when the PCM is opened.
+    Implements: SR-029, LLR-016
+    """
+    values, notes = load_mic()
+    for note in notes:
+        log(note)
+    assignments = [argument for argument in arguments if argument != "--render"]
+    render_only = "--render" in arguments
+    if assignments:
+        try:
+            values = parse_mic_assignments(assignments, values)
+        except ValueError as exc:
+            log("mic: %s (nothing changed)" % exc)
+            return 2
+    applier = Applier(dry_run=dry_run)
+    if assignments or render_only:
+        write_atomic(MIC_ENV, render_mic_env(values), mode=0o644, dry_run=dry_run)
+        write_atomic(MIC_CONF, render_mic_conf(values), mode=0o644, dry_run=dry_run)
+    if assignments:
+        # Only if it is ALREADY running. A missing or erroring systemctl counts
+        # as not running, for the same reason the trim command counts it that
+        # way: the safe answer to "is a microphone live" is no.
+        if applier.command(["/usr/bin/systemctl", "is-active", "--quiet",
+                            MIC_REAR_UNIT], quiet=True) == 0:
+            applier.command(["/usr/bin/systemctl", "restart", MIC_REAR_UNIT],
+                            required=False)
+        log("mic: " + ", ".join("%s=%s" % (key, values[key]) for key in MIC_KEYS))
+        return 0
+    if not render_only:
+        for key in MIC_KEYS:
+            print("%-24s %s" % (key, values[key]))
+        print("%-24s %s" % ("env", MIC_ENV))
+        print("%-24s %s" % ("alsa", MIC_CONF))
+    return 0
+
+
+def select_mic_source(applier, source):
+    """Publish which capture PCM the mic legs open. True if it CHANGED.
+
+    THE RETURN VALUE IS LOAD-BEARING. ALSA resolves `@func getenv` when the PCM
+    is OPENED, so a forwarder that is already running holds the microphone it
+    started with for as long as it lives -- and `systemctl start` on an active
+    unit does nothing at all. Moving the switch from Speaker to Headset would
+    then leave the headset's far end listening to the PANEL's microphone, which
+    is the worst kind of bug this leg can have: everything looks right, audio
+    flows, and it is the wrong room. A changed source therefore RESTARTS the
+    legs rather than starting them.
+
+    The environment half is not redundant, for exactly the reason
+    `select_speaker_chain` spells out: `@func getenv` reads the environment of
+    the process that OPENS the PCM, and this applier's own probe of `mic_rear`
+    is its own child.
+    """
+    previous = read_env(MIC_SOURCE_ENV, MIC_SOURCE_VAR, None)
+    write_atomic(MIC_SOURCE_ENV, "%s=%s\n" % (MIC_SOURCE_VAR, source),
+                 mode=0o644, dry_run=applier.dry_run)
+    os.environ[MIC_SOURCE_VAR] = source
+    # SAID OUT LOUD ON EVERY APPLY, not only when it changes. A microphone is
+    # the one thing in this graph whose state cannot be heard from the room, so
+    # "which one is open right now" has to be answerable from the journal alone
+    # -- and it is what tells a real input mute (the legs stopped, below) apart
+    # from a cosmetic one at three in the morning.
+    log("microphone: %s%s" % (source,
+                              "" if previous is None or previous == source
+                              else " (was %s: the legs are restarted)" % previous))
+    return previous is not None and previous != source
+
+
+# ActiveState values that mean the unit is genuinely gone. `deactivating` is
+# NOT one of them: it is still running. Anything else, and anything unparseable,
+# is treated as "still there" by unit_active below.
+UNIT_GONE_STATES = frozenset({"inactive", "failed"})
+
+
+def unit_active(applier, unit):
+    """True (running), False (gone) or None (could not tell). Never guesses.
+
+    `systemctl is-active --quiet` CANNOT BE USED FOR THIS, and that is the whole
+    reason this function exists (terra, round 5). It exits non-zero both for a
+    unit that is inactive and for a D-Bus error, a timeout or a missing
+    systemctl -- and `Applier.command` collapses all of those to 1. So "the
+    microphone is gone" and "I could not ask whether the microphone is gone"
+    were the same answer, which is the fail-open shape this whole control keeps
+    producing.
+
+    `systemctl show -p ActiveState --value` exits 0 and PRINTS the state, so a
+    failure to query is distinguishable from an answer. None must be treated as
+    "still running" by anything making a safety decision.
+    """
+    text = applier.capture(["/usr/bin/systemctl", "show", "-p", "ActiveState",
+                            "--value", unit])
+    if text is None:
+        return None
+    state = text.strip().splitlines()
+    state = state[0].strip() if state else ""
+    if not state:
+        return None
+    return state not in UNIT_GONE_STATES
+
+
+def stop_mic_leg_hard(applier, unit):
+    """Stop a mic leg, and make sure it is actually gone. True if it is.
+
+    A STOP THAT FAILED USED TO BE COUNTED AND STEPPED OVER, and for a microphone
+    that is not enough: the state is saved before the apply, `wall-mic-rear` has
+    no runtime state recheck of its own, and an already-open `alsaloop` goes on
+    sending the room to the desktop's input while the stored state says muted.
+    Nobody in the room can hear that happen. (terra, round 4; `wall-audio-mode`
+    already escalated this way and `input-mute` did not.)
+
+    So: stop, ask, SIGKILL, ask again. The ExecCondition gate stops it coming
+    back. A leg that survives all of that is a failed apply with a journal line
+    that says the microphone may still be live, which is the most honest thing
+    left to do from here.
+    """
+    applier.command(["/usr/bin/systemctl", "stop", unit], required=False)
+    if unit_active(applier, unit) is False:
+        return True
+    log("%s did not stop, or could not be asked; killing it, because a "
+        "microphone that is still open is not something anybody in the room "
+        "can hear" % unit)
+    applier.command(["/usr/bin/systemctl", "kill", "--signal=SIGKILL", unit],
+                    required=False)
+    still = unit_active(applier, unit)
+    if still is False:
+        return True
+    log("REFUSING TO REPORT SUCCESS: %s %s after both a stop and a kill, so the "
+        "microphone may still be transmitting while the state says it is muted. "
+        "Check `systemctl status %s` and `fuser -v /dev/snd/*`."
+        % (unit, "is still running" if still else "could not be queried", unit))
+    return False
+
+
+def rear_mic_possible(applier, chain=None, speaker_wanted=None):
+    """Whether the mic-to-rear leg may be started right now. Journals if not.
+
+    THE ONE PLACE WHERE STEP 3'S FALLBACK AND STEP 4'S LEG CANNOT BOTH EXIST.
+    The adapter has ONE playback stream. Step 4 makes the eight-channel open a
+    dmix (`usb_out_mix`) precisely so the speaker route and the mic route can
+    share it. `speaker_stereo` -- the step 3 fallback, which is deliberately
+    still a RAW open of the adapter, because the whole point of a fallback is
+    that it is the simplest thing that can possibly work -- does not go through
+    that dmix. So while the speaker leg is running on the stereo fallback, the
+    adapter is held exclusively and the rear leg cannot open it.
+
+    That is not a failure to repair here: it is the degraded chain doing exactly
+    what a degraded chain should, and the Bluetooth mic return (a different
+    device entirely) is unaffected. In Mute and in Headset the speaker leg is
+    stopped, nothing holds the adapter, and the rear leg runs normally.
+    """
+    if chain is None:
+        chain = os.environ.get(SPEAKER_CHAIN_VAR) or read_env(
+            SPEAKER_CHAIN_ENV, SPEAKER_CHAIN_VAR, SPEAKER_CHAIN_MULTI)
+    if speaker_wanted is None:
+        speaker_wanted = applier.command(
+            ["/usr/bin/systemctl", "is-active", "--quiet", SPEAKER_OUT_UNIT],
+            quiet=True) == 0
+    if speaker_wanted and chain == SPEAKER_CHAIN_STEREO:
+        log("the mic return to the desktop's input is NOT running: the speaker "
+            "leg fell back to %s, which opens the adapter directly rather than "
+            "through %s, so there is no channel left for the rear pair. Fix the "
+            "8-channel chain (see /etc/wall-panel/audio-trim.conf) and re-apply."
+            % (SPEAKER_CHAIN_STEREO, "usb_out_mix"))
+        return False
+    return True
+
+
+def mic_allowed_command(arguments):
+    """`wall-audio-output mic-allowed`: exit 0 if a mic leg may run, 1 if not.
+
+    THE UNITS' OWN GATE, AND THE ANSWER TO A RESTART BEHIND A MUTE. Both mic
+    legs are `Restart=always`, so "the applier stopped it" is not a property
+    anybody can rely on: a guard or alsaloop crash, an operator restart, a
+    `daemon-reload` workflow, or a stop that FAILED during an apply would each
+    start the leg again with the state still saying muted. Review (terra,
+    2026-09-14, rounds 1 and 2) found that path twice, once per leg.
+
+    systemd re-runs `ExecCondition=` on every start attempt INCLUDING a restart,
+    and a non-zero exit from one is a clean "not started" rather than a failure,
+    which is exactly the shape wanted here.
+
+    It takes NO LOCK, for the same reason `status` does not: this is a read, and
+    a read that blocks behind an apply would deadlock the very apply that is
+    starting the leg. Every failure answers 1 -- an unreadable state file is not
+    consent to open a microphone.
+    Implements: SR-029, LLR-016
+    """
+    # A MISSING STATE FILE IS NOT CONSENT, and that is not a hardship: the
+    # applier SAVES the state before it applies the plan, so by the time it runs
+    # `systemctl start` on either mic leg the file is there. This gate and the
+    # Bluetooth supervisor's own therefore answer identically in every case --
+    # two gates on one privacy control must not be able to disagree.
+    # IT DOES NOT USE load_state, AND THAT IS THE WHOLE POINT (terra, round 3).
+    # `load_state` exists to keep the panel working: it converts a missing,
+    # unreadable or unparseable file into `default_state()`, which is Speaker,
+    # UNMUTED. That is right for audio and exactly wrong here -- it would have
+    # started a real microphone forwarder off a corrupt file while claiming
+    # "every failure answers 1", and it would have disagreed with the Bluetooth
+    # supervisor, which parses the document itself and refuses.
+    #
+    # So this gate reads the raw JSON, and anything that is not a document it
+    # can read answers 1. `normalize` then does the rest, including its own
+    # rule that a document needing repair comes back muted.
+    try:
+        raw = json.loads(Path(arguments.state).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        log("no switch state on disk: refusing to start a microphone leg")
+        return 1
+    except (OSError, ValueError) as exc:
+        log("switch state unreadable (%s): refusing to start a microphone leg" % exc)
+        return 1
+    try:
+        return 0 if policy.mic_live(policy.normalize(raw)) else 1
+    except Exception:  # noqa: BLE001 - a policy that raises must not open a mic
+        return 1
+
+
+def probe_speaker_chain(applier):
+    """Which chain speaker_out can actually slave onto. See SPEAKER_CHAIN_*.
+
+    ONE PROBE, TWO FAILURE MODES, AND THAT IS WHY IT IS A PROBE AND NOT A CHECK.
+    The 8-channel chain is unavailable if the adapter refuses the 8-channel
+    altsetting (a different model dropped into the same role: the CM106 here has
+    one, measured, but nothing in the design requires the part) OR if
+    /etc/wall-panel/audio-trim.conf is missing or unparseable, which is where
+    `speaker_multi` is defined. Asking ALSA to open it answers both at once, and
+    answers them about the graph as it is right now rather than about a file's
+    existence.
+
+    `aplay -q -D speaker_multi` of one raw zero frame (PRE_OPEN_ARGS) opens the chain and
+    exits -- the same move `declare_bus_control` makes, for the same reason, and
+    with the same guarantee that not one sample reaches the room. Not required
+    and short-timed out: it runs under the apply lock.
+    """
+    # `required=True` so that an aplay that is missing, or that raises, is
+    # reported to this function as a FAILURE. With required=False an exception
+    # answers 0 -- "the 8-channel chain opened" -- and the leg would be pointed
+    # at a chain nobody has established exists, which is the loud way to be
+    # wrong. `quiet` because the fallback below is the journal line worth having.
+    if applier.command(PRE_OPEN_ARGS(SPEAKER_CHAIN_MULTI), quiet=True, timeout=5) == 0:
+        return SPEAKER_CHAIN_MULTI
+    log("the 8-channel speaker chain (%s) would not open: falling back to stereo "
+        "front out, with no centre and no sub. Check "
+        "/etc/wall-panel/audio-trim.conf and `cat /proc/asound/card*/stream0` "
+        "for an 8-channel altsetting." % SPEAKER_CHAIN_MULTI)
+    return SPEAKER_CHAIN_STEREO
+
+
+def select_speaker_chain(applier):
+    """Probe, publish the answer for the unit, and put it in our own environment.
+
+    THE ENVIRONMENT HALF IS NOT REDUNDANT. `@func getenv` reads the environment
+    of the process that OPENS the PCM. wall-speaker-out.service gets the answer
+    through EnvironmentFile=, but the pre-open this applier does moments later --
+    `aplay -D speaker_out`, which is what creates the softvol control -- is our
+    OWN child, so it inherits our environment and nothing else. Without this line
+    the pre-open would open the multi chain while the leg opened the stereo one,
+    and a fallback would silently create its control on the wrong graph.
+    """
+    # Do not probe against a device the leg itself is holding. While
+    # wall-speaker-out is running, the adapter is open and any probe answers
+    # "busy" -- which read as "the 8-channel chain would not open" and demoted a
+    # working multi-channel leg to stereo on the next restart. Measured on the
+    # panel 2026-09-14 01:20 (`volume 100` while playing). The published answer
+    # from the last probe with the leg stopped stands until the leg is stopped
+    # again; the probe runs only when nothing holds the adapter.
+    published = read_env(SPEAKER_CHAIN_ENV, SPEAKER_CHAIN_VAR, None)
+    leg_running = applier.command(["/usr/bin/systemctl", "is-active", "--quiet",
+                                   SPEAKER_OUT_UNIT], quiet=True) == 0
+    if leg_running and published in (SPEAKER_CHAIN_MULTI, SPEAKER_CHAIN_STEREO):
+        os.environ[SPEAKER_CHAIN_VAR] = published
+        return published
+    chain = probe_speaker_chain(applier)
+    write_atomic(SPEAKER_CHAIN_ENV, "%s=%s\n" % (SPEAKER_CHAIN_VAR, chain),
+                 mode=0o644, dry_run=applier.dry_run)
+    os.environ[SPEAKER_CHAIN_VAR] = chain
+    return chain
+
+
+def publish_adapter_independent_state(wanted, headset, applier):
+    """Publish runtime facts that remain true while the USB adapter is absent.
+
+    The input-mute status is consumed by the UI and canceller, while the mic
+    source and headset-card files prevent a later leg from inheriting stale
+    runtime state.  They must be refreshed on every apply, including the
+    slow-enumeration deferral.
+    """
+    # ITEM J's EFFECTIVE MUTE, PUBLISHED BEFORE ANY LEG MOVES. The canceller
+    # polls it to decide whether its status block may claim a live microphone
+    # level; publishing it after the legs had moved would leave a window in
+    # which the wall drew a live ring over a microphone already stopped.
+    # A dry run still writes this one, on exactly save_state's and
+    # write_epoch_marker's reasoning: the hermetic suite has to be able to
+    # read back WHAT was published, not only that something was. The LIVE
+    # path is still refused, out loud, so --dry-run never touches the
+    # panel's own /run.
+    if applier.dry_run and INPUT_MUTE_ENV == LIVE_RUN_DIR / "audio-input-mute.env":
+        print("write %s (suppressed: --dry-run on the live input-mute file)"
+              % INPUT_MUTE_ENV)
+    else:
+        write_atomic(INPUT_MUTE_ENV,
+                     "%s=%d\n" % (INPUT_MUTE_VAR,
+                                  1 if wanted["input_muted_effective"] else 0),
+                     mode=0o644)
+    # Journalled as well as written, because the ORDER is the property that
+    # matters: an operator reading the log must be able to see that the mute
+    # was published before any leg moved, not merely that it was published.
+    log("input mute published to %s: %s"
+        % (INPUT_MUTE_ENV,
+           "muted" if wanted["input_muted_effective"] else "live"))
+
+    # WHICH MICROPHONE, PUBLISHED BEFORE ANYTHING OPENS ONE. The mic legs read
+    # this through `@func getenv` on `mic_selected`, exactly as the headset leg
+    # reads its card id, so it has to be written before they are started -- and
+    # before the applier's own probe of `mic_rear`, which is its own child and
+    # inherits its environment.
+    mic_source_changed = select_mic_source(applier, wanted["mic_source"])
+
+    # The resolved headset card is written even when the adapter is absent (as
+    # an empty value), so a later start cannot pick up a stale card id.
+    #
+    # FOUR VALUES NOW, ONE FILE, ONE WRITER (B4). The Bluetooth leg needs the
+    # headset's address, `wall-bt-call` needs to know whether Headset resolved
+    # to a radio at all, and the broker carries the same answer to the chrome's
+    # Bluetooth mark. All of them are derived HERE, from the one `headset_via`
+    # in the policy, so nothing downstream re-implements the Owner's priority.
+    # Empty values rather than absent keys, for the same reason the card id is
+    # written empty: an EnvironmentFile that stops mentioning a variable leaves
+    # the last one in a running unit's environment.
+    bt_address, bt_alias = bt_headset()
+    write_atomic(HEADSET_ENV,
+                 "WALL_AUDIO_HEADSET_BT_ALIAS=%s\n"
+                 "WALL_AUDIO_HEADSET_BT_DEV=%s\n"
+                 "WALL_AUDIO_HEADSET_CARD=%s\n"
+                 "WALL_AUDIO_HEADSET_VIA=%s\n"
+                 % (bt_alias or "", bt_address or "", headset or "",
+                    wanted.get("headset_via") or "none"),
+                 mode=0o644, dry_run=applier.dry_run)
+    log("headset resolves to %s (usb card %s, bluetooth %s)"
+        % (wanted.get("headset_via") or "nothing", headset or "absent",
+           "connected" if bt_address else "absent"))
+    return mic_source_changed
+
+
+def apply_builtin_capture_controls(wanted, mic_values, builtin, applier):
+    """Reassert the panel codec's gain and privacy switch. Returns failures.
+
+    Unlike the adapter mixer and rear pair, the built-in PCH codec remains
+    available during USB enumeration.  A failed close is counted because this
+    is the hardware half of the Owner's input-mute privacy property.
+    """
+    # THE CAPTURE SIDE. Item 23 D4 puts the PANEL's own microphone on the mic
+    # input in Speaker position, and the seeded knob is the level measured on
+    # the panel: 62 %, +12.00 dB, boost 0. It is re-asserted on every apply
+    # rather than trusted to alsactl, because this number is a measurement and
+    # not a preference somebody might have meant.
+    #
+    # IT WAS 24 % UNTIL 2026-09-19, ON A CLIPPING REPORT THAT COULD NOT BE
+    # REPRODUCED. 24 % reads -87.4 dBFS and again -79.9 dBFS (peak 41 of 32768)
+    # at mic_clean -- the converter's own noise, not a quiet room -- so every
+    # microphone consumer was faithfully carrying silence and three rounds of
+    # return-path testing read ABSENT in a way indistinguishable from a severed
+    # cable. The old note read '62 %, +12 dB boost', but +12 dB is not a value
+    # Internal Mic Boost can take (0, +10, +20, +30), so the capture level's own
+    # dB figure had been counted twice and its 32768 peak was taken somewhere
+    # ahead of the AEC that now owns this path. See wall.env.example.
+    #
+    # THIS IS ALSO WHY MOVING THE KNOB IS NOT ENOUGH ON A LIVE PANEL. `mic`
+    # rewrites audio-mic.env and the generated route; the hardware level is
+    # asserted HERE, on an apply. firstboot seeds audio-mic.env only when it is
+    # absent -- deliberately, so a level somebody arrived at by living with the
+    # panel is not discarded by a re-run -- so a shipped default change reaches
+    # an installed panel through `mic` plus `apply-state`, not through a deploy.
+    #
+    # `Capture Source` is NOT touched. It is an exclusive enum on this codec
+    # (`Internal Mic` | `Headset Mic`, measured 2026-09-14) and it already reads
+    # Internal Mic; the panel's own jack has no capture path at all (the
+    # 2026-09-12 pin dump), so there is nothing for the other position to mean.
+    applier.command(["/usr/bin/amixer", "-c", builtin, "-q", "sset", "Capture",
+                     "%d%%" % mic_values["capture_percent"]], required=False)
+    applier.command(["/usr/bin/amixer", "-c", builtin, "-q", "sset",
+                     "Internal Mic Boost", "%d" % mic_values["boost"]],
+                    required=False)
+    # THE INPUT MUTE IS A REAL MUTE AND THIS IS THE HARDWARE HALF OF IT (Owner
+    # ruling E). The leg half -- stopping both forwarders, so that not one
+    # sample leaves this panel -- is in `wanted["legs"]` above and below, and it
+    # is the half that actually guarantees the property. This one is the belt:
+    # a capture switch closed on the card means an unmuted leg started by
+    # anything else still records silence.
+    # `required` follows the DIRECTION here for the same reason the legs do.
+    # Closing a capture switch that will not close is a privacy failure worth
+    # reporting; opening one that will not open is a microphone that does not
+    # work, which the leg above has already said.
+    return applier.command(
+        ["/usr/bin/amixer", "-c", builtin, "-q", "sset", "Capture",
+         "nocap" if wanted["input_muted"] else "cap"],
+        required=bool(wanted["input_muted"]))
+
+
+def record_applied_output(applier, output):
+    """Remember which output the hardware was last left in. ADVISORY, never fatal.
+
+    The record only decides whether a later apply mutes the built-in speaker. If
+    /run is full or read-only the write raises OSError, and that must not escape
+    apply_plan: it would abort the apply after the mic legs were stopped but
+    before the mic observation is recorded, and on entering Panel before the leg
+    starts. So the failure is journalled and the record is REMOVED, which makes
+    the history "unknown" -- and unknown history mutes, the safe answer. If it
+    cannot even be removed the stale value stays; that is the one case this
+    cannot cover, and it is said out loud.
+    """
+    try:
+        write_atomic(APPLIED_OUTPUT_ENV, "%s=%s\n" % (APPLIED_OUTPUT_VAR, output),
+                     mode=0o644, dry_run=applier.dry_run)
+        return True
+    except OSError as exc:
+        log("could not record the applied output (%s): treating the history as "
+            "unknown, so the next apply mutes the built-in speaker" % exc)
+    try:
+        APPLIED_OUTPUT_ENV.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log("and the old record could not be removed (%s): a stale %s may be "
+            "trusted by the next apply" % (exc, APPLIED_OUTPUT_VAR))
+    return False
+
+
+def apply_plan(state, applier, adapter_ok=True):
+    """Make the world match `state`. Returns the number of failures.
+
+    ORDER MATTERS AND IT IS: stop, mute, re-point, unmute, start, level.
+    Stopping first means the adapter is never fed by two legs at once; muting
+    before the legs move means the switch does not click through the
+    amplifier; the level is set LAST because the softvol control does not
+    exist until something has opened the PCM that declares it.
+
+    `adapter_ok` False means the 5.1 USB adapter is not enumerated. EVERY STOP
+    AND EVERY MUTE STILL RUNS -- an apply that skipped them would leave a
+    running leg playing while the state says Mute -- but nothing that needs the
+    adapter is STARTED (its legs would only spend their 15-second waits, which is
+    the reason `apply-state` has always deferred), the adapter's rear pair is not
+    touched (there is no card to hold live channels), and the only leg that may
+    start is the built-in one, which does not use the adapter at all.
+    """
+    failures = 0
+    wanted = policy.plan(state, aec_available=aec_available())
+    adapter = read_env(CARDS_FILE, "WALL_AUDIO_ADAPTER_CARD", "ICUSBAUDIO7D")
+    loopback = read_env(CARDS_FILE, "WALL_AUDIO_LOOPBACK_CARD", "Loopback")
+    builtin = read_env(CARDS_FILE, "WALL_AUDIO_BUILTIN_CARD", "PCH")
+    headset = headset_card()
+    mic_values, mic_notes = load_mic()
+    for note in mic_notes:
+        log(note)
+    mic_source_changed = publish_adapter_independent_state(wanted, headset, applier)
+
+    # FAILING TO START A MICROPHONE IS A DEGRADED PANEL. FAILING TO STOP ONE IS
+    # A PRIVACY FAILURE. The two directions are therefore NOT symmetric, and
+    # review (terra, 2026-09-14) was right that making them symmetric was
+    # fail-open on the one control in this design whose failure nobody can hear:
+    # a transient systemctl error would have persisted `input_muted: true`,
+    # returned success, and left the microphone transmitting.
+    #
+    # So a mic leg that will not STOP counts as a failed apply, exactly like an
+    # output leg, and says so loudly. A mic leg that will not START does not:
+    # `apply-state` runs under wall-audio-state.service, which firstboot waits
+    # on, and a non-zero return there is a red firstboot and a panel that looks
+    # broken at the glass. That asymmetry is the whole point.
+    #
+    # THE MIC LEGS ARE STOPPED FIRST, BEFORE ANY OUTPUT LEG MOVES (item J). The
+    # ordering matters because a coupled mute arrives as ONE request that
+    # changes both: `set_output mute` mutes the room and the microphone
+    # together. Stopping the output first and the microphone second would leave
+    # a window -- short, but real, and it is the window in which the room has
+    # gone quiet and the person believes they are unheard -- where the mic is
+    # still forwarding. Doing it in this order means the coupled mute takes
+    # effect NO LATER than the output change it came with.
+    mic_stopped = True
+    for unit in policy.MIC_LEGS:
+        if not wanted["legs"].get(unit, False):
+            # Stopped HARDER than the output legs, and verified: see
+            # stop_mic_leg_hard for why a counted failure is not enough.
+            if stop_mic_leg_hard(applier, unit):
+                continue
+            failures += 1
+            mic_stopped = False
+    for unit, should_run in wanted["legs"].items():
+        if unit in policy.MIC_LEGS:
+            continue
+        if not should_run:
+            failures += applier.command(["/usr/bin/systemctl", "stop", unit])
+    # Mixer mutes are not required: a card that has just been unplugged has no
+    # controls to set, and that is the normal headset case, not an error.
+    if adapter_ok:
+        applier.command(["/usr/bin/amixer", "-c", adapter, "-q", "sset", "Speaker",
+                         "mute" if wanted["adapter_muted"] else "unmute"],
+                        required=False)
+    if headset:
+        applier.command(["/usr/bin/amixer", "-c", headset, "-q", "sset", "Speaker",
+                         "mute" if wanted["headset_muted"] else "unmute"], required=False)
+        failures += applier.command(
+            ["/usr/bin/amixer", "-c", headset, "-q", "sset", "Mic",
+             "nocap" if wanted["input_muted"] else "cap"],
+            required=bool(wanted["input_muted"]))
+        applier.command(["/usr/bin/amixer", "-c", headset, "-q", "sset", "Mic",
+                         "%d%%" % mic_values["headset_capture_percent"]],
+                        required=False)
+    # THE PANEL'S OWN SPEAKER (Panel position). In `builtin` the leg owns the
+    # PCH `Speaker` control: it is held at 100 % (0 dB) and UNMUTED, and the
+    # remembered level is applied in software by the shared softvol, so the
+    # rocker works unchanged. In every other position it goes back to MUTE and
+    # its level is left alone -- the chime path unmutes it for a moment at the
+    # Owner's calibrated 65 % and restores whatever it found. Not required: the
+    # codec is always present, but a transient mixer error is a journal line,
+    # not a failed apply (the leg either plays or it does not, and says so).
+    #
+    # STATED LIMITATION: because an apply that stays in Speaker or Headset no
+    # longer re-mutes this control, a chime process that crashed mid-chime
+    # leaves Speaker unmuted at its chime level until the next leave-builtin
+    # apply or the next boot. Nothing feeds the PCH card in those positions, so
+    # the cost is hiss at most.
+    #
+    # MUTED ONLY WHEN LEAVING IT (or when the history is unknowable). An apply
+    # that merely stays in Speaker or Headset -- a mic-mute tap, a headset udev
+    # event -- must not touch the control: the chime path raises it for a moment
+    # and an unconditional mute here would cut a chime mid-sound. The previous
+    # applied output is kept in /run; absent (first apply of a boot) means it
+    # cannot be known, and muting then is the safe answer. A FAILED mute after
+    # builtin is counted (a speaker left live at 100 % is a real fault), and the
+    # marker is then left on `builtin` so the next apply retries it. The unmute on
+    # ENTERING builtin is NOT counted: the leg still plays at whatever the control
+    # holds and the journal carries the note, the same raise-versus-lower
+    # direction rule the mic switches and the rear pair follow.
+    previous_output = read_env(APPLIED_OUTPUT_ENV, APPLIED_OUTPUT_VAR, None)
+    mute_failed = False
+    if wanted["builtin_speaker_on"]:
+        # THE RECORD IS WRITTEN BEFORE THE CONTROL IS RAISED. An applier killed
+        # between the two must leave the record saying `builtin`, so that the
+        # next leave-builtin apply still mutes; the other order leaves the record
+        # on the previous output and a speaker live at 100 % that nothing mutes.
+        record_applied_output(applier, "builtin")
+        applier.command(["/usr/bin/amixer", "-c", builtin, "-q", "sset",
+                         "Speaker", "100%", "unmute"], required=False)
+    elif previous_output is None or previous_output == "builtin":
+        leaving = previous_output == "builtin"
+        mute_failed = applier.command(
+            ["/usr/bin/amixer", "-c", builtin, "-q", "sset", "Speaker", "mute"],
+            required=leaving) != 0
+        if mute_failed:
+            failures += 1
+            log("the built-in speaker could NOT be muted after leaving Panel: it "
+                "is still live at 100 %; the next apply retries")
+    failures += apply_builtin_capture_controls(wanted, mic_values, builtin, applier)
+    if not mute_failed and not wanted["builtin_speaker_on"]:
+        record_applied_output(applier, state["output"])
+    # THE REAR PAIR IS RAISED ONLY WHILE A MIC LEG IS MEANT TO RUN, and put back
+    # to 0 otherwise. "The rear pair" here is channels 6/7 (MIC_REAR_CHANNELS),
+    # the measured desktop line-input cable; the 2026-09-13 log wording (RL/RR,
+    # 4/5) predates the 2026-09-18 pair probe. Two
+    # independent things therefore have to be wrong at once before the room's
+    # music can reach the desktop's input: the generated speaker route's
+    # explicit zeros on channels 6 and 7, and this level.
+    # With the adapter absent there is no card to hold live channels, and the
+    # read would fail and be miscounted as "could not return to silence".
+    #
+    # THE BACK JACK'S LEVEL FOLLOWS THE FRONT'S, on every apply with the adapter
+    # present (see set_back_level). Run before set_rear_level; each is its own
+    # read-modify-write so neither can clobber the other's channels.
+    if adapter_ok:
+        set_back_level(applier, adapter)
+    if adapter_ok and not set_rear_level(
+            applier, adapter,
+            mic_values["rear_level"] if wanted["mic_live"] else 0) \
+            and not wanted["mic_live"]:
+        # Only the LOWERING direction is counted: see set_rear_level.
+        failures += 1
+        # "rear pair" in this journal line means channels 6/7 (kept verbatim: other
+        # tools may grep it).
+        log("the adapter's rear pair could NOT be returned to silence: the "
+            "desktop's input is still wired to live channels. The generated "
+            "route's explicit zeros are the only barrier left.")
+    # On the Loopback card and about a source, so neither the adapter nor the
+    # position has a say in it.
+    set_spdif_level(applier, loopback, wanted["spdif_level_db"])
+    # THE SOFTVOL CONTROL IS DECLARED, AND SET, BEFORE THE LEG STARTS. softvol
+    # creates its control when a client opens the PCM that declares it, and a
+    # control that does not exist yet cannot be set -- which on 2026-09-13 made
+    # `wall-audio-mode bus` log `amixer sset Bus 60%` failing on the first apply
+    # of the boot. Declaring it ourselves first also closes the window review
+    # found in the first fix: a control created AFTER the forwarder is already
+    # running sits at the plugin default, which is full scale, with audio
+    # flowing through it.
+    leg_pcm = bus_control_pcm(state)
+    # WHICH SPEAKER CHAIN, DECIDED BEFORE ANYTHING OPENS speaker_out. The
+    # pre-open below and the leg itself must agree, and only this order gets
+    # that: probe, publish, then declare the control on the chain that answered.
+    # Nothing is probed when the speaker leg is not wanted -- in Mute, or in
+    # Headset, opening the adapter at all would be audio nobody asked for.
+    # With the adapter absent nothing but the built-in leg will start, so none of
+    # the probing, declaring or level-retry below has anything to act on: it would
+    # probe a missing device, publish a chain nobody reads and spend the retry
+    # window for nothing.
+    legs_wanted = any(wanted["legs"].values()) and (
+        adapter_ok or state["output"] == "builtin")
+    if state["output"] == "speaker" and legs_wanted:
+        select_speaker_chain(applier)
+    if leg_pcm and legs_wanted:
+        if declare_bus_control(applier, leg_pcm):
+            set_bus_level(applier, loopback, wanted["volume"], expected=False)
+    for unit, should_run in wanted["legs"].items():
+        if not should_run:
+            continue
+        if not adapter_ok and unit not in policy.BUILTIN_LEGS:
+            # Deferred until the adapter's add event re-runs the apply; see the
+            # docstring. Stops and mutes above have already run.
+            continue
+        if unit in policy.MIC_LEGS:
+            if unit == MIC_REAR_UNIT and not rear_mic_possible(applier):
+                continue
+            applier.command(["/usr/bin/systemctl",
+                             "restart" if mic_source_changed else "start", unit],
+                            required=False)
+        else:
+            failures += applier.command(["/usr/bin/systemctl", "start", unit])
+    # THE LEVEL IS SET LAST AND IT IS RETRIED. softvol creates its control when
+    # a client OPENS the PCM that declares it, and `systemctl start` on a
+    # Type=simple forwarder returns as soon as the process is forked -- not when
+    # alsaloop has opened anything. Setting the level once, immediately, would
+    # therefore leave a freshly started leg at the plugin default (full scale)
+    # rather than at the Owner's remembered level, which is the loudest possible
+    # way to get this wrong. An unanswered control after the whole window is a
+    # journal line, not a failed apply: the audio is playing, only the level is
+    # not what was asked for.
+    if not set_bus_level(applier, loopback, wanted["volume"],
+                         expected=legs_wanted,
+                         pcm=leg_pcm):
+        log("bus level %d%% could not be applied: the control never appeared"
+            % wanted["volume"])
+    # ── item 5: THE READBACK THAT CLOSES THE CHIME WINDOW ──────────────────────
+    # The chime, on its non-Panel path, restores the Speaker state it remembered
+    # a moment after it last read the output. A switch to Panel landing between
+    # those can leave the control muted under a running leg. The level retry
+    # above takes seconds, so asking once more AFTER it closes the window: if the
+    # control is off or not at 100 %, raise it again and say so.
+    if wanted["builtin_speaker_on"]:
+        reading = applier.capture(["/usr/bin/amixer", "-c", builtin, "sget", "Speaker"])
+        if reading is not None and ("[off]" in reading or "[100%]" not in reading):
+            log("the built-in speaker was not at 100 %% and on after the apply "
+                "(%s): raising it again" % " ".join(reading.split())[-60:])
+            applier.command(["/usr/bin/amixer", "-c", builtin, "-q", "sset",
+                             "Speaker", "100%", "unmute"], required=False)
+    if wanted["reason"]:
+        log("output %s is UNAVAILABLE (%s): every output silent"
+            % (state["output"], wanted["reason"]))
+    # ITEM J'S EVIDENCE, NOT ITS INTENTION. `mic_legs_running` is what the
+    # applier OBSERVED after the pass: true while any mic leg is meant to run,
+    # and -- the case that matters -- true when a leg that was meant to STOP
+    # would not, which is how the broker comes to report `inputMutedConfirmed:
+    # false` instead of a success nobody can hear is a lie.
+    if wanted["mic_live"]:
+        state["mic_legs_running"] = True
+    else:
+        state["mic_legs_running"] = not mic_stopped
+        if not mic_stopped:
+            log("REFUSING TO CONFIRM THE INPUT MUTE: a mic leg is still "
+                "transmitting. The state records it as unconfirmed.")
+    return failures
+
+
+def headset_event(present, forced_boot=False, forced_runtime=False,
+                  via=policy.HEADSET_VIA_USB):
+    """One `headset` event, carrying whether it is coldplug or a runtime plug.
+
+    The distinction is the Owner's 2026-09-13 ruling and it is made HERE, in the
+    shell, because it is a fact about the machine (see is_boot_presence), not a
+    policy. wall_audio_state is then told what kind of report it has, and only
+    a runtime add is allowed to move the switch.
+
+    `--boot` and `--runtime` force the answer for a caller that already knows
+    it: the udev path never passes either, because the whole point is that it
+    cannot honestly tell. A bare `wall-audio-output headset add` typed at a
+    terminal with no udev answer available resolves to BOOT -- it records the
+    adapter and leaves the switch alone -- because that is the safe direction.
+    """
+    if not present:
+        # A remove is only ever a runtime event: a device that is not there
+        # cannot be coldplugged, and the remove half of the presence unit only
+        # runs when the kernel actually took the device away.
+        return {"kind": "headset", "present": False, "boot": bool(forced_boot),
+                "via": via}
+    if forced_runtime:
+        return {"kind": "headset", "present": True, "boot": False, "via": via}
+    boot = forced_boot
+    if not boot and via == policy.HEADSET_VIA_BLUETOOTH:
+        # GATE 1 ONLY, FOR THE RADIO. `is_boot_presence` compares a udev
+        # USEC_INITIALIZED against the boot stamp, and a Bluetooth device has
+        # neither: BlueZ is not udev, and nothing stamps the moment a link came
+        # up. What survives is the first of its two gates -- has the boot
+        # finished at all -- which is the one with no number in it and the one
+        # a slow boot cannot outrun.
+        #
+        # The second gate is not lost so much as relocated. `wall_audio_state`
+        # refuses to auto-switch for a presence it already believed, so the
+        # observer's ten-second republish of a headset that has been connected
+        # all along cannot move the switch however this resolves. What gate 1
+        # buys is the FIRST report after a boot: a headset already connected
+        # when the panel came up is recorded and does not drag the Owner off
+        # the position they left the panel in (ruling G).
+        boot = system_is_up() is not True
+    elif not boot:
+        boot = is_boot_presence(device_initialized_usec(headset_syspath()))
+    return {"kind": "headset", "present": True, "boot": bool(boot), "via": via}
+
+
+def event_from_arguments(arguments):
+    """Turn the parsed command line into one wall_audio_state event, or None.
+
+    None means "apply what is stored" -- boot, resume and a manual re-assert
+    all take that path, and none of them is allowed to invent a state change
+    beyond recording what is plugged in (see _locked_apply).
+    """
+    if arguments.command == "set":
+        return {"kind": "set_output", "output": arguments.value}
+    if arguments.command == "mute-toggle":
+        # The USB adapter's hardware Mute button, via the volume socket. Not in
+        # ALLOWED_REQUEST_KINDS: it is the button's verb, and the glass has its
+        # own Mute position and microphone button, so the renderer needs
+        # nothing from it. That is tidiness, not a privilege boundary: the
+        # volume socket is group `input`, which the kiosk user is in, and the
+        # glass's microphone button can already un-mute the microphone.
+        return {"kind": "toggle_mute"}
+    if arguments.command == "input-mute":
+        return {"kind": "set_input_mute", "muted": arguments.value == "on"}
+    if arguments.command == "speaker-sleep":
+        return {"kind": "set_speaker_sleep", "enabled": arguments.value == "on"}
+    if arguments.command == "spdif-level":
+        return {"kind": "set_spdif_level", "db": int(arguments.value)}
+    if arguments.command == "volume":
+        if arguments.value in ("up", "down"):
+            return {"kind": "nudge_volume", "louder": arguments.value == "up"}
+        # `up:PCT` / `down:PCT` -- one rocker movement of a stated size. It is
+        # spelled as a SUFFIX ON THE DIRECTION, not a second argument, so that
+        # it stays one `value` token and the privileged broker keeps passing a
+        # fixed-length argv it fully controls. See _nudge_volume for why a
+        # magnitude is needed at all.
+        guarded = parse_guarded_volume(arguments.value)
+        if guarded is not None:
+            target, mode, output, expected, revision = guarded
+            return {"kind": "set_volume_guarded", "target": target,
+                    "expect_mode": mode, "expect_output": output,
+                    "expect_level": expected, "expect_revision": revision}
+        if ":" in arguments.value:
+            direction, _, size = arguments.value.partition(":")
+            # `snap:PCT` -- round to the nearest multiple and settle there. The
+            # rocker sends one when the Owner lets go, so the level lands on a
+            # round number without the ramp itself being quantised.
+            if direction == "snap":
+                return {"kind": "snap_volume", "to": int(size)}
+            return {"kind": "nudge_volume", "louder": direction == "up",
+                    "step": int(size)}
+        return {"kind": "set_volume", "level": int(arguments.value)}
+    if arguments.command == "headset":
+        return headset_event(arguments.value == "add", forced_boot=arguments.boot,
+                             forced_runtime=arguments.runtime,
+                             via=arguments.via)
+    return None
+
+
+# The guarded absolute form's fixed shape:
+#   set:<target>:<mode>:<output>:<expected level>:<state revision>
+# One token, like every other volume spelling, so the privileged broker keeps
+# passing a fixed-length argv it fully controls. See `_set_volume_guarded` in
+# the policy for why an absolute target needs a guard at all.
+GUARDED_VOLUME_FIELDS = 6
+GUARDED_MODES = ("trigger", "panel", "bus")
+MAX_STATE_REVISION = 9007199254740991
+
+
+def parse_guarded_volume(value):
+    """(target, mode, output, expected level, revision) or None if not that form.
+
+    Returns None for "this is some other volume spelling"; raises nothing. A
+    malformed guarded form returns None too, which argparse reports as a usage
+    error -- the same answer any other unparseable value gets.
+    """
+    if not value.startswith("set:"):
+        return None
+    fields = value.split(":")
+    if len(fields) != GUARDED_VOLUME_FIELDS:
+        return None
+    _, target, mode, output, expected, revision = fields
+    if mode not in GUARDED_MODES or output not in policy.OUTPUTS:
+        return None
+    # str.isdigit() admits unicode digits, which int() then happily parses; the
+    # explicit ASCII test is what keeps a request's text from reaching argv in
+    # a spelling nobody reviewed. Leading signs and whitespace are refused with
+    # it, and every field here is a non-negative integer by construction.
+    for field in (target, expected, revision):
+        if not field or not all("0" <= character <= "9" for character in field):
+            return None
+    target, expected, revision = int(target), int(expected), int(revision)
+    if not 0 <= target <= 100 or not 0 <= expected <= 100:
+        return None
+    if revision > MAX_STATE_REVISION:
+        return None
+    return target, mode, output, expected, revision
+
+
+def _volume_value_is_valid(value):
+    """True for the five accepted spellings of a volume argument.
+
+    `0..100` absolute, `up`/`down` for one default press, `up:PCT`/`down:PCT`
+    for a movement of a stated size, `snap:PCT`, and the guarded absolute
+    `set:...` form above. PCT is validated HERE as well as in the state layer:
+    this is the boundary a human or the broker types at, and argparse refusing
+    it produces a usage message, where the state layer raising StateError
+    produces a traceback-shaped failure instead.
+    """
+    if value in ("up", "down"):
+        return True
+    if value.isdigit():
+        return 0 <= int(value) <= 100
+    if value.startswith("set:"):
+        return parse_guarded_volume(value) is not None
+    direction, separator, size = value.partition(":")
+    if not separator or direction not in ("up", "down", "snap"):
+        return False
+    # isdigit() alone would accept "up:007" and unicode digits; both are fine
+    # arithmetically, but the range check is what actually matters.
+    return size.isdigit() and 1 <= int(size) <= 100
+
+
+ALLOWED_REQUEST_KINDS = frozenset(
+    {"set_output", "set_input_mute", "set_speaker_sleep", "set_spdif_level",
+     "set_volume", "nudge_volume", "snap_volume"})
+
+
+def read_request(path, last_seq=-1, generation=None, epoch_vouched=True):
+    """One validated, deduplicated, epoch-scoped broker request, or None.
+
+    The request file is written by a LESS privileged process, so it is treated
+    as input from outside: the envelope is checked here, the contents are
+    checked by policy, and `headset` is refused outright -- adapter presence is
+    the kernel's fact to report, not the renderer's.
+
+    Deduplication is by a monotonic `seq` against the last one recorded in the
+    state: systemd.path fires on close-write, and an identical re-write of an
+    unchanged request must not replay a rocker press.
+
+    THE EPOCH GATE (contract 2026-09-14, section 1.2). `seq` orders requests
+    inside one life of the applier. It cannot order across a restart: a state
+    file replaced or rolled back moves `request_seq` backwards, and then a
+    request refused before the restart is indistinguishable from a fresh one. So
+    a request may also carry `generation`, and one that names an epoch this
+    applier is not in is refused outright.
+
+    `generation` is OPTIONAL, and that is not laxity. The two other writers of
+    intent -- the rocker and the root CLI -- do not go through this file at all;
+    they invoke this same binary under this same lock, so they take their
+    ordering from the same authority and have no epoch of their own to quote. A
+    request without one is accepted as unscoped, exactly as it was before this
+    change, which is also what keeps an older broker working against a newer
+    applier.
+
+    Both gates run INSIDE the caller's lock, against the state just loaded, and
+    before any policy event is applied -- so a refusal leaves the state file
+    byte-identical.
+
+    Inputs:  path: the request file
+             last_seq: the state's `request_seq` high-water mark
+             generation: the applier's current epoch, or None to skip the gate
+    Outputs: (seq, event) or None
+    Implements: SR-028, LLR-014
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        log("request unusable: %s" % exc)
+        return None
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        log("request refused: unknown envelope")
+        return None
+    seq = raw.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+        log("request refused: seq must be a non-negative integer")
+        return None
+    if seq <= last_seq:
+        # Said out loud rather than dropped in silence: if a clock step ever
+        # puts a producer behind the recorded high-water mark, this line is the
+        # only way anyone finds out why the switch stopped responding.
+        log("request %d ignored: not newer than the last applied (%d)" % (seq, last_seq))
+        return None
+    if "generation" in raw:
+        asked = raw.get("generation")
+        if not isinstance(asked, int) or isinstance(asked, bool) or asked < 0:
+            log("request %d refused: generation must be a non-negative integer" % seq)
+            return None
+        if not epoch_vouched:
+            # /run was cleared under a running panel, so this process cannot say
+            # which epoch it is in. Refusing is the only honest answer: the
+            # alternative is obeying a request whose epoch nothing can check.
+            log("request %d refused: the epoch marker is gone, so generation %d "
+                "cannot be checked; apply-state must re-establish the epoch"
+                % (seq, asked))
+            return None
+        if generation is not None and asked != generation:
+            # Loud, because this is the only way anyone finds out that a renderer
+            # is still talking to an epoch that ended -- which is precisely the
+            # moment it must re-handshake rather than be quietly obeyed.
+            log("request %d refused: generation %d is not the current epoch %d"
+                % (seq, asked, generation))
+            return None
+    event = raw.get("event")
+    if not isinstance(event, dict) or event.get("kind") not in ALLOWED_REQUEST_KINDS:
+        log("request refused: unknown event kind")
+        return None
+    return seq, event
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="panel audio output switch")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the privileged commands; change nothing")
+    parser.add_argument("--state", default=str(STATE_FILE))
+    parser.add_argument("--boot", action="store_true",
+                        help="force a presence report to be treated as coldplug "
+                             "(a fact to record, never an event to act on)")
+    parser.add_argument("--runtime", action="store_true",
+                        help="force a presence report to be treated as a plug "
+                             "event on an already-running system")
+    parser.add_argument("--via", choices=(policy.HEADSET_VIA_USB,
+                                          policy.HEADSET_VIA_BLUETOOTH),
+                        default=policy.HEADSET_VIA_USB,
+                        help="which headset a presence report is about "
+                             "(default: the USB adapter)")
+    parser.add_argument("--render", action="store_true",
+                        help="re-render the generated file from the stored values")
+    parser.add_argument("--trim-env", default=None,
+                        help="the trim values file (a test seam)")
+    parser.add_argument("--trim-conf", default=None,
+                        help="the rendered ALSA trim file (a test seam)")
+    parser.add_argument("command", choices=("status", "set", "mute-toggle",
+                                            "input-mute",
+                                            "speaker-sleep", "spdif-level",
+                                            "volume", "headset",
+                                            "apply-state", "apply-request",
+                                            "trim", "mic", "mic-allowed"))
+    # `trim` and `mic` take a whole table's worth of KEY=VALUE; every other takes
+    # at most one word. Parsed as a list here and narrowed below, so that a
+    # second argument to `set` is a usage error rather than a silently ignored
+    # one.
+    parser.add_argument("value", nargs="*")
+    arguments = parser.parse_args(argv)
+
+    # CONF_DIR is read at import time from the environment, so these defaults
+    # follow the hermetic suite's temp tree the same way STATE_FILE does.
+    arguments.trim_env = Path(arguments.trim_env or TRIM_ENV)
+    arguments.trim_conf = Path(arguments.trim_conf or TRIM_CONF)
+
+    if arguments.command not in ("trim", "mic"):
+        if arguments.render:
+            parser.error("--render only means anything for `trim` and `mic`")
+        if len(arguments.value) > 1:
+            parser.error("%s takes at most one argument" % arguments.command)
+        arguments.value = arguments.value[0] if arguments.value else None
+
+    if arguments.command == "trim":
+        # Under the same lock every other writer takes: see trim_command.
+        with apply_lock(dry_run=arguments.dry_run):
+            return trim_command(arguments)
+
+    if arguments.command == "mic":
+        # Same lock, same reason: it rewrites a generated ALSA file and may
+        # restart a leg, so it must not interleave with an apply.
+        with apply_lock(dry_run=arguments.dry_run):
+            # dry_run was DROPPED here, so `--dry-run mic` overwrote
+            # /etc/wall-panel/audio-mic.* and could restart a live microphone
+            # (terra, round 5). A dry run must be dry in every command.
+            return mic_command(list(arguments.value)
+                               + (["--render"] if arguments.render else []),
+                               dry_run=arguments.dry_run)
+
+    if arguments.boot and arguments.runtime:
+        parser.error("--boot and --runtime are opposites; pass at most one")
+    if (arguments.boot or arguments.runtime) and arguments.command != "headset":
+        parser.error("--boot/--runtime only mean anything for `headset`")
+    if arguments.via != policy.HEADSET_VIA_USB and arguments.command != "headset":
+        parser.error("--via only means anything for `headset`")
+
+    expects_value = {"set": policy.OUTPUTS, "input-mute": ("on", "off"),
+                     "speaker-sleep": ("on", "off"),
+                     "headset": ("add", "remove")}
+    if arguments.command in expects_value:
+        if arguments.value not in expects_value[arguments.command]:
+            parser.error("%s takes one of %s"
+                         % (arguments.command, "|".join(expects_value[arguments.command])))
+    if arguments.command == "spdif-level":
+        # `-3` parses as an argument only because this parser has no option that
+        # looks like a negative number; a test holds that.
+        if not re.fullmatch(r"[+-]?[0-9]{1,2}", arguments.value or "") \
+                or not policy.valid_spdif_level(int(arguments.value)):
+            parser.error("spdif-level takes a whole number of dB in %d..%d"
+                         % (policy.SPDIF_LEVEL_MIN_DB, policy.SPDIF_LEVEL_MAX_DB))
+    if arguments.command == "mute-toggle" and arguments.value is not None:
+        parser.error("mute-toggle takes no argument")
+    if arguments.command == "volume":
+        if arguments.value is None or not _volume_value_is_valid(arguments.value):
+            parser.error("volume takes 0..100, up, down, up:PCT, down:PCT, "
+                         "snap:PCT or set:TARGET:MODE:OUTPUT:EXPECT:REVISION")
+
+    if arguments.command == "mic-allowed":
+        # Read-only and LOCK-FREE, like `status`: it is asked by both mic units'
+        # ExecCondition while an apply that is starting them holds the lock.
+        return mic_allowed_command(arguments)
+
+    if arguments.command == "status":
+        # The only read-only command, and the only one that does not take the
+        # lock: a status printed during someone else's apply is a moment in
+        # time, which is what it claims to be.
+        state, note = load_state(arguments.state)
+        if note:
+            log(note)
+        trim, trim_notes = load_trim(arguments.trim_env)
+        for line in trim_notes:
+            log(line)
+        mic, mic_notes = load_mic()
+        for line in mic_notes:
+            log(line)
+        print(json.dumps({"mode": current_mode(), "state": state,
+                          "plan": policy.plan(state, aec_available=aec_available()),
+                          # Step 3, and the two things the Owner will want at
+                          # the glass test: which chain the leg actually opened,
+                          # and what the centre and sub are being fed.
+                          "speaker_chain": read_env(SPEAKER_CHAIN_ENV,
+                                                    SPEAKER_CHAIN_VAR,
+                                                    SPEAKER_CHAIN_MULTI),
+                          "trim": {key: round(trim[key], 4) for key in TRIM_KEYS},
+                          # Step 4. `mic_source` and `mic_live` come out of the
+                          # plan, so `status` says which microphone the switch
+                          # BELIEVES is selected and whether it should be
+                          # running at all -- which is what tells a cosmetic
+                          # mute apart from a real one at the glass.
+                          "mic": {key: mic[key] for key in MIC_KEYS},
+                          "mic_source_published": read_env(MIC_SOURCE_ENV,
+                                                           MIC_SOURCE_VAR, None),
+                          "headset_card": headset_card(),
+                          # THE RESOLUTION, NOT THE TWO PRESENCES (B4). What
+                          # somebody reading `status` at three in the morning
+                          # needs is which headset "Headset" currently means;
+                          # both presences are already in the state block above.
+                          # The alias and never the address: this output is
+                          # pasted into tickets.
+                          "headset_via": policy.headset_via(state),
+                          "bt_headset": bt_headset()[1]},
+                         indent=2, sort_keys=True))
+        return 0
+
+    if arguments.command == "apply-request":
+        return apply_requests(arguments)
+    with apply_lock(dry_run=arguments.dry_run):
+        return _locked_apply(arguments)
+
+
+# How many requests one start will pick up behind the first. Sized from the longest
+# thing a person walks through this path, the 24 steps of the S/PDIF level, so a
+# walk that keeps chaining reaches its end inside one start. The bound is here so a
+# loop in the privileged path ends by itself.
+REQUEST_DRAIN_PASSES = 25
+
+
+def waiting_request_seq(path, state_path):
+    """The sequence of a request newer than the state's mark, or None."""
+    try:
+        seq = json.loads(Path(path).read_text(encoding="utf-8")).get("seq")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        return None
+    state, _note = load_state(state_path)
+    return seq if seq > state.get("request_seq", -1) else None
+
+
+def apply_requests(arguments):
+    """Apply the waiting request, then any that arrived while it was applied.
+
+    A PATH UNIT DOES NOT WATCH WHILE ITS SERVICE RUNS. wall-audio-apply.path is
+    PathChanged, and a write during this pass fires nothing, then or after. The
+    state is saved before the hardware is touched, so a renderer that takes the
+    report and sends its next step lands exactly there, and that request would sit
+    unread until something else wrote the file. So the file is looked at again
+    before this start ends. A write in the instant between the last look and the
+    exit is still lost, and the renderer says so when its deadline passes.
+
+    THE LOCK IS TAKEN PER PASS, so the rocker's apply is never queued behind a walk.
+    Implements: SR-145, LLR-1446
+    """
+    def one_pass():
+        with apply_lock(dry_run=arguments.dry_run):
+            return _locked_apply(arguments)
+
+    status = one_pass()
+    if arguments.dry_run:
+        return status
+    path = arguments.value or DEFAULT_REQUEST
+    tried = None
+    for _ in range(REQUEST_DRAIN_PASSES):
+        seq = waiting_request_seq(path, arguments.state)
+        # The same sequence again means it was refused and the mark did not move,
+        # and asking twice will not change that.
+        if seq is None or seq == tried:
+            break
+        tried = seq
+        status = one_pass()
+    return status
+
+
+class GuardedVerdict:
+    """The one line a guarded volume apply prints on stdout, printed once.
+
+    WHY THERE IS A REPLY AT ALL. Every other command here answers with an exit
+    code, and that is enough for them: they are fire-and-forget re-asserts. A
+    guarded target is not. The rocker's apply actor has to REBASE on what
+    actually landed -- the confirmed output, the confirmed level and the new
+    revision -- or its next pulse computes against a world it has only guessed
+    at, and a refusal it read as a success would let it keep sending targets
+    the applier will keep refusing.
+
+    The vocabulary is fixed and tiny, so the daemon parses it without a JSON
+    reader in a privileged path:
+
+        ok:<output>:<level>:<revision>
+        refused:<reason>            reason from policy.REFUSAL_REASONS
+
+    Printed exactly once, on stdout, by whichever exit is taken first. stderr
+    stays the journal, as everywhere else in this script.
+    """
+
+    def __init__(self, wanted):
+        self.wanted = wanted
+        self.spoken = False
+
+    def say(self, line):
+        if not self.wanted or self.spoken:
+            return
+        self.spoken = True
+        print(line, flush=True)
+
+    def refuse(self, reason):
+        self.say("refused:%s" % reason)
+
+    def confirm(self, state):
+        self.say("ok:%s:%d:%d" % (state["output"], policy.volume_of(state),
+                                  state["state_revision"]))
+
+
+def _locked_apply(arguments):
+    """One complete apply, under the lock. See apply_lock for why it is whole.
+
+    Returns the process exit code.
+    """
+    state, note = load_state(arguments.state)
+    if note:
+        log(note)
+
+    # THE MARKER IS THE AUTHORITY FOR EVERY COMMAND BUT apply-state, which opens
+    # the epoch itself below. Two things come out of it and BOTH matter (terra,
+    # 2026-09-14, findings 1 and 2):
+    #
+    #   the GENERATION, because every request minted in this life was stamped
+    #   from it, so a state file rolled back or replaced underneath a running
+    #   panel must be brought back up rather than silently refusing everything
+    #   in flight; and
+    #
+    #   the REQUEST MARK, because carrying only the generation left a hole: a
+    #   rollback to an old `request_seq` under a live epoch re-opened every
+    #   request the applier had already refused, and a delayed one would apply.
+    #
+    # A MISSING MARKER IS AN EPOCH BREAK, NOT A SHRUG. /run is tmpfs, so its
+    # absence on a running system means it was cleared under us and this process
+    # cannot vouch for the epoch at all. Requests that NAME an epoch are refused
+    # until `apply-state` re-establishes one -- which is exactly the fresh
+    # handshake the contract asks for. Requests that name none are still
+    # applied: the rocker and the root CLI have no epoch to be wrong about, and
+    # a volume key that stopped working because /run was cleaned would be a
+    # worse failure than the one this guards.
+    epoch_vouched = True
+    if arguments.command != "apply-state":
+        marker, mark = read_epoch_marker()
+        if marker is None:
+            epoch_vouched = False
+            log("no epoch marker in %s: this process cannot vouch for the "
+                "epoch, so any request that names one is refused until "
+                "apply-state re-establishes it" % EPOCH_MARKER)
+        else:
+            if state["generation"] != marker:
+                log("epoch %d adopted from the run marker (state file said %d)"
+                    % (marker, state["generation"]))
+                state["generation"] = marker
+            if mark > state.get("request_seq", -1):
+                log("request mark %d restored from the run marker (state file "
+                    "said %d)" % (mark, state.get("request_seq", -1)))
+                state["request_seq"] = mark
+
+    seq = None
+    boot_mark = None
+    if arguments.command == "apply-state":
+        # Sampled HERE, before anything is decided or applied, and written at
+        # the very end -- see write_boot_stamp for why the two halves are apart.
+        boot_mark = int(time.monotonic() * 1_000_000)
+        # The epoch is opened BEFORE anything else this command does, so that
+        # every write below -- including the presence record -- carries the
+        # generation this life of the backend will answer requests in.
+        try:
+            state, epoch_lines = open_epoch(state, dry_run=arguments.dry_run)
+        except policy.StateError as exc:
+            log("refused: %s" % exc)
+            return 1
+        for line in epoch_lines:
+            log(line)
+        # THE STORED POSITION IS APPLIED FIRST, AND WHAT IS PLUGGED IN IS ONLY
+        # RECORDED. Owner ruling 2026-09-13: over a boot we do not know when a
+        # plug event happened or whether it is still relevant, so coldplug is a
+        # fact, never an event. This refreshes `headset_present` -- which is
+        # otherwise a stale value from the last boot -- and sets the one-shot
+        # latch from what coldplug actually sees, without ever moving `output`.
+        state, lines = policy.apply_event(
+            state, headset_event(headset_card() is not None, forced_boot=True))
+        for line in lines:
+            log(line)
+        # AND THE SAME FOR THE RADIO (B5). `bt_headset_present` is just as
+        # stale across a boot as the USB one, and for a worse reason: the
+        # observer republishes every ten seconds, so a state file that came
+        # back saying a headset was connected would resolve Headset to a
+        # Bluetooth device that is not there for as long as it takes the timer
+        # to fire -- silence, in the position the Owner left the panel in.
+        # Coldplug is a fact here too: it records and never moves `output`.
+        bt_address, _bt_alias = bt_headset()
+        state, lines = policy.apply_event(
+            state, headset_event(bt_address is not None, forced_boot=True,
+                                 via=policy.HEADSET_VIA_BLUETOOTH))
+        for line in lines:
+            log(line)
+        save_state(state, arguments.state, dry_run=arguments.dry_run)
+
+    if arguments.command == "apply-request":
+        request = read_request(arguments.value or DEFAULT_REQUEST,
+                               state.get("request_seq", -1),
+                               generation=state.get("generation"),
+                               epoch_vouched=epoch_vouched)
+        if request is None:
+            return 0
+        seq, event = request
+    else:
+        event = event_from_arguments(arguments)
+
+    # THE GUARDED FORM ANSWERS ON STDOUT, and only the guarded form: every
+    # other command keeps the exit code it has always had, so nothing that
+    # reads this script's output today sees a new line appear.
+    verdict = GuardedVerdict(
+        isinstance(event, dict) and event.get("kind") == "set_volume_guarded")
+
+    if event is not None:
+        # THE MODE IS THE ONE GUARD THE POLICY CANNOT HOLD, because the policy
+        # performs no I/O and the mode is a file. It is checked here, under the
+        # same lock as everything else, so `wall-audio-mode bus` landing
+        # between the daemon's baseline read and this apply refuses the target
+        # rather than writing it into a graph that is being rebuilt.
+        expect_mode = event.get("expect_mode")
+        if expect_mode is not None and expect_mode != current_mode():
+            log("refused: audio mode is %s, not the %s this target was computed on"
+                % (current_mode(), expect_mode))
+            verdict.refuse(policy.REFUSE_STATE_CHANGED)
+            return 1
+        try:
+            state, lines = policy.apply_event(state, event)
+        except policy.GuardMismatch as exc:
+            log("refused: %s" % exc)
+            verdict.refuse(exc.reason)
+            return 1
+        except policy.StateError as exc:
+            log("refused: %s" % exc)
+            # A malformed guarded request is not a race and must not be
+            # reported as one: `ambiguous` is what tells the actor to re-read
+            # the confirmed state rather than to retry the same arithmetic.
+            verdict.refuse(policy.REFUSE_AMBIGUOUS)
+            return 1
+        for line in lines:
+            log(line)
+        if seq is not None:
+            # Recorded in the SAME atomic write as the change it caused: a seq
+            # that survived while its effect did not would swallow the retry.
+            state["request_seq"] = seq
+        save_state(state, arguments.state, dry_run=arguments.dry_run)
+        # THE MARKER IS ADVANCED AFTER THE STATE, AND THE ORDER IS THE WHOLE
+        # POINT (terra, second pass). The marker's mark is a RESTORE copy: on
+        # the next run the higher of the two wins. So a crash between them must
+        # leave the marker BEHIND the state, never ahead of it -- writing the
+        # marker first meant a crash before `save_state` deduplicated a request
+        # whose effect had never happened, losing it permanently and silently.
+        # An earlier comment here claimed this order while the code did the
+        # opposite; the comment was right and the code is now too.
+        #
+        # ONLY WHEN A MARKER ALREADY EXISTS. Writing one when /run has been
+        # cleared would RE-VOUCH for an epoch this process has just said it
+        # cannot vouch for, and the next `apply-state` would keep the dead epoch
+        # instead of opening a new one -- the fence of finding 2, undone by its
+        # own bookkeeping.
+        if seq is not None and epoch_vouched:
+            write_epoch_marker(state["generation"], seq, dry_run=arguments.dry_run)
+
+    mode = current_mode()
+    if mode != "bus":
+        # The state is still recorded: the Owner may set the switch while the
+        # panel is in the old trigger chain, and `wall-audio-mode bus` applies
+        # it on arrival. Touching mixers or units here would fight that chain.
+        log("mode is %s, not bus: state recorded, hardware untouched" % mode)
+        if boot_mark is not None:
+            write_boot_stamp(dry_run=arguments.dry_run, monotonic_usec=boot_mark)
+        # THE STATE IS THE CONFIRMED ANSWER IN THESE MODES, and saying `ok`
+        # here is not a fiction: in trigger and panel mode the rocker does not
+        # use this socket at all -- `nudge()` only brokers when the mode is
+        # bus -- so a guarded target arriving here was computed against this
+        # same mode and the state file IS what it asked to change.
+        verdict.confirm(state)
+        return 0
+    adapter = read_env(CARDS_FILE, "WALL_AUDIO_ADAPTER_CARD", "ICUSBAUDIO7D")
+    adapter_ok = adapter_present(adapter)
+    if not adapter_ok and state["output"] in ("speaker", "headset"):
+        # Slow USB enumeration is not a failed switch policy. Starting legs
+        # here only spends their 15-second waits; the adapter add rule invokes
+        # this non-sticky re-assert once the device actually exists. Do NOT
+        # generalise this to a present-but-broken adapter: apply_plan below
+        # still counts and reports those real failures.
+        #
+        # THE DEFERRAL IS ONLY FOR POSITIONS THAT NEED THE ADAPTER. Mute and
+        # Panel (`builtin`) do not, and deferring them was a defect: with the
+        # adapter dead, selecting Panel did nothing, and with Panel playing and
+        # the adapter dropping, Mute was skipped and the speaker kept playing.
+        # They fall through to the normal apply with `adapter_ok` False. Even
+        # here every STOP and MUTE runs (a leg left over from Panel must not
+        # keep playing under Speaker); only STARTS are deferred.
+        before_observation = state.get("mic_legs_running")
+        failures = apply_plan(state, Applier(dry_run=arguments.dry_run),
+                              adapter_ok=False)
+        # THE OBSERVATION IS PERSISTED HERE TOO. apply_plan records in
+        # `mic_legs_running` whether a mic leg could be PROVEN stopped, and the
+        # broker reads it to decide if a mic mute may be reported as confirmed.
+        # Returning without saving it would leave a stale `False` in the file
+        # while a leg that would not stop keeps transmitting.
+        if state.get("mic_legs_running") != before_observation:
+            save_state(state, arguments.state, dry_run=arguments.dry_run)
+        log("audio adapter card id %r is not present: deferring apply of "
+            "this position's legs until its device re-add; stops, mutes, "
+            "published runtime audio state and built-in input controls "
+            "were re-asserted" % adapter)
+        if boot_mark is not None:
+            write_boot_stamp(dry_run=arguments.dry_run, monotonic_usec=boot_mark)
+        # DEFERRED IS NOT APPLIED. The level was written to the state file and
+        # will be asserted when the adapter re-enumerates, but nothing audible
+        # moved, so the actor must reconcile from fresh truth rather than
+        # rebase on a target it believes landed.
+        if failures:
+            # A real failure (a leg that would not stop, a speaker that would
+            # not mute) is not "unavailable": the actor must know the apply failed.
+            log("apply finished with %d failure(s): audio may be wrong" % failures)
+            verdict.refuse(policy.REFUSE_APPLY_FAILED)
+            return 1
+        verdict.refuse(policy.REFUSE_UNAVAILABLE)
+        return 0
+    if not adapter_ok:
+        log("audio adapter card id %r is not present, but %s does not need it: "
+            "applying (stops, mutes and the built-in leg only)"
+            % (adapter, state["output"]))
+    before_observation = state.get("mic_legs_running")
+    failures = apply_plan(state, Applier(dry_run=arguments.dry_run),
+                          adapter_ok=adapter_ok)
+    # A SECOND WRITE, AND IT IS NOT REDUNDANT. Everything else in the state is
+    # an INTENTION and is persisted before the apply, so that a crash halfway
+    # through cannot lose what the Owner asked for. `mic_legs_running` is an
+    # OBSERVATION and cannot exist until the apply has happened -- and it is the
+    # one fact that decides whether the broker may report the coupled mute as
+    # confirmed, so it must reach the file even when the apply failed.
+    if state.get("mic_legs_running") != before_observation:
+        save_state(state, arguments.state, dry_run=arguments.dry_run)
+    # Published only now, with the graph in the position the state asked for. A
+    # stamp written before the apply would declare the boot settled while the
+    # legs were still moving, and any adapter that enumerated in between would
+    # read as a plug event -- the very thing this is here to prevent.
+    if boot_mark is not None:
+        write_boot_stamp(dry_run=arguments.dry_run, monotonic_usec=boot_mark)
+    if failures:
+        log("apply finished with %d failure(s): audio may be wrong" % failures)
+        verdict.refuse(policy.REFUSE_APPLY_FAILED)
+        return 1
+    verdict.confirm(state)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through main()
+    try:
+        sys.exit(main())
+    except BrokenPipeError:  # pragma: no cover
+        os._exit(errno.EPIPE)

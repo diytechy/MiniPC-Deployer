@@ -1,0 +1,14 @@
+{
+  "ConfigVersion": 2,
+  "BackupSets": [
+    {
+      "Name": "library",
+      "SourcePath": "/source",
+      "SourceStatePath": "/state",
+      "BackupPath": "/backup",
+      "ChangePath": "/changes",
+      "HashRecalcFreq": "W",
+      "CompressEnabled": true
+    }
+  ]
+}

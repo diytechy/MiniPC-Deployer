@@ -22,16 +22,108 @@ Provisioned by `stack/autoinstall/user-data`:
   account's password is locked (`"!"`). No password login surface at all.
   - Fill your public key into `user-data` before flashing (the box is
     unreachable over SSH until a valid key is present — that is deliberate).
+- **Passwordless `sudo`**, and it is the third leg of the same design rather
+  than a separate concession. `/etc/sudoers.d/90-homehub-ops` grants
+  `hub ALL=(ALL) NOPASSWD:ALL`; the wall image installs the equivalent for
+  `panel`. **Added 2026-08-07 — until then it was missing, and both boxes were
+  read-only over SSH.** A locked password means `sudo` asks for something that
+  cannot exist, so `apt`, `systemctl`, every `/etc` edit and even
+  `healthcheck.sh` (it must read a root-only `.env`) all failed with
+  *"sudo: a password is required"*. Cockpit and the console were dead for the
+  same reason — both are PAM against that same locked hash.
+  - **This is the standard cloud-image posture, and the image had two of its
+    three parts.** Ubuntu's own `/etc/cloud/cloud.cfg` ships
+    `lock_passwd: True` together with `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`, and
+    AWS, GCP, Azure, DigitalOcean and Hetzner all image that way. Key-only SSH,
+    a locked password and passwordless sudo are one design: **the SSH key is
+    the credential**, and a password behind it protects nothing from anyone who
+    already holds the key — while making unattended maintenance impossible.
+    Subiquity's `identity:` block cannot express a sudoers rule, which is how
+    the third part got dropped without anyone choosing to drop it.
+  - **On the hub this changed no exposure.** `hub` is in the `docker` group and
+    the docker socket is root by design — `docker run -v /:/host` already read
+    and wrote anything, with no password. What it adds is **auditability**:
+    `sudo` journals every command, where the docker path logs only that a
+    container started. On the **panel** it is the difference between
+    maintainable and reimage-only: no docker group, no Cockpit, so its previous
+    only root path was a keyboard at the wall and `init=/bin/bash` at GRUB —
+    which meant `systemctl reboot`, the one action unattended-upgrades
+    periodically requires, could not be performed remotely at all.
+  - The drop-in is validated with `visudo -cf` **before** it is installed. A
+    malformed sudoers file breaks `sudo` for every user on a box whose only
+    account has a locked password, which is exactly the no-way-in state that
+    cost a GRUB rescue on 2026-08-06.
 - **Cockpit web console** (host package, not a container — the plan's preferred
-  form) on `https://<LAN_IP>:9090`: terminal, logs, service control, updates,
-  reboot, metrics. **LAN-only** — it is *not* proxied through Caddy to the
-  internet, and the router must not forward :9090.
+  form): terminal, logs, service control, updates, reboot, metrics. **Loopback
+  only since 2026-09-25 (D-A3)** — a `cockpit.socket` drop-in
+  (`stack/cockpit/listen.conf`) binds it to `127.0.0.1:9090`, because a
+  sudo-capable shell in a browser used to answer on every interface, the tailnet
+  included. Reach it over SSH:
+  `ssh -L 9090:127.0.0.1:9090 hub@homehub`, then `https://localhost:9090`.
+  It is *not* proxied through Caddy, and the router must not forward :9090.
 - **unattended-upgrades** — hands-off OS **security** patching so the box stays
   current without a visit. (Kernel/livepatch and reboot-on-kernel-update are a
   separate opt-in; unattended-upgrades handles security packages by default.)
-- **Dozzle** (WI-10.11) on `http://<LAN_IP>:8081` — live container logs in a
-  browser, no SSH needed. **Uptime-Kuma** on `http://<LAN_IP>:3001` watches the
-  services and can alert.
+- **The admin portal — one front door for the browser tools** (ADMIN_PORTAL_PLAN,
+  2026-09-25). Sign in once at `https://admin.<domain>` and every
+  `*.admin.<domain>` site opens without another prompt:
+
+  | Site | Tool |
+  |---|---|
+  | `admin.<domain>` | Homepage — the landing page, a status dot per tool |
+  | `kuma.admin.<domain>` | Uptime-Kuma — up-checks and alerts (its own login too) |
+  | `logs.admin.<domain>` | Dozzle — live container logs, no SSH needed |
+  | `dns.admin.<domain>` | Technitium's console (its own login too) |
+  | `actual.admin.<domain>` | Actual Budget (its own password too) |
+
+  The login is `admin-auth`, a second oauth2-proxy in password mode (the
+  credential is `ADMIN_AUTH_USER`/`ADMIN_AUTH_HASH` in `.env`; the password is
+  the one that used to open `actual.<domain>`). Its cookie is scoped to
+  `.admin.<domain>`, so the tracker never sees it. Every admin site answers the
+  LAN and the tunnel only and gives anything else 403. The tools themselves
+  publish on the hub's **loopback only** — the old `http://<LAN_IP>:3001` and
+  `:8081` ports are closed — and Technitium's `:5380` is fenced to loopback and
+  Caddy (`stack/dns-console/`). The old names `actual.<domain>` and
+  `dns.<domain>` redirect for one release.
+- **When Caddy is the thing that is broken: the SSH fallback.** Every tool above
+  stays reachable over a tunnel, because each publishes on the hub's loopback:
+
+  | Service | Command | Then open |
+  |---|---|---|
+  | Dozzle | `ssh -L 8081:127.0.0.1:8081 hub@homehub` | `http://localhost:8081` |
+  | Uptime-Kuma | `ssh -L 3001:127.0.0.1:3001 hub@homehub` | `http://localhost:3001` |
+  | Technitium | `ssh -L 5380:127.0.0.1:5380 hub@homehub` | `http://localhost:5380` |
+  | Homepage | `ssh -L 3002:127.0.0.1:3002 hub@homehub` | `http://localhost:3002` |
+  | Actual | `ssh -L 5006:127.0.0.1:5006 hub@homehub` | `http://localhost:5006` |
+  | Cockpit | `ssh -L 9090:127.0.0.1:9090 hub@homehub` | `https://localhost:9090` |
+
+  Several `-L` flags can share one `ssh` session. The ports follow
+  `DOZZLE_PORT`, `UPTIMEKUMA_PORT`, `HOMEPAGE_PORT` and `ACTUAL_PORT` in `.env`.
+- **Optional exit node (Tailscale), off by default.** `TAILSCALE_ADVERTISE_EXIT_NODE=true`
+  makes `stack/tailscale/setup-tailscale.sh` offer the hub as an exit node with
+  `tailscale set --advertise-exit-node` — never `up`, which needs the whole
+  configuration restated and puts the LAN route at risk if one flag is left out —
+  and fails if `tailscale debug prefs` no longer shows the LAN route afterwards.
+  Advertising routes nothing: the Owner approves **Use as exit node** for `homehub`
+  in the admin console, then each device chooses it (tray → Exit node → homehub;
+  off with *None* or `tailscale set --exit-node=`). **Switch off clients first**,
+  then set the knob to false and re-run the script; assume a device still pointing
+  at a vanished exit node has no internet. Before/after evidence: HomeHub
+  `scripts/verify/exit-node-check.sh snapshot | diff <name> | verify`.
+  Plan: HomeHub `docs/EXIT_NODE_PLAN_2026-09-22.md`.
+- **Tailnet clients keep their own address at the stack (SR-175), on by default.**
+  tailscaled masquerades everything it forwards, and a published port is a
+  forwarded packet, so until 2026-11-12 Caddy saw a tailnet client as a Docker
+  bridge address and every LAN-only site answered "LAN only".
+  `homehub-tailnet-keep-source.service` (installed by `setup-tailscale.sh`) adds
+  one rule, `iptables -t mangle -A POSTROUTING -s 100.64.0.0/10 -o br-+ -j MARK
+  --set-xmark 0x0/0x40000`, which clears tailscaled's mark only on traffic into
+  the docker bridges; the exit node and the subnet route to other LAN devices
+  are masqueraded as before. IPv4 only (a v6 published port goes through
+  docker-proxy, which no mark can change). Knob
+  `TAILSCALE_KEEP_SOURCE_TO_DOCKER=true|false`. Check:
+  `sudo bash /opt/homehub/stack/tailscale/tailnet-keep-source.sh status` (also in
+  `setup-tailscale.sh --check-only`); rollback: `... remove`, then the knob false.
 
 ### The remote workflow (from the Owner's workstation, over the LAN)
 
@@ -61,9 +153,9 @@ docker compose up -d                # enable: pulls the image, starts it
 docker compose up -d --remove-orphans   # disable: removes de-profiled containers
 ```
 
-For anything a browser can do instead of a shell: **Cockpit** (system) and
-**Dozzle** (logs) cover "navigate, read logs, accept updates, reboot" without a
-terminal.
+For anything a browser can do instead of a shell: the **admin portal**
+(Dozzle for logs, Kuma for health) and **Cockpit** over its tunnel (system)
+cover "navigate, read logs, accept updates, reboot" without a terminal.
 
 ### State & credentials — what survives an update vs a reimage
 
@@ -74,7 +166,7 @@ disposable code; everything stateful sits in exactly two places on the host:
 | Where | What lives there | container update (`compose pull` + `up -d`, or a pin bump) | reimage (USB re-flash) |
 |---|---|---|---|
 | **Named Docker volumes** | Actual's server password + **SimpleFIN bank-sync credential** + budget files (`actual_data`) · Technitium zones/settings (`technitium_config`) · Caddy certs + ACME account (`caddy_data`) · tracker user data (`tracker_data`) · Vaultwarden vault + other tier-2 state | **survives** — pull/up recreates containers *around* unchanged volumes | **wiped** — restore from the volume backups (the `volume:` lines in `backup.env`, SR-013 + `restore.sh`), or re-do the small set of one-time in-app auths |
-| **Host config files** | `/opt/homehub/stack/.env` (OAuth client secret, Cloudflare token, Technitium admin password, basic_auth hashes) · `oauth2-proxy/authenticated-emails.txt` · `provision/.token` · `/etc/homehub-backup/{backup.env,cifs.creds}` | survives | `.env` + the allow-list are **re-seeded from the USB payload** (carry your filled `.env` on the stick); `provision/.token` re-mints itself idempotently; `/etc/homehub-backup/*` must be restored by hand |
+| **Host config files** | `/opt/homehub/stack/.env` (OAuth client secret, Cloudflare token, Technitium admin password, the admin sign-in hash and cookie secret) · `oauth2-proxy/authenticated-emails.txt` · `admin-auth/htpasswd` (re-written from `.env` by firstboot) · `provision/.token` · `/etc/homehub-backup/{backup.env,cifs.creds}` | survives | `.env` + the allow-list are **re-seeded from the USB payload** (carry your filled `.env` on the stick); `provision/.token` re-mints itself idempotently; `/etc/homehub-backup/*` must be restored by hand |
 
 Consequences worth internalizing:
 
@@ -112,22 +204,38 @@ nothing for it).
 
 ### Opt-in: light remote desktop (RDP) for GUI-only vendor apps (SR-015)
 
-Some vendor apps have no headless mode — the current **IceDrive Mount & Sync**
-client is GUI-only (and IceDrive's WebDAV fallback began sunsetting in 2026).
-For those, `stack/remote-ui/setup-remote-ui.sh` installs an **off-by-default**
-xrdp + minimal-XFCE layer so the app can be launched and configured over RDP
-from the LAN — the sanctioned SN-001 exception: secondary services may need UI
-configuration, but it is always remote, and restricted/minimized. Nothing in
-the autoinstall/first-boot path references it; the core zero-click guarantee
-is untouched. **LAN-only like Cockpit** — never proxied through Caddy, never
-port-forwarded. What it deliberately does not self-heal (post-reboot
-one-RDP-touch to resume sync; GUI state lost on reimage) is documented in
-[stack/remote-ui/README.md](stack/remote-ui/README.md) — read it before
-relying on on-box IceDrive.
+**SHIPPED OFF BY THE DEPLOYER, ACTIVATED BY HOMEHUB (2026-08-27).** Some vendor
+apps have no headless mode, and the **IceDrive Mount & Sync** client is the
+first case. IceDrive *does* also ship a Linux CLI — it works, and it stays
+available as `ICEDRIVE_MODE='cli'` — but it is a *mount* client rather than a
+*sync* client and the vendor documents it almost not at all, so the Owner chose
+the supported GUI: *"if there is no documentation of this, it's likely safest
+just to drop back to the desktop."*
 
-> **WireGuard is the later remote-access answer** (D5): once set up, the same LAN
-> workflow works from anywhere. Until then this is LAN / VPN-to-LAN only — do not
-> expose SSH, Cockpit, or the aux UIs to the public internet.
+`stack/remote-ui/setup-remote-ui.sh` installs an xrdp + minimal-XFCE layer, and
+`homehub-desktop-session.service` creates a session **at boot with nobody
+connected** so the GUI client runs unattended — the sanctioned SN-001 exception:
+secondary services may need UI configuration, but it is always remote and
+minimized.
+
+**MiniPC-Deployer defaults it OFF.** A hub built straight from this repo has no
+X and nothing on tcp/3389. HomeHub's `config.homehub.psd1` sets
+`REMOTE_UI_ENABLED` / `ICEDRIVE_MODE`, and that ONE declaration drives both what
+the USB carries and what firstboot activates — `Materialize-Deploy.ps1` refuses
+to emit an activation whose carriage is absent. That gate exists because the two
+halves silently disagreed for a month: eleven of the AppImage's runtime
+libraries were in no image at all, so "RDP in and sign in to IceDrive" was an
+instruction nobody could follow. See
+[stack/remote-ui/README.md](stack/remote-ui/README.md).
+
+**LAN-only** — never proxied through Caddy, never port-forwarded. (Cockpit is
+stricter still since D-A3: loopback only, over `ssh -L`.)
+
+> **Remote access is the mesh tunnel**, not a router forward: the Tailscale
+> subnet router (SR-042, `stack/tailscale/`) puts the same LAN workflow — SSH,
+> the tunnels above, the admin portal — within reach from anywhere. The admin
+> sites' `@lan` gate admits the tunnel's range as well as the LAN. Do not expose
+> SSH, Cockpit, or the management UIs to the public internet.
 
 ### The wall panel is REIMAGE-NOT-REPAIR (SN-013/SR-017, 2026-07-29)
 
@@ -229,7 +337,172 @@ after a successful install so it doesn't loop.
 - [ ] **Build Option D** (document the smart-plug + USB procedure; optionally a
       small helper to prep the USB).
 
+### Option E — `kexec` straight into the installer, nothing staged on the target disk
+**PROVEN ON THE REAL HUB, 2026-08-28.** The AK41 was reimaged end to end over
+Ethernet - triggered from an SSH session, no boot media, no reserved partition,
+nothing staged on the disk being wiped. Jump at 23:06:46, installed and
+answering on the operator key at 23:24:07 (17 minutes), `assert-installed.sh`
+section 5c **ALL CHECKS PASSED**, `/srv/library` and `/mnt/backup-drive` intact.
+
+**IT DOES NOT WORK WITH THE STOCK INITRD, AND THE REASON IS ONE LINE OF SHELL.**
+casper parses `nfsroot=`, `netboot=`, `ip=`, `uuid=`, `toram=` and friends off the
+kernel command line - and has **no `nfsopts=` case at all**. So `do_cifsmount`
+always takes its hardcoded fallback,
+
+    CIFSOPTS="-ouser=root,password="
+
+a Windows share answers `STATUS_LOGON_FAILURE`, casper falls through to NFS,
+finds no server, and panics with *"Unable to find a live file system on the
+network"*. Every attempt before the fix failed exactly there, identically on real
+hardware and in a VM - which is the signature of a configuration cause rather
+than a hardware one. Measured from the lab VM's console:
+
+```
+Trying mount.cifs //192.168.117.243/HubISO /cdrom -ouser=root,password= ...
+CIFS: Status code returned 0xc000006d STATUS_LOGON_FAILURE
+mount error(13): Permission denied
+Trying nfsmount ... nfsmount: need a server        (x40)
+```
+
+**THE FIX IS 2 KB AND CARRIES NO SECRET.** `scripts/functions run_scripts()`
+SOURCES the hook directory's `ORDER`, and `ORDER` sources `/conf/param.conf`
+after each hook - casper's own channel for a hook to set variables in its scope,
+running inside `mountroot()` before the netboot block. A prepended cpio segment
+adds that file; it copies `cifsopts=` off the command line into `NFSOPTS`. The
+credential still rides the cmdline, where it already had to live.
+See [remote-reimage/](remote-reimage/) for the builder and the trigger.
+
+The rung this ladder was missing, and the one that answers "reimage without
+repartitioning" directly. The **running OS** loads the installer's kernel and
+initrd into RAM and jumps into them (`kexec -l` / `kexec -e`) — no reboot
+through firmware, and **nothing read from the disk**. Subiquity is then free to
+wipe the whole disk, including where the kernel came from, because it is already
+in RAM.
+
+**The framing that makes this work:** the requirement was never *a partition*.
+It is that **the installer's root must not live on the disk being written**.
+Exactly four things can satisfy that — RAM, the network, another device, or a
+reserved region. Options A/D/B/C pick three of them; this picks the first two
+and reserves nothing.
+
+- **Pros:**
+  - **No `storage:` change.** Nothing reserved, nothing to preserve — the
+    single highest-risk edit on this ladder is avoided entirely.
+  - **No firmware dependency, which is the whole objection to Option A.** The
+    UEFI network stack is never used; the *running OS* does the netboot. It
+    also dodges A's circularity — no always-on TFTP box, since the source can
+    be any machine that is up at the moment you trigger it.
+  - **Fully SSH-triggerable**, like B, with no fiddly GRUB entry that can wipe
+    the box on an ordinary reboot.
+  - **Retest is a loop you would actually use:** drop a new ISO on the source
+    host, run one command over SSH, wait.
+
+- **Cons, as measured rather than predicted:**
+  - **THE SHARE IS THE LIVE ROOT FOR THE WHOLE INSTALL.** casper does not copy
+    the medium into RAM - it loop-mounts the layered squashfs stack straight off
+    the share and runs from it. Measured on the server side mid-install: four
+    open handles on `casper/ubuntu-server-minimal*.squashfs`. **So the machine
+    serving the share must stay awake for the entire run.** If it sleeps or the
+    switch drops after partitioning has begun, that is the one path to a
+    genuinely half-wiped disk. Everything else fails safe.
+  - **`kexec_file_load` faults on 6.8.0-138 once the IMA measurement list grows.**
+    The oops is `ima_measurements_show -> ima_dump_measurement_list ->
+    ima_add_kexec_buffer`, and `kexec` is SIGKILLed. It is **cumulative, not
+    random**: a fresh boot loads fine, and each load grows the list until it
+    faults - measured 2026-08-28 succeeding on a 1-minute-old boot and failing on
+    the very next call. **The rule is: reboot, then jump once.** 6.8.0-100 was
+    reliable across several loads. This will bite again after a kernel upgrade,
+    and it presents as a bare `Killed` with no explanation unless you read dmesg.
+
+    **AND THE FAULT POISONS THE WHOLE BOOT, WHICH IS WORSE THAN THE SIGKILL.**
+    The faulting task dies **holding `kexec_lock`** (`note: kexec[...] exited
+    with irqs disabled`), so every kexec operation for the rest of that boot
+    returns **`EBUSY`** rather than faulting - a different symptom, and a
+    misleading one. `kexec_loaded` still reads `0`, so this script's own step 1
+    "not already armed" check passes, and the run gets all the way through the
+    mount and the 88 MB stage before failing at the load with `Device or
+    resource busy` over a trace that names IMA rather than the lock. Measured on
+    the hub 2026-08-28: one load succeeded, the very next faulted, and every
+    attempt after that - across two launcher runs and a third by hand - returned
+    EBUSY until a reboot. **Only a reboot clears it.**
+
+    **The exact probe is `cat /sys/kernel/kexec_crash_size`.** It takes the same
+    mutex, so it returns a number on a healthy boot and `Device or resource busy`
+    on a poisoned one; it costs one round trip and arms nothing. Worth checking
+    BEFORE a run rather than diagnosing after one.
+  - **THE CONSOLE GOES DARK AND STAYS DARK.** kexec skips firmware POST, so the
+    kernel never re-inits the GPU. `nomodeset` did **not** recover it on the
+    AK41 (tried). The initramfs writes `casper.log` and never gets to persist it,
+    so a failed netboot leaves no evidence anywhere. Diagnosing this cost most of
+    an evening; the fix was to reproduce in a lab VM, whose console the lab
+    watcher screenshots. **Do not attempt to debug Option E on headless hardware.**
+  - **Same precondition as B:** the OS must boot and be reachable. E is a peer of
+    B, not a rung below it - it does not cover "deeply broken".
+
+#### Does this change the ISO? No — provided the whole ISO tree is the medium.
+The question is worth answering exactly, because the cheap-looking shortcut is
+the one that breaks it. Measured from `repacked-gate.iso` on 2026-08-28, every
+autoinstall entry seeds from a path **on the mounted medium**:
+
+```
+linux  /casper/vmlinuz autoinstall "ds=nocloud;s=/cdrom/nocloud/" ---
+initrd /casper/initrd
+```
+
+and `/deploy-payload` is found by the same `/cdrom`-first search OI-19
+deliberately consolidated to **one** discovery mechanism. Both facts point the
+same way:
+
+- **Deliver the whole ISO as the installer's medium** — NFS root, or an
+  HTTP-fetched ISO — and `/cdrom` is populated exactly as it is when booting
+  from a stick. The seed resolves, the payload search finds `/deploy-payload`
+  on its first try, and **the ISO is byte-identical to the one you flash
+  today**. `/casper/vmlinuz` and `/casper/initrd` are already on it; E only
+  extracts them. The delta is entirely **one kernel cmdline parameter naming
+  the medium**, plus a script on the hub and a file server. *On 8 GB, NFS is
+  the viable half of this: it streams, where a fetched ISO must fit in RAM.*
+- **Do NOT take the `fetch=…/filesystem.squashfs` shortcut.** It pulls only the
+  squashfs, so `/cdrom` is never populated — `ds=nocloud;s=/cdrom/nocloud/`
+  fails to resolve **and** the payload search misses. That variant *would*
+  force a redesign of both the seed reference and the payload discovery, i.e.
+  the one part of this repo that was hardest to get right.
+
+**ONE CORRECTION, measured after the above was first written:** the image needs
+**`kexec-tools` baked in**. A freshly installed hub has no `kexec` binary, and E
+cannot depend on apt-installing it at the moment it is needed — the whole
+scenario is a box too broken to fix normally, quite possibly with no working
+package management. That is a one-line addition to the baked package list, and
+it is a **real, if small, change to the image**. It changes no seed path, no
+payload discovery, and no partition layout.
+
+So: **E is a deployment mechanism, not an image redesign** — one extra package
+baked in, and otherwise the same ISO you flash today. The only thing that
+would push a change back into the build is wanting a *RAM-resident* (atomic,
+blip-proof) install, which on 8 GB needs a much slimmer ISO — and slimming it
+by fetching packages over the network would forfeit the **offline-install
+property the gate deliberately tests** (the runner unplugs the adapter before
+every install). If that is ever wanted, the payload must be pulled into RAM
+first and installed offline from there; do not trade that property away quietly.
+
+- [x] **Build Option E. BUILT AND PROVEN 2026-08-28.** `remote-reimage/` holds
+      the initrd builder and the SSH-triggered script. `kexec-tools` is baked
+      into the hub image (`stack/autoinstall/packages.list`), so a hub can always
+      start its own reimage. **The credential is no longer a placeholder
+      (2026-08-28):** `HubIsoSharePassword` is a HomeHub `FieldSchema.psd1`
+      entry, minted into the DPAPI store, and the `hubread` account is set to
+      it - so the whole path runs unattended. The share itself is still
+      hand-made and still wants documenting as standing infrastructure.
+
 ### Why B primary + D fallback
+
+**E changes this calculus, and its Secure Boot prerequisite now holds.** E covers
+what B covers (software-broken, SSH-triggerable, no extra hardware) **without**
+the `storage:` change that is the riskiest edit here — so the pairing to
+consider is **E primary + D fallback, and no B at all**. What B keeps that E
+gives up is a medium that cannot fail mid-install; what E keeps that B gives up
+is a disk layout nobody had to redesign. D is unchanged either way, and remains
+the only rung that survives a dead GRUB and a wiped disk.
+
 B needs no extra hardware and is fully SSH-triggerable, matching "never visit the
 box" best — **once** the recovery partition exists. D is the pragmatic safety net
 that works even when B's assumptions (intact GRUB, healthy disk) fail, at the
@@ -270,6 +543,8 @@ the machine. Two consequences worth designing around:
 
 ### The Owner's decision
 
-- Primary reimage path: [ ] A  [ ] **B**  [ ] C  [ ] D  [ ] none yet
-- Fallback: [ ] **D**  [ ] other: ______
+- Primary reimage path: [ ] A  [ ] B  [ ] C  [ ] D  [x] **E** (chosen and proven 2026-08-28)
+- Fallback: [x] **D** - a written USB stick. Keep one: E's precondition is a
+  booting, reachable OS, and nothing on this ladder covers a dead GRUB or a
+  wiped disk.
 - Notes / constraints: _______________________________________________

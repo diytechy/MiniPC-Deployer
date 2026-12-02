@@ -30,6 +30,13 @@ docs/test/stub-report.md
 # *.example templates are tracked.
 stack/.env
 stack/provision/.token
+# Zone exports provision-technitium.sh writes before converting a zone.
+stack/provision/zone-*.bak
+# The LLM gateway env: every provider credential the household holds PLUS the
+# key that decrypts them at rest. The densest secret file in this stack, and it
+# sits in a subdirectory rather than under the stack/.env rule above - only the
+# .example is tracked (SR-043, SN-007).
+stack/llm-gateway/llm-gateway.env
 stack/.provisioned
 # oauth2-proxy allow-list holds real Google accounts — only the .example tracked.
 stack/oauth2-proxy/authenticated-emails.txt
@@ -52,5 +59,59 @@ vmtest/.out/
 # the hub's `--clean` does `rm -rf $OUT_DIR`, and nesting made an ordinary hub
 # rebuild silently delete the wall ISO, its SSH key and its SIM credentials.
 vmtest/.out-wall/
+# The kids kiosk's (SR-138), a sibling for the same reason: its ISO, baked debs,
+# OtterTube tarball, SIM key and credentials.
+vmtest/.out-kids/
 vmtest/*.iso
+# build-projectm-presets.sh's reproduced payload: 136 MB and 9795 files of an
+# UNLICENSED upstream pack. Keeping it out of git is the whole basis on which
+# the Owner's 2026-09-18 ruling works -- installing the pack on one private
+# panel is a different act from vendoring it into a repository, and the
+# difference is exactly this line. The tracked artefacts are presets.select and
+# presets.lock, neither of which contains a preset.
+.out-wall/
+# The verified IceDrive AppImage, cached so a rebuild needs neither the vendor
+# nor the operator's Downloads folder. NEVER COMMITTED: it is ~100 MB of vendor
+# binary this project does not own, and keeping it out of git is the entire
+# reason stack/remote-ui/icedrive.pin stores a hash instead of the file.
+vmtest/.cache/
 
+
+# Test scratch and agent worktrees. Untracked-but-not-ignored is how a
+# `git add -A` swept 46 pytest fixture files and four embedded git repos into a
+# source commit on 2026-09-17; ignoring them makes that impossible rather than
+# merely careless.
+.pytest-review/
+build/
+
+# ── OtterTube on the hub (SN-051, stack/ottertube/README.md) ─────────────────
+# The curated list is PRIVATE (HomeHub config, installed by the image's site/
+# payload); the indexer and the web build are copied from an OtterTube commit by
+# the coordinator. None of them is this repository's content.
+stack/ottertube/config/
+stack/ottertube/indexer/
+stack/ottertube/web/*
+!stack/ottertube/web/README.md
+# The update channel's files (SR-125) are published to the hub by HomeHub's
+# Publish-OtterTubeUpdate.ps1, never committed here.
+stack/ottertube/updates/*
+!stack/ottertube/updates/README.md
+
+# ── macgames: the Systemless bundle for the hub (SR-179) ──────────────────────
+# The folder holds the Owner's PERSONAL disk images (private/*.img) once the
+# payload is extracted into it on the hub. They are never in git, never in the
+# ISO or an image export (both are made with `git archive`, which carries only
+# tracked files) and never backed up. Everything but the README stays out of
+# git, dotfiles and subfolders included, even on a dev-PC checkout that has the
+# payload unpacked into it.
+stack/macgames/site/*
+!stack/macgames/site/README.md
+
+# ai-template ae0d328 additions (2026-11-28 upgrade)
+.claude/settings.local.json
+.DS_Store
+out/run-logs/
+out/agent-loop.lock
+out/integrate.lock
+out/subagent-gate.log
+out/sessions/

@@ -12,6 +12,82 @@ when it misbehaves the answer is *reimage it*, not repair it
 (`REMOTE_MANAGEMENT.md`). That is why this variant installs no Docker, no
 Cockpit, and nothing that would make the panel precious.
 
+## Bluetooth/audio boundary (SR-023)
+
+The image carries a disabled-by-default Unix-socket broker and its pure routing
+and visualizer cores. This is scaffolding with an honest unavailable backend,
+not a claimed working route. See [`../../panel-audio/README.md`](../../panel-audio/README.md).
+No WirePlumber profile ships. The physical acceptance in
+`WALL-BURN-IN.md` must establish routing, latency, coexistence and whether the
+broker can remain a separate identity or must live in the panel user session.
+The unit reads a root-owned audio-only environment rather than the broad wall
+configuration, persists its generation/one-request idempotency journal in its
+private state directory, bounds backend calls, and exposes derived-only
+telemetry through IF-015. A pending journal means device outcome is uncertain;
+the broker continues status reads but refuses routing mutations until an
+operator reconciles state and removes the journal -- except for `set_mute`,
+which is journaled but self-reconciling: it is idempotent and its truth can be
+read straight back off the mixer control, so a pending one is settled by
+OBSERVING the device rather than by an operator, and only when that observation
+actually returns a readable mute state.
+
+## The Bluetooth front door and the A2DP sink (SR-025)
+
+Separate from the broker above, and the distinction is the point: the broker
+governs the panel reaching OUT under the renderer's control, while this is
+whether anything out there can see the panel, attach to it, and play through it.
+The renderer is not in this path at all.
+
+**At rest the adapter is powered, not discoverable and not pairable.**
+`wall-bluetooth-pairing open` sets BlueZ's own discoverable/pairable timeouts,
+registers a real D-Bus pairing agent (`wall-bluetooth-agent`, which calls
+RegisterAgent *and* RequestDefaultAgent -- `bluetoothctl --agent` does not do the
+second, and a window opened in front of a non-default agent rejects the pairing
+it was opened for), opens both properties, sleeps the window out, stops the
+agent and re-asserts the at-rest state. The window is bounded three ways: BlueZ's
+timeouts, the helper's own sleep, and the agent's independent timeout. From the
+glass it runs under `wall-bluetooth-pairing.service`, because it outlives the
+request that opened it: the unit's `ExecStopPost` is that same `close`, however the
+window ends (SR-145).
+
+**The window bounds BONDING, not use.** A phone paired inside one reconnects and
+plays whenever it likes afterwards, with the adapter closed and no agent running.
+That is what makes this a speaker rather than something you re-pair every
+morning, and it is also the residual risk: a device that got through one window
+keeps its access until someone takes it away. `wall-bluetooth-pairing list` shows
+what is bonded and `forget <MAC>` revokes it. The agent's `AuthorizeService`
+accepts audio UUIDs only, so a device that paired to play music cannot later
+quietly claim HID.
+
+**The amplifier follows Bluetooth for free.** `bluealsa-aplay` plays to the ALSA
+`default` PCM, which in trigger mode is `kiosk_mix` -> snd-aloop ->
+`kiosk_monitor` -- already one of the two capture sources `panel-amp-trigger.py`
+measures. So a phone raises the level the detector watches and the relay closes,
+with no new source in the daemon and no second path to the relay. In panel mode
+`default` is the internal speaker and the amplifier is not commanded. Nothing
+pins a card, which is what keeps the sink obeying `wall-audio-mode` -- and
+`wall-audio-mode` stops the sink before its shared-memory sweep and restarts it
+after, because `bluealsa-aplay` holds a `default` handle exactly like the kiosk.
+
+Note `pcm.!default` is a `plug` wrapping the fixed-rate mixer in both modes. That
+is load-bearing: dmix has one configuration (48 kHz) and `bluealsa-aplay` passes
+the stream's own rate through, so without the plug a 44.1 kHz phone could not
+open the device at all.
+
+**Deployment state, 2026-09-12.** This is live on the panel: the packages are
+installed, the policy is rendered, `wall-bluetooth.service` asserts the at-rest
+state at boot, and `bluealsa`/`bluealsa-aplay` run with these overrides. The
+adapter reads powered, not discoverable, not pairable, both timeouts 120s.
+
+**No physical pairing, audibility or amplifier acceptance is claimed** -- no
+device has paired to it yet, so the path from a phone to the relay is deployed
+and untested. `sudo wall-bluetooth-pairing open` is the window; `list` and
+`forget <MAC>` manage what a window let in.
+
+One thing deploying corrected that reading could not: `bluetoothctl` in bluez
+5.72 has `discoverable-timeout` and NO pairable equivalent, so both timeouts are
+set through `busctl` on org.bluez.Adapter1 instead.
+
 | | AWOW core (`../user-data`) | Wall panel (`./user-data`) |
 |---|---|---|
 | Target | headless always-on server | one fullscreen app on a wall |
@@ -30,14 +106,23 @@ Cockpit, and nothing that would make the panel precious.
 | `user-data` / `meta-data` | the graphical autoinstall (Subiquity + NoCloud) |
 | `wall.env.example` | every panel knob; seeded to `/etc/wall-panel/wall.env` (0600) |
 | `wall-firstboot.{sh,service}` | ONCE: renders the quirk fixes, Wi-Fi, sleep timers, autologin. Re-run it after editing `wall.env` — that is the supported way to change the panel |
-| `wall-wakeprep.{sh,service}` | EVERY BOOT: ACPI + USB wake enablement (it does not persist) |
-| `wall-sleep.sh` + `wall-sleep.service` + `wall-wake.service` | the D-W4 window; the two `.timer` files are **generated** by firstboot from `SLEEP_START`/`SLEEP_END` (systemd cannot interpolate env into `OnCalendar`) |
+| `wall-wakeprep.{sh,service}` | EVERY BOOT: USB wake OFF on every device (the flags do not persist); the RTC alarm and the power button wake it |
+| `wall-sleep.sh` + `wall-sleep.service` + `wall-wake.service` | the D-W4 window; the two `.timer` files are **generated** by firstboot from `SLEEP_START`/`SLEEP_END` (systemd cannot interpolate env into `OnCalendar`). With `NIGHT_SLEEP` observe (the default) or suspend, `start` only opens the night window and `end` lights the screen only without presence detection; `SLEEP_MODE` and the old schedule run only with `NIGHT_SLEEP=off` |
+| `wall_night_admission.py` + `wall-night-sleep.service` + `wall-resume.service` | **Sleep B, night sleep (SR-181..SR-185; HomeHub `docs/SLEEP_B_DESIGN_v5_2026-11-11.md`)** — the panel shell asks the root helper `sleep` once the screen is dark and nobody has been seen for `WALL_NIGHT_ABSENCE_MIN` inside the window; the helper re-checks (window, a 10-minute margin, recent resume/wake/control, the sensor service, the holds: music with the music switch on, a release, recent SSH use) and starts `wall-night-sleep.service` (`wall-sleep.sh night-sleep`), which journals `WOULD suspend` in observe or, in suspend, arms the RTC for `SLEEP_END`, stops Door, sync and amplifier, takes a final look and suspends. `wall-resume.service` runs `wall-sleep.sh resumed` after every resume; the system-sleep hook `wall-sleep-entered` stamps when each sleep began, so a wake since then keeps its screen. It parks dark backlights at level 1 to avoid the i915 maximum restore and records them in an atomic `resume-floor` marker. It logs the scaled hardware level before suspend. The floor cannot become the remembered wake brightness. A stamped wake still at the floor is lit under the resume lock. On failed or unconfirmed sleep it restores only devices still at 1. On success the floor stays in place until `wall-resume.service` applies policy and the hook removes the marker. `wall-resume` journals the level and maximum before changing the screen. Hook messages are expected under `systemd-sleep`. The rules live once, in `wall_night_admission.py`, imported by the helper and run by `wall-sleep.sh`. Stamps, the power lock (`power.lock`) and the saved brightness (`backlight.prev`) live in `/run/wall-occupancy`, created by a firstboot tmpfiles rule and the helper's `ExecStartPre=+`. `journalctl -u wall-night-sleep -u wall-resume -u wall-local-setup` has every decision |
+| `wall-occupancy.py` + `wall-occupancy.service` + `wall-occupancy.timer` | SN-015 occupancy power, **off unless `WALL_ABSENCE_ENABLED=true` and `NIGHT_SLEEP=off`** (Sleep B retires it; firstboot and `wall-sleep.sh` force it off otherwise). A fixed one-minute cadence, so unlike the two above this `.timer` is TRACKED, not generated; firstboot step 6b enables or disables it. `wall-occupancy.py` is the pure decision and `wall-sleep.sh occupancy` applies it — ONE record carrying BOTH the backlight and the suspend/RTC action, so the two can never drift. Presence arrives as IF-012's `WALL_PRESENCE_FILE`, and anything short of a fresh positive "absent" reads as PRESENT. |
 | `wall-kiosk.sh` | `cage` + the app, with a restart loop and a visible failure screen |
+| `wall-journald.conf` + `wall-journald-no-syslog.conf` + firstboot step 8f | **SR-083, no classic syslog (2026-10-21)** — after a week of `/var/log/syslog` filled the root on 2026-10-18. Firstboot masks `rsyslog.service` and `syslog.socket` (`mask --now`, after disabling rsyslog), so journald is the panel's only log store; nothing on the panel reads `/var/log/syslog`. The stock logrotate configuration and the rsyslog package's conffiles are untouched. Files rsyslog already wrote are NOT aged out (the stock stanza rotates them only while `/var/log/syslog` exists) and stay until deleted by hand. Undo: `systemctl unmask rsyslog.service syslog.socket && systemctl enable --now rsyslog.service`, and remove step 8f or the next boot masks it again. journald's cap lives at `/etc/systemd/journald.conf.d/10-wall-cap.conf` (`SystemMaxUse=500M`, `SystemKeepFree=2G` — the path and values hand-placed on the panel on 2026-09-19, now tracked); `ForwardToSyslog=no` is a separate drop-in, `zz-wall-no-syslog-forward.conf`, because systemd's own `syslog.conf` turns forwarding on and drop-ins merge in file-name order |
+| `wall-disk-check.{py,service,timer}` | **SR-083, the low-disk alarm** — every 15 min, `df` on `/` and (when separate) the media cache at the path firstboot resolved from `WALL_MEDIA_CACHE` (handed over in the generated `/etc/wall-panel/wall-disk.env`); LOW is below the smaller of 10 % and 5 GB. `journalctl -t wall-disk --grep LOW` is the query; `/run/wall-disk/status.json` is what the panel app can surface. No route to the hub exists, so nothing is pushed off the panel |
+| `wall-power-button.{py,service}` + firstboot step 8h | **SR-093/SR-094, the power button asks first (OfficeWallNaglight WSN-098, ruled 2026-10-22)** — one press shows the kiosk's full-screen "Press again within 5 s to shut down" warning (state in `/run/wall-power-button/state.json`, IF-067; a dark display is lit through `wall-sleep.sh power-button-wake`), a second press inside 5 s runs `systemctl poweroff`, otherwise nothing happens. The unit wraps the daemon in `systemd-inhibit --what=handle-power-key --mode=block`, so a stopped or dead guard returns the button to logind's one-press power-off. `systemd-inhibit --list` shows `wall-power-button`; `journalctl -u wall-power-button` has every press. Knob `WALL_POWER_BUTTON_GUARD` (default true) |
+| `panel-alert.sh` + `homehub-alert.sh` + firstboot step 8h | **SR-094, the panel's alert route to the hub** — installed as `/usr/local/lib/wall-panel/panel-alert` (the power button's alert hook) and, beside it, a byte-identical copy of the hub's `stack/monitoring/homehub-alert.sh` (SR-085: ntfy, rate-limited per key). Where the hub is: `/etc/wall-panel/panel-alert.env`, rendered from wall.env's `HUB_IP`, `WALL_ALERT_NTFY_PORT`, `WALL_ALERT_TOPIC`; with `HUB_IP` empty (a wall.env older than the knob, which the paired release keeps byte-identical) the hub address is read, read-only, from the one IPv4 nameserver in the installed `/etc/netplan/50-cloud-init.yaml` (the same deploy value), and with neither every alert is journal-only and says so |
+| `wall-meeting-recorder.{py,service}` + `wall-meeting-spool.py` + firstboot step 8i | **SR-108..SR-110, meeting recording both directions (OfficeWallNaglight WSN-097, ruled 2026-10-22, HomeHub open-items A69)** — the panel control and, for `WALL_MEETING_CALL_GATEWAYS`, a Bluetooth call start a recording of `mic_selected` (left) and `bus_monitor` (right) into one Opus file in `/var/spool/wall-meeting/`; capture runs only while the kiosk keeps confirming the indicator (`/run/wall-meeting-recorder/state.json` out, `/run/wall-panel-renderer/meeting-indicator-ack.json` in) and stops within 2 s of the indicator leaving the glass; a lost indicator or a recorder restart ends the recording, finalised, and the call it was recording is not re-recorded automatically. Own account `wall-meeting` (audio group, AF_UNIX only), whose authorized_keys holds only the hub's key restricted to the forced command `wall-meeting-spool` (list, get, ack-by-hash, report). Spool cap `WALL_MEETING_SPOOL_MAX_MB`, disk floor `WALL_MEETING_MIN_FREE_MB`. `journalctl -u wall-meeting-recorder` has every start, stop and refusal. Knob `WALL_MEETING_RECORDING` (default **false**); the hub half is `stack/meetings/` |
+| `wall-devpc-link.py` + firstboot step 8j (+ `install-wall-capabilities.sh`, `wall-sensors.service`) | **SR-189..SR-196, the office PC link v2 (OfficeWallNaglight `docs/design/office-pc-link-v2.md` and `Panel_Kiosk_State.md` "Office PC link"; IF-090, IF-091, IF-092; built 2026-11-21, v1 of 2026-11-20 never installed)** — the dev PC agent (EntertainmentPC DevPcLink) keeps one SSH connection open to the account `wall-devpc`, whose authorized_keys holds only its key, restricted to the forced command `/usr/local/lib/wall-panel/wall-devpc-link` (installed from this file; no unit: sshd starts one per connection, and a new one replaces the old through `/run/wall-devpc/link.lock`). **In:** the PC's `presence` and Windows' display state (`display` on, off or dimmed), stamped with the panel's clock into `/run/wall-devpc/state.json` (schema 2: `presentAt`, `lightsState` with dimmed as on, `lightsChangedAt`, `connectionId`, `displayConnectionId`, `lastLineAt`; `wall-devpc:wall-sensors` 0640 in a 2750 directory from `/etc/tmpfiles.d/wall-devpc.conf`, checked by stat and as the reader). The sensor service folds `presentAt` into its `presence` and publishes the PC's display state as `devpcDisplay`. **Out:** `panelPresence`, the panel's OWN presence (the sensor service's `/run/wall-local-presence/presence.json`: camera, faces, Bluetooth, a call, never the PC's report), sent only while the **gate** is open: `WALL_DEVPC_SEND_PRESENCE` (default `false`; the coordinator opens it only after the optical acceptance test), rendered by 8j into `/etc/wall-panel/devpc-link.json` `root:wall-devpc 0640` and read by the link every second; closed, the link only ever says `present: false`. **The follow setting** `WALL_DEVPC_FOLLOW_DISPLAY` (default `true`) goes to the shell through `kiosk.env`: the panel follows the PC's screens while `devpcDisplay` is fresh. **The publication's directory** `/run/wall-local-presence` (`wall-sensors:wall-devpc` 2750) and the `wall-devpc` group come from `install-wall-capabilities.sh` before the sensor unit starts (`/etc/tmpfiles.d/wall-local-presence.conf`; a failure there is one warning), the unit re-creates it (`ExecStartPre=-+`) and binds it optionally (`-/run/wall-local-presence`), and 8j checks it by stat and as `wall-devpc`. Root's wake check accepts `localPresence` and `devpcDisplay` for the follow rule (SR-196). Both settings are validated once (`devpc-link-knobs`, right after the night-sleep knobs; anything but true or false fails the step and means false). `journalctl -t wall-devpc-link` has every connect, hello, display change received, `panelPresence` change sent, gate and publication change, the PC's presence start and lapse, malformed count and disconnect. Knob `WALL_DEVPC_LINK_PUBKEY` (default empty = off; a change or a removal ends a running link at once). `wall-sensor-power-policy.py` counts a configured link (a non-empty authorized_keys) as a wake input (SR-192). The shared contract is `tests/fixtures/devpc-link-v2.json` |
 | `wall-sync.{sh,service}` | **the media pull (OI-15; TWO sources since OI-18)** — mirror the HOMEHUB music share and the Mini-serv frame-video share into the panel's cache. Boot-once + every resume + on-demand; **no timer on this unit** |
 | `wall-sync-resume.service` | **the resume hook (OI-16a)** — `WantedBy=suspend.target`, fires on every wake from the nightly suspend and `--no-block`-starts `wall-sync.service`, detached, so the wake is never delayed |
-| `wall-sync-frame.{service,timer}` | **the frame flow's own cadence (OI-18)** — `wall-sync.sh --only frame`, every minute, per storage-map §4d. Same script, same guards; a different address, credential, shape and failure policy |
+| `wall-sync-frame.{service,timer}` | **the frame flow's own cadence (OI-18)** — `wall-sync.sh --only frame`, every 30 minutes (the Owner's cadence, 2026-09-15; storage-map §4d said every minute), first run 3 min after the timer starts. Same script, same guards; a different address, credential, shape and failure policy |
 | `wall-media-manifest.py` | the sync's post-step: emits the shell's `music/index.json` and `frame/playlist.json` into that cache (`--only <flow>` so one flow cannot rewrite the other's manifest) |
 | `netplan-wifi.yaml.template` | rendered to `/etc/netplan/60-wall-wifi.yaml` (0600) |
+| `wall-efi-fallback-sync.sh` + `wall-efi-fallback.service` | **the Insyde firmware workaround (2026-09-03)** — this panel's firmware discards the NVRAM boot entry `grub-install` creates, so it boots the spec's removable-media path, where shim has no `grubx64.efi` beside it. Installed by a **late-command**, not by firstboot, because firstboot waits on `network-online.target` and a panel that cannot boot has no network. Re-asserted from an apt hook after every upgrade and from the unit at every boot: `grub-install` restores `fbx64.efi` (the reset-loop trigger) on each grub/shim update and never maintains the fallback GRUB, so a one-shot repair would leave an unpatchable GRUB on the boot path |
 | `WALL-BURN-IN.md` | everything only the real hardware can settle — **read it before drilling** |
 
 On the panel the payload lands at `/opt/wall-panel/`, so these files live at
@@ -60,7 +145,7 @@ loudly and `WALL-BURN-IN.md` carries the procedure. **Nothing here guesses.**
 | 5 | Wi-Fi power-save + MAC randomization make the panel unreachable / break its DHCP reservation | `NetworkManager/conf.d/99-wall-wifi.conf` + `macaddress: permanent` in netplan (firstboot §5) |
 | 6 | Thermals in a sealed mount; sustained video is the load case | Not config: vent clearance + a measured baseline. Burn-in §6 |
 
-## IF-005 — what landed, and the one thing still owed
+## IF-005 — implemented; physical acceptance remains
 
 The kiosk session runs **one app** — the OfficeWallNaglight shell — and consumes
 it as a **built artifact**, exactly as the tracker consumes `naglight:local`
@@ -76,12 +161,14 @@ it as a **built artifact**, exactly as the tracker consumes `naglight:local`
    therefore be served by the origin that proxies `/api/*` (the hub), while the
    Electron container is a process on the panel. One build and one stamp is what
    makes a mismatch visible with `cat` instead of invisible.
-3. **Who renders `config.json` — STILL OPEN, and it is now the only gap.** The
-   shell reads `./config.json` from its own origin for `HEARTBEAT_URL`,
-   `SUBSONIC`, `LOCAL_LIBRARY` and friends. That file is served from the hub
-   side, but several of its values are panel-side secrets. The build ships
-   `config.example.json` and deliberately refuses to pack a file named
-   `config.json` at all. Nothing renders it today; it is deploy-time work.
+3. ~~Who renders secret `config.json` values~~ — **RESOLVED 2026-09-10.** The
+   Owner ruled that HomeHub does not tunnel panel secrets. Root-only `wall.env`
+   owns the legacy feed token, Kuma push URL and optional Subsonic credentials;
+   firstboot replaces the exact `rendererConfig` allowlist in the panel-owned
+   0600 Electron host JSON. Only its path enters nonsecret `kiosk.env`, and the
+   exact trusted panel document obtains the subset through named host IPC. The
+   hub-served JSON is nonsecret and preflight rejects either access or renderer
+   credentials in it. Removing a wall.env value revokes the old value.
 4. ~~`/media/*` has no home~~ — **RESOLVED by the Owner 2026-07-29 (OI-15)**, and
    built: see "The media pull" below. `/media/*` is served **panel-locally** by
    the shell's Electron host; the kiosk site on the hub serves no `/media` route
@@ -89,9 +176,52 @@ it as a **built artifact**, exactly as the tracker consumes `naglight:local`
    Electron host mapping `/media/*` onto the cache directory — which is
    OfficeWallNaglight's half, not this repo's.
 
-Until those land, this variant is a **complete image with a missing payload** —
-which is the intended half-built state at this gate, and is stated as such rather
-than papered over.
+The source interface is implemented. Packaging, image rehearsal and physical
+panel acceptance remain separate gates; no deployment is implied here.
+
+## Door motion image boundary (SR-024; physical calibration still open)
+
+The Door application remains a private shell artifact. This image requires that
+artifact to carry both `doorstream/service.py` and the pure
+`doorstream/motion.py` detector, and names `python3-opencv` in `packages.list`
+so MOG2/morphology/connected-components support is resolved and installed from
+the baked offline apt repository. Nothing runs pip or reaches an archive during
+first boot.
+
+Root firstboot reads `wall.env` once and writes only the exact Door allowlist to
+root-owned `/run/wall-door-credentials`; systemd copies those values into the
+unprivileged service's RAM-backed credential directory. The unit never mounts
+`wall.env`, and its stdout/stderr remain suppressed so a decoder cannot leak an
+authenticated URL. Detector configuration is public but travels through the
+same exact allowlist: effective enable/calibration gates, sample cadence, normalized minimum area, persistence,
+dwell/stationary threshold, normalized approach and road polygons and ignore
+polygons on the raw fisheye picture (3 to 16 points each, at most 8 ignore
+polygons and 4096 ASCII bytes), plus an
+explicit diagnostics boolean. Tracked defaults contain no real-property shape
+and leave both motion gates false. Firstboot validates every value even while
+disabled; only explicit enabled+calibrated state publishes effective enable.
+Invalid configuration makes provisioning red and publishes safe disabled
+values. Validators consume literal bytes through stdin so AWK cannot reinterpret
+escaped punctuation. An incomplete payload or removed camera input runtime-masks
+restart, uses bounded stop/kill/reset handling, and requires both systemd and the
+dedicated account to remain inactive throughout a settle interval before
+disabling and purging old volatile credentials/socket state. If stable inactivity
+cannot be proved, provisioning is red and retains that runtime evidence.
+
+The broker is only eligible while the display is lit/present. Every backlight-
+off and suspend path completes a bounded stop before changing power state; display-on starts an
+idle broker, not FFmpeg or an RTSP session. The unit has explicit CPU, memory,
+task and stop-time ceilings. The application owns the detector and sanitized
+generation/sequence event; the renderer owns the renewable five-second preview
+lease. No normal path writes a camera frame.
+
+Before relying on motion, the Owner must calibrate the normalized polygons,
+component area, persistence, dwell and stationary threshold using day and night
+samples, set both motion gates true, then measure CPU/thermal load and coexistence on the real panel. The
+tracked defaults (whole-image approach polygon, road-stop observation off)
+contain no real-property geometry; they are syntax-safe starting points, not
+tuned detection policy and not hardware acceptance. The calibrated polygons are
+private deploy configuration.
 
 ## The media pull (OI-15, ruled by the Owner 2026-07-29; TWO sources since OI-18, ruled 2026-08-03)
 
@@ -112,8 +242,8 @@ than papered over.
 | shape | the `Media` share, mirroring the **`Music/` subdir under the mount** (§3 rows 1-2) | a **dedicated** share, mirroring the **share root** — no subdir (§3b) |
 | cache leaf | `music` | `frame` |
 | manifest | `index.json` | `playlist.json` |
-| credential file | `/etc/wall-panel/cifs-music.creds` | `/etc/wall-panel/cifs-frame.creds` |
-| cadence | boot / resume / on demand | **every minute** (`wall-sync-frame.timer`) |
+| credential file | **none** — anonymous `guest` mount (storage-map Q-S7, 2026-08-05) | `/etc/wall-panel/cifs-frame.creds` |
+| cadence | boot / resume / on demand | **every 30 minutes** (`wall-sync-frame.timer`) |
 | may the source sleep? | **no** — always-on | **yes**, by design |
 | mount refused | **fails the unit** — a real alert | 445 probed first: **no answer = silent skip**; answered-and-refused = **fails** |
 
@@ -123,11 +253,21 @@ than papered over.
 contract inside the cache — `music/index.json` (`LocalLibraryProvider`'s
 manifest) or `frame/playlist.json`.
 
+**Playlists ride the mirror, not a server.** `index.json` carries a `playlists`
+array built from the `.m3u`/`.m3u8` files already in the music tree: the hub's
+library is the source of truth for them exactly as it is for tracks, so they
+arrive on the same `rsync` and need no Navidrome, no credential and no second
+sync path. Entries resolve relative to the playlist's own directory and survive
+only if they name a track the same run emitted; anything escaping the cache is
+refused rather than clamped. **Added 2026-08-28** — `js/music/local.js` had
+consumed the key since it was written and nothing had ever produced it, which
+made "the panel has no playlists" look like an argument for streaming.
+
 **The dedicated on-demand command — unchanged, and it still means "everything":**
 
 ```bash
 sudo systemctl start wall-sync.service      # BOTH flows; journalctl -u wall-sync
-journalctl -u wall-sync-frame               # the every-minute frame flow
+journalctl -u wall-sync-frame               # the 30-minute frame flow
 ```
 
 Things worth knowing before trusting it:

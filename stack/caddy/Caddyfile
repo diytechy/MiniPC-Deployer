@@ -1,43 +1,274 @@
 # Caddyfile for the AWOW always-on core.
 #
-# Split-horizon: the SAME hostnames resolve to this box's LAN IP at home
-# (Technitium) and to the public IP away (public DNS + router forward). Because
-# the hostname never changes, the public cert Caddy obtains via ACME validates on
-# the LAN too — no cert warnings, no internal hostname.
+# LAN/TUNNEL ONLY since 2026-10-15: the hub's hostnames resolve to this box's LAN
+# IP through Technitium (at home and over the tailnet) and have NO public record;
+# the apex is an external website. The certs are still public ones (dns-01), so
+# the names validate on the LAN with no warnings and no internal hostname.
 #
-# AUTH MODEL (WI-10.2, decisions D1/D2):
-#   - tracker.<domain>  -> oauth2-proxy (Google sign-in). NO basic_auth on this
-#     host; oauth2-proxy is the gate and forwards verified identity headers
-#     (X-Forwarded-Email / X-Forwarded-User) to the tracker container.
-#   - actual.<domain>, dns.<domain>, map.<domain> -> KEEP basic_auth (the Owner's
-#     single-user services; oauth2-proxy is only for the multi-user tracker).
+# AUTH MODEL (WI-10.2 D1/D2; the admin portal, ADMIN_PORTAL_PLAN P1-P4, 2026-09-25):
+#   - tracker.<domain>  -> oauth2-proxy (Google sign-in). oauth2-proxy is the
+#     gate and forwards verified identity headers (X-Forwarded-Email /
+#     X-Forwarded-User) to the tracker container. Unchanged.
+#   - *.admin.<domain>  -> ONE admin login (the `admin-auth` container, a second
+#     oauth2-proxy in password mode) in front of Homepage (admin.), Kuma,
+#     Dozzle, Technitium and Actual. It replaced per-site basic_auth, because a
+#     browser scopes basic_auth to one origin: five sites meant five prompts. A
+#     cookie can span them, and it is scoped to .admin.<domain> so the tracker
+#     and the public game relay never receive it. For Kuma, Technitium and
+#     Actual it is defence in depth in front of their own logins; for Dozzle
+#     and Homepage it is the ONLY credential (P4).
+#   - photos. jellyfin. music. ntfy. -> NO admin login. Their phone and TV apps
+#     cannot complete a web sign-in, so each app's own login is the gate.
+#   - EVERY site above except the tracker is `@lan remote_ip {$LAN_CIDR}` with a
+#     403 default (P2). That gate — not the router — keeps them off the
+#     internet, which is why none of this depends on the router forward.
 #
-#   - {$WALL_HOST}:{$WALL_PORT} -> the office-wall kiosk site (SR-016). A THIRD
-#     auth model: no interactive login at all, identity injected by source IP.
-#     Read the block's own banner before touching it — it is security-critical.
+#   - {$WALL_HOST}:{$WALL_PORT} -> the office-wall kiosk site (SR-016). No
+#     interactive login at all, identity injected by source IP. Read the block's
+#     own banner before touching it — it is security-critical.
+#   - {$GAME_HOST} -> the crossplay relay, public BY RULING, behind a secret
+#     path. {$LLM_GATEWAY_HOST} -> @lan plus the gateway's own bearer key.
 #
 # Env vars (set in docker-compose.yml from .env):
 #   {$DOMAIN} {$LAN_IP} {$TRACKER_HOST} {$ACTUAL_HOST} {$ACME_EMAIL} {$MAIN_BOX_IP}
-#   {$ACTUAL_BASICAUTH_USER} {$ACTUAL_BASICAUTH_HASH}
-#   {$DNS_BASICAUTH_USER} {$DNS_BASICAUTH_HASH}
-#   {$WALL_HOST} {$WALL_PORT} {$PANEL_IP} {$PANEL_USER_SUB}
+#   {$LAN_CIDR} {$CLOUDFLARE_API_TOKEN} {$ADMIN_HOST} {$ADMIN_NET_GATEWAY}
+#   {$WALL_HOST} {$WALL_PORT} {$PANEL_IP} {$PANEL_USER_SUB} {$PANEL_ACCESS_ENABLED}
+#   {$GAME_HOST} {$GAME_WS_SECRET}
+#   {$LLM_GATEWAY_HOST}
+#   {$OTTERTUBE_HOST}
+#   {env.OTTERTUBE_SITE_ENABLED}   (read at request time, not at parse time)
+#   {env.MACGAMES_SITE_ENABLED}    (read at request time, not at parse time)
+#   {$CAMERA_VIEW_HOST} {$CAMERA_VIEW_AUTH_USER} {$CAMERA_VIEW_AUTH_HASH} {$CAMERA_VIEW_DOOR_OPEN_CIDR}
+#   {env.CAMERA_VIEW_ENABLED}      (read at request time, not at parse time)
 
 {
+    # WHERE rate_limit SITS IN THE CHAIN, and it is the whole point of the
+    # directive. `rate_limit` is a plugin handler, so it has no place in the
+    # built-in directive order and would otherwise run AFTER the auth
+    # directives - i.e. only for callers who already authenticated, which is
+    # precisely backwards for a brute-force guard. Before, not after.
+    #
+    # No site uses basic_auth any more (the admin portal replaced it), but it is
+    # still a built-in directive and still the anchor: everything that matters
+    # here — forward_auth, respond, reverse_proxy — comes after it.
+    #
+    # IF CADDY REFUSES TO LOAD NAMING THIS LINE, the directive was renamed;
+    # `basic_auth` is the 2.7+ spelling and `basicauth` the old alias. Validate
+    # with `caddy validate` before reloading - a bad global block takes down
+    # every site at once, which is the failure this file already documents.
+    order rate_limit before basic_auth
+
+    # NO HTTP/3, and this is a correctness fix rather than a preference.
+    #
+    # Caddy serves h3 by default and advertises it on EVERY response:
+    #   alt-svc: h3=":443"; ma=2592000
+    # That header is a 30-day promise that this box answers QUIC on UDP 443.
+    # docker-compose publishes `443:443` — TCP ONLY — so nothing on the host has
+    # ever listened on UDP 443 and the promise was false the moment it shipped.
+    #
+    # WHAT IT LOOKS LIKE, because the symptom points nowhere near the cause. A
+    # browser believes the header, caches it, and on its NEXT visit tries QUIC
+    # first: the packets go to a port nobody holds, and the tab sits until it
+    # gives up with ERR_CONNECTION_TIMED_OUT. curl is unaffected (HTTP/1.1, no
+    # alt-svc cache), so the box tests healthy from every script while the Owner
+    # cannot open the site — measured 2026-09-08 on tracker.<domain>, where curl
+    # returned 302 from the same PC whose Edge timed out. Every host on this
+    # Caddy shares the fault, not just the tracker.
+    #
+    # WHY DISABLE RATHER THAN PUBLISH UDP 443. Publishing it fixes the LAN only.
+    # The alt-svc header goes to WAN clients too, and the router forwards no UDP
+    # — so an external browser would keep timing out for another 30 days. Making
+    # the advertisement FALSE everywhere is the fix that matches reality on both
+    # sides of the router. If h3 is wanted later it needs BOTH a `443:443/udp`
+    # publish and a router UDP forward, and then this line comes out.
+    servers {
+        protocols h1 h2
+    }
+
     # ACME account email for public certs (Let's Encrypt / ZeroSSL).
     email {$ACME_EMAIL}
+
+    # dns-01, NOT http-01 — CHANGED 2026-08-08, and it is a correctness fix
+    # rather than a preference.
+    #
+    # The default challenge needs Let's Encrypt to reach this box on :80 from the
+    # public internet. It could not, so NOTHING was ever issued and Caddy served
+    # no certificate at all — a TLS handshake that dies with `internal error`,
+    # which is why the verification run saw HTTP 000 from the tracker, Actual,
+    # the DNS console, the apex AND the kiosk site simultaneously. One missing
+    # router forward, every HTTPS interface down, and no fallback: Caddy will not
+    # quietly drop to its internal CA.
+    #
+    # The kiosk site is the part that makes this a design fault and not just a
+    # firewall gap. It is LAN-only by ratification (OI-12) — published on LAN_IP,
+    # /32 allow-list, 403 default — and it still could not get a certificate
+    # without a WAN path. The panel's entire surface hung off the internet.
+    #
+    # dns-01 proves domain control by writing a TXT record through Cloudflare's
+    # API. Nothing has to reach this box, it works for names that resolve to a
+    # private address (which split-horizon makes all of these on the LAN), and it
+    # can issue for the apex and a wildcard alike.
+    #
+    # NEEDS THE PLUGIN, which is why stack/caddy/Dockerfile exists: Caddy's DNS
+    # providers are compiled in and the stock image has none. The token is the
+    # same Zone:DNS:Edit one the ddns updater already uses.
+    #
+    # THE ISSUER IS CONFIGURED PER SITE, NOT HERE, and that is not a style
+    # choice — see the (acme_cloudflare) snippet below. A global
+    # `acme_dns cloudflare {$CLOUDFLARE_API_TOKEN}` works and was what shipped
+    # first, but it takes no `resolvers`, and without those the challenge can
+    # never complete on this box. The block form that would carry them
+    # (`acme_dns cloudflare <token> { resolvers ... }`) does not adapt at all —
+    # measured, not assumed.
 }
 
-# ── shared snippets: one basic_auth guard per single-user service ─────────────
-# Caddy resolves {$VAR} at config-load, so a single (protect) snippet can't carry
-# two different credential pairs; give each guarded host its own snippet.
-(protect_actual) {
-    basic_auth {
-        {$ACTUAL_BASICAUTH_USER} {$ACTUAL_BASICAUTH_HASH}
+# ── ACME dns-01 against Cloudflare, with PUBLIC resolvers ────────────────────
+# ADDED 2026-08-08, after the challenge hung on a live hub with no error at all.
+#
+# WHAT HAPPENS WITHOUT `resolvers`. Caddy writes the _acme-challenge TXT record
+# through the Cloudflare API — that part works, and was verified at Cloudflare —
+# and then polls DNS until it can see the record itself before telling the CA to
+# validate. That poll uses the system resolver, which on this box is Technitium:
+# AUTHORITATIVE for {$DOMAIN} and holding no _acme-challenge record, so it does
+# not forward the query, it answers NXDOMAIN. Authoritatively. Forever.
+#
+# The result is a challenge stuck at "trying to solve" with nothing logged as an
+# error, no certificate, and every HTTPS site serving a TLS handshake failure.
+#
+# IT IS THE SAME SHAPE AS THE ddns HEALTHCHECK (docker-compose.yml), found the
+# same day: a component that must see the PUBLIC view of DNS, pointed by default
+# at a resolver built to answer with the private one. Split-horizon is correct
+# and so is each component; what is wrong is letting them share a resolver.
+#
+# WHY NOT JUST GIVE THE CONTAINER `dns: 1.1.1.1` the way ddns has? Because Caddy
+# resolves its upstreams by CONTAINER NAME — `reverse_proxy tracker:8787`,
+# `oauth2-proxy:4180`, `actual:5006` — and those only work through Docker's
+# embedded resolver at 127.0.0.11. Overriding the container's DNS would fix the
+# challenge and break every proxied site. This scopes the public resolvers to
+# the ACME challenge and nothing else.
+#
+# IMPORTED BY EVERY SITE. The global acme_dns was deliberately removed rather
+# than left as a fallback: a site that forgets this import now fails fast on
+# http-01 (connection refused, in seconds) instead of hanging on a poll that
+# cannot terminate. Fast and loud beats quiet and stuck.
+(acme_cloudflare) {
+    tls {
+        dns cloudflare {$CLOUDFLARE_API_TOKEN}
+        # Public resolvers, deliberately NOT this box's.
+        resolvers 1.1.1.1 1.0.0.1
+        # Cloudflare publishes in seconds; the default 2m has no headroom for a
+        # slow propagation and the failure it produces is indistinguishable from
+        # the one above.
+        propagation_timeout 5m
     }
 }
-(protect_dns) {
-    basic_auth {
-        {$DNS_BASICAUTH_USER} {$DNS_BASICAUTH_HASH}
+
+# ── the admin gate: one login for every *.admin.<domain> site ─────────────────
+# ADDED 2026-09-25 (ADMIN_PORTAL_PLAN §4.1), replacing the two per-site
+# basic_auth snippets. Proven by HomeHub's scripts/verify/admin-portal-harness/
+# (47 checks against the hub's real Kuma, Dozzle and Technitium), and this is
+# that harness's snippet with only the upstream changed to the container name.
+#
+# Caddy asks admin-auth `/oauth2/auth` about every request (forward_auth). A 2xx
+# lets the request through to the site's handler; a 401 — not signed in —
+# becomes a redirect to the sign-in page carrying the original URL.
+#
+#   * `{%uri}`, NEVER `{uri}`. The escaped form keeps the original query's `&`
+#     and `=` from being read as parameters of the sign-in URL (harness U3: a
+#     real sign-in lands back on /dash?a=1&b=2 intact).
+#   * ONLY 401 becomes a redirect. Anything else from /oauth2/auth — a 403, or
+#     502 when admin-auth is down — goes back to the caller as it is, so an
+#     outage fails CLOSED instead of looping (harness T10: 502).
+#   * NO identity headers are copied upstream. None of these tools reads one,
+#     which keeps the header-ordering trap described at (wall_api_false) out of
+#     play. If Dozzle's forward-proxy auth mode is ever adopted, it applies in
+#     full.
+#   * The upstream DOES receive the admin cookie (Caddy cannot remove one cookie
+#     and keep the rest). That is why every app behind this gate is counted as
+#     inside the admin trust zone (P4).
+(protect_admin) {
+    forward_auth admin-auth:4180 {
+        uri /oauth2/auth
+        @unauth status 401
+        handle_response @unauth {
+            redir * https://{$ADMIN_HOST}/oauth2/sign_in?rd=https://{hostport}{%uri}
+        }
+    }
+}
+
+# HSTS on every *.admin.<domain> site, and NEVER on the bare domain.
+#
+# It is the real defence against the one downgrade the sign-in route cannot
+# see: oauth2-proxy honours an `rd=http://…` target when it arrives in the
+# sign-in form's POST body (harness: asserted as a known gap). After one HTTPS
+# visit a browser never makes the plain-HTTP hop again. includeSubDomains is
+# correct only because every name under admin. is HTTPS-only by design. On the
+# bare domain it would commit every present and future name under it to HTTPS
+# for a year, and not every device that might one day get a name speaks it.
+(hsts) {
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+}
+
+# -- the throttle, and an honest account of what it does and does not buy ------
+# ADDED 2026-08-29 (the Owner). Caddy's standard build ships no rate limiter, so
+# this needs the caddy-ratelimit plugin compiled in - see stack/caddy/Dockerfile,
+# which proves the module is present at BUILD time rather than discovering it is
+# missing when Caddy refuses to load this block.
+#
+# 120 EVENTS A MINUTE IS NOT A BRUTE-FORCE LIMIT AND IS NOT PRETENDING TO BE.
+# Imported on admin.<domain>'s /oauth2/* (the sign-in route) and on the game
+# relay. What it stops is flooding and scraping; what stops GUESSING is
+# fail2ban, which keys on 401s specifically — a wrong admin password is one —
+# and bans at the firewall, and the @lan gate, which takes the admin sites off
+# the internet altogether. Three layers, three jobs - and this is the only one
+# of the three that still applies to a caller already on the LAN.
+#
+# key {remote_host} is the REAL peer address, matching the remote_ip discipline
+# below. It must never become a header-derived value.
+(throttle) {
+    rate_limit {
+        zone per_ip {
+            key    {remote_host}
+            events 120
+            window 1m
+        }
+        # ── IPv6: RATE-LIMIT THE /64, NOT THE ADDRESS ────────────────────────
+        # ADDED 2026-08-29 (adversarial review finding 4, gpt-5.6-sol).
+        #
+        # A per-ADDRESS bucket is close to meaningless against IPv6. The
+        # smallest block a residential or hosted client is normally handed is a
+        # /64 - eighteen quintillion addresses - and cycling source addresses
+        # inside it hands the attacker a fresh 120/min bucket every time, at no
+        # cost. The limit reads as tight and is trivially bypassed.
+        #
+        # It also cuts the other way, which is the part worth stating: Caddy
+        # allocates rate-limit STATE per distinct key, so address-cycling grows
+        # that state without bound - a memory-pressure problem for the whole
+        # proxy, not just for the site being attacked.
+        #
+        # /64 is the correct granularity: it is the standard end-site subnet, so
+        # it groups one client's addresses together without merging two
+        # different customers. IPv4 keeps its /32 default - there, one address
+        # really is one client.
+        ipv6_prefix 64
+    }
+}
+
+# -- the access log fail2ban reads ---------------------------------------------
+# JSON, to a bind-mounted path the HOST can read (docker-compose.yml mounts
+# /var/log/caddy). The fail2ban filter keys on status 401 plus request.remote_ip.
+# Only admin.<domain> (where a wrong admin password is a 401) and the LLM
+# gateway import this: an access log of every kiosk asset would bury the
+# handful of lines that matter. The other admin sites deliberately do NOT: they
+# turn "not signed in" into a 302 before logging, so they have no 401s to give,
+# and kuma.admin's push route carries its token in the path.
+(access_log) {
+    log {
+        output file /var/log/caddy/access.log {
+            roll_size 10MiB
+            roll_keep 5
+        }
+        format json
     }
 }
 
@@ -47,12 +278,56 @@
 # injecting the identity headers the tracker's trusted-header mode reads (D3).
 # The /oauth2/* callback + sign-in routes live inside oauth2-proxy too.
 {$TRACKER_HOST} {
+    import acme_cloudflare
     encode zstd gzip
     reverse_proxy oauth2-proxy:4180 {
         # oauth2-proxy needs the original host/scheme to build its redirect URL.
         header_up X-Real-IP {remote_host}
         header_up X-Forwarded-Proto {scheme}
         header_up X-Forwarded-Host {host}
+    }
+}
+
+# SR-016 opt-in private boundary. Substitution happens before import parsing;
+# an invalid selector refuses adaptation instead of falling back to legacy.
+(wall_api_false) {
+    handle /api/* {
+        reverse_proxy tracker:8787 {
+            # +---------------------------------------------------------+
+            # | DO NOT ADD `header_up -X-Forwarded-User` HERE.          |
+            # +---------------------------------------------------------+
+            # It reads like the right thing (strip, then inject) and it is
+            # how the design brief wrote it — but Caddy applies header ops
+            # in a FIXED order regardless of the order you write them:
+            # add -> set -> DELETE -> replace. A delete of the same field
+            # therefore runs AFTER the set and erases the injected identity,
+            # the tracker sees no identity at all, and every panel request
+            # 403s. Found for real in the V1 sim, 2026-07-29 (the site failed
+            # CLOSED, which is the correct direction, but it never works).
+            #
+            # The strip is not lost: `header_up <Name> <value>` is a SET, and
+            # a set REPLACES every existing value of that field — a
+            # client-supplied X-Forwarded-User (even repeated) cannot
+            # survive it. That is a behaviour a reader cannot see, so it is
+            # asserted with a forged header in validate-sim.sh check 7 rather
+            # than trusted. X-Forwarded-Email has no injected value, so it
+            # takes the plain delete.
+            header_up -X-Forwarded-Email
+            # The panel is the Owner (D-W7: full view, no per-view filter),
+            # so panel check-offs appear as him.
+            header_up X-Forwarded-User {$PANEL_USER_SUB}
+        }
+    }
+}
+
+(wall_api_true) {
+    # The gateway owns session verification and upstream identity. This must
+    # never retain the legacy identity injection or proxy arbitrary tracker APIs.
+    handle /api/* {
+        respond "wall: legacy API disabled" 403
+    }
+    handle /v1/* {
+        reverse_proxy panel-access:8788
     }
 }
 
@@ -81,19 +356,21 @@
 #      address; never switch it to `client_ip`, which trusts X-Forwarded-For and
 #      would hand the allow-list to any client willing to forge a header.
 #   3. A LAN-ONLY PORT THE ROUTER NEVER FORWARDS ({$WALL_PORT}). The name
-#      resolves publicly (the DDNS wildcard), so structural unreachability is
-#      worth more than a rule: the router forwards :80/:443 only, and compose
-#      publishes this port bound to {$LAN_IP} — not 0.0.0.0. Two independent
+#      does not resolve off the LAN/tailnet (no public record since 2026-10-15),
+#      but structural unreachability is worth more than a rule, and holds even
+#      if a public record ever reappears: the router forwards :80/:443 only,
+#      and compose publishes this port bound to {$LAN_IP} — not 0.0.0.0. Two independent
 #      reasons a WAN packet cannot arrive. **Do NOT add a port-forward for
 #      {$WALL_PORT} on the router.**
 #   4. THE 403 DEFAULT. Anything that is not the panel — LAN or WAN — gets 403
 #      before it can reach a handler. The distinct body makes the sim able to
 #      tell Caddy's 403 apart from the tracker's own no-identity 403.
 #
-# CERTIFICATE: see stack/README.md §10 — the name is publicly resolvable via the
-# DDNS wildcard, and Caddy solves the ACME challenge over the EXISTING :80/:443
-# listeners, not over {$WALL_PORT}.
+# CERTIFICATE: see stack/README.md §10 — the name has no public record (it
+# resolves only via Technitium), and Caddy solves the ACME challenge via dns-01
+# TXT records, never over {$WALL_PORT}.
 {$WALL_HOST}:{$WALL_PORT} {
+    import acme_cloudflare
     encode zstd gzip
 
     # The one address allowed to be the panel. /32 = exactly one host.
@@ -103,33 +380,7 @@
         # ---- the tracker API, same-origin (OfficeWallNaglight needs doc §3.2) --
         # NagLight sends no CORS headers, so the shell's fetch("/api/today") only
         # works if the shell and the API share an origin. This site is that origin.
-        handle /api/* {
-            reverse_proxy tracker:8787 {
-                # +---------------------------------------------------------+
-                # | DO NOT ADD `header_up -X-Forwarded-User` HERE.          |
-                # +---------------------------------------------------------+
-                # It reads like the right thing (strip, then inject) and it is
-                # how the design brief wrote it — but Caddy applies header ops
-                # in a FIXED order regardless of the order you write them:
-                # add -> set -> DELETE -> replace. A delete of the same field
-                # therefore runs AFTER the set and erases the injected identity,
-                # the tracker sees no identity at all, and every panel request
-                # 403s. Found for real in the V1 sim, 2026-07-29 (the site failed
-                # CLOSED, which is the correct direction, but it never works).
-                #
-                # The strip is not lost: `header_up <Name> <value>` is a SET, and
-                # a set REPLACES every existing value of that field — a
-                # client-supplied X-Forwarded-User (even repeated) cannot
-                # survive it. That is a behaviour a reader cannot see, so it is
-                # asserted with a forged header in validate-sim.sh check 7 rather
-                # than trusted. X-Forwarded-Email has no injected value, so it
-                # takes the plain delete.
-                header_up -X-Forwarded-Email
-                # The panel is the Owner (D-W7: full view, no per-view filter),
-                # so panel check-offs appear as him.
-                header_up X-Forwarded-User {$PANEL_USER_SUB}
-            }
-        }
+        import wall_api_{$PANEL_ACCESS_ENABLED:false}
 
         # ---- the shell's static build ------------------------------------------
         # Payload dir the IMAGE populates from the OfficeWallNaglight built
@@ -162,64 +413,967 @@
     }
 }
 
-# ── actual.<domain> — Actual Budget (single-user; KEEP basic_auth) ─────────────
-{$ACTUAL_HOST} {
-    import protect_actual
+# ── sure.<domain> — household finance, own logins, LAN only (FA DEC-21) ──
+# Site stays live with profile off: ACME certificate request and LAN 502.
+# See sure/README.md before activation.
+# Implements: SR-062, LLR-1042. Keep global options before all site blocks.
+{$SURE_HOST} {
+    import acme_cloudflare
+    import access_log
     encode zstd gzip
-    reverse_proxy actual:5006
+    @sure_lan remote_ip {$LAN_CIDR}
+    handle @sure_lan {
+        reverse_proxy sure-web:3000
+    }
+    handle {
+        respond "Forbidden" 403
+    }
 }
 
-# ── dns.<domain> — Technitium web console (single-admin; KEEP basic_auth) ──────
-# Technitium binds :5380 on the host (host-network); proxy to the host gateway.
+# ══ THE ADMIN PORTAL — *.admin.<domain> (ADMIN_PORTAL_PLAN §4, P1-P4) ════════
+# Five sites, one login. Each is wrapped the same way, and every part of the
+# wrapping is load-bearing:
+#
+#   import acme_cloudflare   without it a new name falls back to http-01, which
+#                            cannot succeed here (the snippet's banner says why).
+#                            Two-label names under admin. issue by dns-01 like
+#                            any other — measured on the hub, precondition 3.
+#   @lan remote_ip {$LAN_CIDR} / 403 default
+#                            the gate that keeps these off the internet (P2). A
+#                            WAN caller is refused before any login exists for
+#                            it to attack. remote_ip, NEVER client_ip — the rule
+#                            the wall block states at length: client_ip trusts
+#                            X-Forwarded-For and would hand the allow-list to
+#                            anyone willing to forge a header. The names do
+#                            not resolve off the LAN/tailnet (no public record
+#                            since 2026-10-15), but this gate is the protection,
+#                            not DNS: it must hold if a public record reappears.
+#   import hsts              see the snippet.
+#   import protect_admin     the one login, on everything except the sign-in
+#                            route itself and Kuma's push path.
+#
+# NO `encode` on these, as the harness ran them: Dozzle's log stream is
+# server-sent events and gains nothing from compression but buffering.
+#
+# THE BLOCKS BELOW ARE THE HARNESS'S, VERBATIM, apart from these production
+# substitutions: `import acme_cloudflare` for `tls internal`; container names
+# for LAN addresses; the real Homepage and Actual for the `respond` stand-ins;
+# Kuma's push route matching GET alone (the harness allowed GET and POST to
+# assert that Kuma itself refuses POST). Change them only with the harness.
+
+# ── admin.<domain> — the sign-in host, and Homepage behind it ───────────────
+admin.{$DOMAIN} {
+    import acme_cloudflare
+    # THE ONLY ADMIN SITE THAT LOGS, because it is the only one that can emit a
+    # 401: a wrong password here is one (harness T3), and the unchanged
+    # caddy-guarded fail2ban filter matches it (harness: against a real line).
+    import access_log
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        # The sign-in, callback and sign-out routes. NOT behind protect_admin —
+        # this IS the gate.
+        handle /oauth2/* {
+            # Flood control, as everywhere in this file; guessing is fail2ban's.
+            import throttle
+            # Refuse a sign-in link whose `rd` would send the browser back over
+            # plain HTTP. It only sees the QUERY STRING: the form posts `rd` in
+            # the body, where Caddy cannot look, so HSTS (above) is what closes
+            # that case. This stops a crafted link, which is the easy one.
+            @plainrd expression `{http.request.uri.query.rd}.startsWith("http:")`
+            respond @plainrd "sign-in: https only" 400
+            reverse_proxy admin-auth:4180 {
+                # admin-auth builds its redirects from these, and trusts them
+                # ONLY from this Caddy's pinned address (--trusted-proxy-ip).
+                header_up X-Real-IP {remote_host}
+                header_up X-Forwarded-Proto {scheme}
+                header_up X-Forwarded-Host {host}
+            }
+        }
+        handle {
+            import protect_admin
+            # Homepage (profile `homepage`). With the profile off, a signed-in
+            # visitor gets 502 here — the visible shape of a disabled profile.
+            reverse_proxy homepage:3000
+        }
+    }
+    handle {
+        respond "admin: LAN only" 403
+    }
+}
+
+# ── kuma.admin.<domain> — Uptime-Kuma (its own login too, D-A2) ─────────────
+kuma.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        # THE ONE UNGATED PATH IN THE ADMIN ZONE: the wall panel's heartbeat.
+        # The panel cannot sign in, and without this the panel-down alert — which
+        # the repo calls required — would fire permanently.
+        #
+        # GET ONLY, settled from both ends: the panel sends GET (OfficeWallNaglight
+        # js/heartbeat.js, `?status=up&msg=OK`), and Kuma 1.23 itself refuses POST
+        # on this path (harness). Nothing else needs to reach it.
+        #
+        # THE EXACT MATCH IS LOAD-BEARING. One path segment of token characters
+        # and nothing deeper: with the prefix `^/api/push/` the harness got 200
+        # from Kuma's web app for /api/push/a/b with no login — the SPA answers
+        # any path. path_regexp is anchored at both ends and case-sensitive.
+        #
+        # What the token is worth: Kuma generates 10 characters (~59 bits) and it
+        # rides in the URL path. It can only mark a monitor up. Replace it with a
+        # 32-character one when the monitor is made (plan §4.2). The route stays
+        # inside @lan, and this site has no access log, so the token is not
+        # written anywhere by Caddy.
+        @push {
+            method GET
+            path_regexp ^/api/push/[A-Za-z0-9_-]+$
+        }
+        handle @push {
+            reverse_proxy uptime-kuma:3001
+        }
+        handle {
+            import protect_admin
+            # Kuma's UI is socket.io; the websocket upgrade passes the gate with
+            # the cookie (harness: 101) and is refused without it (302).
+            reverse_proxy uptime-kuma:3001
+        }
+    }
+    handle {
+        respond "kuma: LAN only" 403
+    }
+}
+
+# ── logs.admin.<domain> — Dozzle (NO login of its own: this gate is it, P4) ─
+logs.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy dozzle:8080
+    }
+    handle {
+        respond "logs: LAN only" 403
+    }
+}
+
+# ── dns.admin.<domain> — Technitium's console (its own login too) ───────────
+# Technitium is host-networked, so its console is a HOST port. It is reached
+# through the `admin` bridge's gateway ({$ADMIN_NET_GATEWAY}, the host's own
+# address on that bridge), NOT host.docker.internal: that is docker0, reached
+# via Caddy's default route, so the source the host saw would be whichever
+# network owned that route. Through the admin gateway the source is always
+# Caddy's pinned 172.28.92.2 — inside the one subnet the host's DNS-console
+# fence (stack/dns-console/) lets through to tcp/5380.
+dns.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy {$ADMIN_NET_GATEWAY}:5380
+    }
+    handle {
+        respond "dns console: LAN only" 403
+    }
+}
+
+# ── actual.admin.<domain> — Actual Budget (its own password too) ────────────
+actual.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy actual:5006
+    }
+    handle {
+        respond "actual: LAN only" 403
+    }
+}
+
+media.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy holyarrs:6262
+    }
+    handle {
+        respond "media: LAN only" 403
+    }
+}
+
+nzb.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy sabnzbd:8080
+    }
+    handle {
+        respond "sabnzbd: LAN only" 403
+    }
+}
+
+nvr.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy frigate:5000
+    }
+    handle {
+        respond "frigate: LAN only" 403
+    }
+}
+
+# ── metrics.admin.<domain> — the hub metrics log's charts (SR-124) ──────────
+# The Owner's ruling 2026-10-26 (HomeHub open-items A79, decision 3.4): a small
+# LAN-only chart page on the hub that reads the log files. It is HEALTH DATA
+# (sleep, heart rate, weight), so it sits in the admin zone behind the one
+# admin login, like Dozzle: no login of its own (P4). Static files only - no
+# process of its own, nothing it can be asked to change:
+#   /        the page (stack/monitoring/metrics-site/, read-only)
+#   /data/*  /var/lib/homehub-metrics (snapshots, daily.jsonl), read-only
+#   /raw/*   /var/lib/homehub-health-raw (the heart feeder's raw watch
+#            samples), read-only
+# No browse: the page computes each day file's name from its date, and a 404 is
+# a day with no record. no-store, so a chart never shows a cached yesterday.
+metrics.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        header Cache-Control "no-store"
+        handle_path /data/* {
+            root * /srv/metrics/data
+            file_server
+        }
+        handle_path /raw/* {
+            root * /srv/metrics/raw
+            file_server
+        }
+        handle {
+            root * /srv/metrics/site
+            file_server
+        }
+    }
+    handle {
+        respond "metrics: LAN only" 403
+    }
+}
+
+# ── the OLD names, for ONE release: redirects into the admin namespace ──────
+# actual.<domain> ({$ACTUAL_HOST}) and dns.<domain> used to be the sites
+# themselves, each behind its own basic_auth. They moved under admin. because
+# outside it they would never receive the admin cookie and would have needed a
+# prompt of their own — the thing the portal exists to remove.
+#
+# Kept for one release so bookmarks land, then removed with their
+# EXTRA_SUBDOMAINS entries. Still @lan-gated: a redirect is not worth answering
+# the internet with. `{uri}` (path + query, unescaped) is correct HERE, unlike
+# protect_admin's `{%uri}`: the target is a whole URL, not a parameter.
+#
+# THE SWITCH-DAY TRAP: a browser that cached a basic_auth credential for the old
+# name keeps replaying it, and Actual reports that as "server offline" (the
+# 2026-08-29 lesson). Close the old tabs.
+{$ACTUAL_HOST} {
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        redir https://actual.admin.{$DOMAIN}{uri}
+    }
+    handle {
+        respond "actual: LAN only" 403
+    }
+}
 dns.{$DOMAIN} {
-    import protect_dns
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        redir https://dns.admin.{$DOMAIN}{uri}
+    }
+    handle {
+        respond "dns console: LAN only" 403
+    }
+}
+
+# ── llm.<domain> — the centralised LLM gateway (SR-043, SN-043) ───────────────
+# Enabled only when COMPOSE_PROFILES carries `llm-gateway`; with the profile off
+# this site answers 502 because nothing is behind it, which is the intended and
+# visible result of a disabled profile rather than a misconfiguration.
+{$LLM_GATEWAY_HOST} {
+    import acme_cloudflare
+    import access_log
     encode zstd gzip
-    # host.docker.internal → the host where Technitium's :5380 lives.
-    reverse_proxy host.docker.internal:5380
+
+    # LAN/TUNNEL ONLY, and this host has as strong a claim to the gate as any
+    # admin site above: behind it sits an origin that fronts EVERY provider
+    # credential the household holds, in one process, by design.
+    #
+    # remote_ip, NEVER client_ip - the same rule the other gated blocks state.
+    # client_ip trusts X-Forwarded-For and would hand the allow-list to anyone
+    # willing to forge a header. Caddy is the edge; remote_ip is the truth.
+    #
+    # LAN_CIDR now names the LAN *and the mesh tunnel's range*, so a client on
+    # cellular is admitted by the SAME rule that admits a laptop in the house and
+    # no second mechanism exists to drift from it. It must continue to EXCLUDE
+    # the docker bridge range: LAN_CIDR was once `private_ranges`, which includes
+    # the bridge space, and that put the one deliberately public workload inside
+    # a LAN-only gate.
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        # NO basic_auth HERE, and its absence is deliberate rather than an
+        # omission. This gateway carries its OWN bearer key on every request,
+        # including from the LAN (LLR-964), so the credential check belongs to
+        # the application and adding a second prompt in front of it would break
+        # every programmatic consumer - coding agents and the phone alike - for
+        # no gain. Ambient LAN trust is NOT what protects this host; the bearer
+        # key is, and it is required even from inside the house.
+        reverse_proxy llm-gateway:3001
+    }
+    # A WAN caller is refused BEFORE reaching the application, so it is never
+    # told what is here and never gets to present a key. A second `handle`
+    # rather than a bare `respond`, so the mutual exclusion cannot depend on
+    # directive-ordering subtleties.
+    handle {
+        respond "llm gateway: LAN or tunnel only" 403
+    }
+}
+
+# ── {$GAME_HOST} — the Gun Master 3 crossplay relay (profile `gunmaster3`) ────
+# ADDED 2026-08-29 (the Owner). Inert until the profile is on: with the service
+# down the upstream name does not resolve and this host 502s, which is the
+# correct shape for an opt-in site.
+#
+# THIS IS THE ONE SITE ON THIS BOX THAT DELIBERATELY ANSWERS THE INTERNET WITH
+# NO IDENTITY CHECK, and the reason is the requirement itself. The Owner wants to
+# play with his son while away from home and NOT on the VPN — which is precisely
+# the case the @lan remote_ip gate on the admin sites exists to refuse. Those
+# are right to be LAN-only; this one cannot be.
+#
+# ── THE DOOR IS A SECRET PATH, AND HERE IS WHAT THAT IS WORTH ────────────────
+#
+# The upgrade is accepted at /ws-{$GAME_WS_SECRET} (43 base64url chars = 32
+# random bytes, T3-Generated, minted
+# and never typed) and nowhere else. Be clear-eyed about the grade: this is a
+# BEARER TOKEN IN A URL. It identifies nobody, it is equally valid from any
+# address on earth, and anyone who ever sees it holds it until it is rotated.
+# Treat the URL as a password — if it leaks, change GAME_WS_SECRET, re-materialise
+# and re-paste it on each device; that is a complete revocation and it is cheap.
+#
+# WHY NOT basic_auth, which was this file's convention for single-user services
+# when the relay landed (the admin login has since replaced it; the same reason
+# rules that out too — it is a cookie on a browser page, not a game client):
+# the browser's WebSocket constructor CANNOT SET REQUEST HEADERS. There is
+# physically nowhere to put Authorization. The only browser route is
+# wss://user:pass@host/ws, which neither Chrome nor Firefox specifies and which
+# would put the password in the same box a nine-year-old types into. A convention
+# that cannot be implemented is not a convention.
+#
+# WHY NOT oauth2-proxy, which WOULD genuinely authenticate the socket (the
+# session cookie rides the same-origin upgrade): it needs a Google account for
+# the son and a new redirect URI registered in Google Cloud Console by hand. It
+# is the stronger answer and it is recorded as the follow-up, not dismissed.
+#
+# WHY THE 404 AND NOT A 403. The @lan gates answer 403 because something
+# is there and the caller may not have it. Here the honest answer is that nothing
+# is at that path. It also keeps this host clear of fail2ban: that jail's filter
+# matches 401 ONLY — deliberately, because banning on a gate's 403 could have
+# locked the Owner out of the tracker from outside — and a family member
+# mistyping a 32-character path must never be able to ban the address they are
+# trying to play from.
+#
+# THE THROTTLE EARNS MORE HERE THAN ANYWHERE ELSE IN THIS FILE. On the admin
+# sign-in route 120/min is flood control and the snippet says so. A WebSocket is
+# ONE request that then stays open, so here 120/min is
+# 120 CONNECTION ATTEMPTS per IP per minute — a genuinely tight limit, and the
+# thing that caps the relay's one real DoS vector: sockets that connect and never
+# send `hello` are held 5s and are NOT counted against MAX_PLAYERS.
+#
+# NO /health ROUTE, ON PURPOSE. The relay answers /health with
+# access-control-allow-origin:* — harmless counters, but it would confirm to any
+# scanner that a relay lives at this name. The container healthcheck probes it on
+# 127.0.0.1 from the inside, so publishing it buys nothing.
+#
+# COSTS NO CERTIFICATE, same as the admin sites: issuance is dns-01 through
+# Cloudflare, so Let's Encrypt never needs to reach this box.
+#
+# THE URL THE FAMILY PASTES (Multiplayer box on the game's Home screen):
+#     wss://<GAME_HOST>/ws-<GAME_WS_SECRET>
+# It needs NO game-client change — normalizeServerUrl() round-trips the path
+# verbatim, and connect() only fills in /ws when the path is empty. Verified by
+# reading FinnsGame's src/systems/{persistence,multiplayer}.ts, not assumed.
+{$GAME_HOST} {
+    import acme_cloudflare
+    import throttle
+    encode zstd gzip
+
+    # ── AN EXACT, CASE-SENSITIVE MATCH — AND THE FIRST VERSION WAS NEITHER ───
+    # CHANGED 2026-08-29 (adversarial review finding 5, gpt-5.6-sol), after this
+    # block was measured against a live box rather than read:
+    #
+    #   * `path` MATCHERS IN CADDY ARE CASE-INSENSITIVE. With the secret typed
+    #     in flipped case, the handshake still returned 101. base64url draws on
+    #     64 symbols but only 38 survive case-folding, so the door was quietly
+    #     narrower than the token looked. (Still ~226 bits, so this was never a
+    #     practical break — it was a DOCUMENTATION LIE, which is worse in a file
+    #     whose whole job is to be trusted about what it enforces.)
+    #   * THE TRAILING `*` IS A PREFIX WILDCARD, not "the rest of one segment".
+    #     `/ws-<secret>-anything` and `/ws-<secret>/deeper` both returned 101
+    #     too. The old comment claimed the relay accepts exactly one path; it
+    #     accepted an infinite family of them.
+    #
+    # `path_regexp` is Go's regexp: case-SENSITIVE, and `^…$` anchors both ends,
+    # so exactly one path matches and the comment above is now true. The secret
+    # is base64url ([A-Za-z0-9_-]) and carries no regexp metacharacter, so
+    # substituting it here is safe — do NOT relax the alphabet without revisiting
+    # that, because a `.` or `+` in the secret would widen this matcher silently.
+    #
+    # handle_path is gone with it: it strips a matched PREFIX, which only made
+    # sense while this was a prefix match. An explicit rewrite to /ws — the one
+    # path the relay accepts — replaces it, and any other path reaching the relay
+    # would be answered with its own 400 rather than half-working.
+    @ws path_regexp ^/ws-{$GAME_WS_SECRET}$
+    handle @ws {
+        rewrite * /ws
+        reverse_proxy gunmaster3-relay:8367
+    }
+
+    # Everything else, including a bare / and a wrong secret. A second `handle`
+    # rather than a bare `respond`, so the mutual exclusion cannot depend on
+    # directive-ordering subtleties — the same discipline as the wall block.
+    handle {
+        respond "not found" 404
+    }
 }
 
 # ── main-box services (BlueMap / Minecraft map etc.) — COMMENTED, opt-in ───────
 # A flaky MAIN box may host the heavy services. Uncomment + set MAIN_BOX_IP in
 # .env to have Caddy on THIS box reverse-proxy across the LAN to them. The
 # provisioning script already creates a `map.<domain>` split-horizon record when
-# MAIN_BOX_IP is set, so this just wires the proxy. KEEP basic_auth on these.
+# MAIN_BOX_IP is set, so this just wires the proxy.
+#
+# ITS OLD GUARD IS GONE: this stub used `import protect_dns`, a basic_auth
+# snippet the admin portal removed. It is rewritten below in the gated shape of
+# the household-app sites (LAN + tunnel, no login). For a login as well, move it
+# under the admin namespace as map.admin.{$DOMAIN} with `import protect_admin`
+# (the admin cookie never reaches a name outside .admin.<domain>) and add that
+# label to EXTRA_SUBDOMAINS.
 #
 # map.{$DOMAIN} {
-#     import protect_dns
+#     import acme_cloudflare
 #     encode zstd gzip
-#     reverse_proxy {$MAIN_BOX_IP}:8100   # BlueMap default web port
+#     @lan remote_ip {$LAN_CIDR}
+#     handle @lan {
+#         reverse_proxy {$MAIN_BOX_IP}:8100   # BlueMap default web port
+#     }
+#     handle {
+#         respond "map: LAN only" 403
+#     }
 # }
 
-# ── tier-2 opt-in public sites (SR-012) — COMMENTED, uncomment per service ─────
+# ══ HOUSEHOLD APPS WITH THEIR OWN CLIENTS (ADMIN_PORTAL_PLAN §5, Phase B) ═════
+# Immich, Jellyfin, Navidrome and ntfy. Their phone and TV apps talk to the
+# app's API directly and cannot complete a web sign-in, so these sites are
+# OUTSIDE the admin namespace and carry NO admin login: each app's own login is
+# the gate. They never receive the admin cookie.
+#
+# The same wrapping as the admin sites otherwise — acme_cloudflare, the @lan
+# gate, a 403 default — written fresh rather than uncommented from the old
+# stubs, which had neither the gate nor acme_cloudflare and would have exposed
+# the app to the internet while 443 is forwarded (review finding 6).
+#
+# EACH SITE IS LIVE FROM DAY ONE, alongside the app's LAN port. The switch is
+# per app and in this order: re-point that app's clients at its name here,
+# verify, then set its *_BIND_IP knob to 127.0.0.1 so the LAN port closes. One
+# app at a time. A site whose profile is off answers 502.
+#
+# Split-horizon only helps a client that asks Technitium: a TV that hard-codes a
+# public resolver gets the public answer and the 403. Such a device is a reason
+# to keep that one app's LAN port (plan §5).
+
+# ── photos.<domain> — Immich (mobile auto-backup points here) ───────────────
+photos.{$DOMAIN} {
+    import acme_cloudflare
+    encode zstd gzip
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        reverse_proxy immich-server:2283
+    }
+    handle {
+        respond "photos: LAN only" 403
+    }
+}
+
+# ── jellyfin.<domain> — Jellyfin (set its published URL to this name) ───────
+jellyfin.{$DOMAIN} {
+    import acme_cloudflare
+    encode zstd gzip
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        reverse_proxy jellyfin:8096
+    }
+    handle {
+        respond "jellyfin: LAN only" 403
+    }
+}
+
+# ── music.<domain> — Navidrome (Subsonic clients point here) ────────────────
+music.{$DOMAIN} {
+    import acme_cloudflare
+    encode zstd gzip
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        reverse_proxy navidrome:4533
+    }
+    handle {
+        respond "music: LAN only" 403
+    }
+}
+
+# ── ntfy.<domain> — ntfy (NTFY_BASE_URL points here; NTFY_BEHIND_PROXY=true) ─
+# NO `encode`, unlike its neighbours: subscribers hold a long-lived HTTP stream
+# (JSON/SSE lines) open, and compression buffers what must arrive at once.
+ntfy.{$DOMAIN} {
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        reverse_proxy ntfy:80
+    }
+    handle {
+        respond "ntfy: LAN only" 403
+    }
+}
+
+# ── {$OTTERTUBE_HOST} — OtterTube, the kids' app (SN-051, SR-117) ─────────────
+# ONE LAN-only name for the web build, its catalogue and its media, so the
+# browser build is same-origin and the desktop app (origin app://ottertube)
+# reads them with CORS. NO admin login: children's devices cannot complete one,
+# and nothing here is writable; the @lan gate is what keeps it off the
+# internet, exactly as for photos./music. above.
+#
+#   /ottertube/                 the web build (npm run build -> dist/web),
+#                               /opt/homehub/stack/ottertube/web, read-only
+#   /ottertube/update.json      THE UPDATE CHANNEL (SR-125, IF-075): the signed
+#   /ottertube/update.json.sig  manifest, its ed25519 signature and the portable
+#   /ottertube/OtterTube-<commit7>.exe   exe it names, from
+#                               /opt/homehub/stack/ottertube/updates, read-only.
+#                               A separate folder because the web build's
+#                               delivery is `rsync --delete` into web/.
+#   /ottertube/update-<os>-<arch>.json(.sig)
+#                               RESERVED for later platforms (linux|darwin|
+#                               windows, x64|arm64); update.json stays the
+#                               Windows schema-1 file for good.
+#   /  (/landing.js, /landing.css)
+#                               the landing page: the current release's download
+#                               link and install note, from
+#                               /opt/homehub/stack/ottertube/landing (tracked)
+#   /ottertube/catalog.json     the catalogue the indexer last wrote
+#   /ottertube/media/<kind>/<id>.<ext>
+#                               the PUBLICATION only (hard links the indexer made
+#                               of exactly the files the validated catalogue
+#                               references): media and image types by name, all
+#                               else 404, so the download tree, info.json files and
+#                               the indexer's dot files are unreachable by URL.
+# Catalogue and media come from homehub-ottertube-media, which is down whenever
+# the scratch volume is (502 then; the web build still loads and says "No
+# videos yet"). Range requests pass through reverse_proxy to its file_server,
+# which answers them (206), so a <video> seeks.
+#
+# TWO KNOBS (SR-126). OTTERTUBE_SITE_ENABLED is the SITE AND THE UPDATE
+# CHANNEL: this block's content and the Technitium record
+# (provision-technitium.sh). OTTERTUBE_ENABLED is the VIDEO LIBRARY: the
+# download and media units (stack/ottertube). An EMPTY site knob follows the
+# library knob, which is what every hub that predates the split has, so the
+# split changes nothing on delivery. Compose resolves that fallback into this
+# container's OTTERTUBE_SITE_ENABLED; anything but exactly `true` is off.
+# With the site off the block still holds its certificate and answers 404 to
+# every request, on the LAN or off it (the gate comes before the @lan one; the
+# web build and the update files included), and the name has no record. With
+# the library off the catalogue and media 502 (no media server) while the web
+# build and the update files still serve.
+#
+# DELIVER THIS BLOCK AND docker-compose.yml TOGETHER and recreate caddy at once:
+# a caddy created from the older compose file has no OTTERTUBE_SITE_ENABLED in
+# its environment, so this block would answer 404 to the whole site, the live
+# library included, until it is recreated.
+{$OTTERTUBE_HOST} {
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    # The site knob, read from caddy's environment at REQUEST time (the {env.*}
+    # placeholder, not the parse-time {$...}): the value is a CEL string, so no
+    # character in it can break the expression. A named, non-path matcher, so
+    # it keeps its place FIRST among the handles below (Caddy sorts handles by
+    # path specificity, and keeps written order among named matchers).
+    @ot_site_off expression `{env.OTTERTUBE_SITE_ENABLED} != "true"`
+    handle @ot_site_off {
+        respond "ottertube: site off" 404
+    }
+    handle @lan {
+        # CORS for the two origins the app runs from, on every response (the
+        # app routes media through Web Audio for the parent's volume cap, which
+        # needs CORS for cross-origin media). Exact values, no pattern; two
+        # values of one field are OR'ed.
+        @ot_cors {
+            header Origin https://{$OTTERTUBE_HOST}
+            header Origin app://ottertube
+        }
+        header @ot_cors {
+            Access-Control-Allow-Origin "{http.request.header.Origin}"
+            Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges"
+            Vary Origin
+        }
+        # The catalogue: always revalidated.
+        handle /ottertube/catalog.json {
+            header >Cache-Control "no-cache"
+            rewrite * /catalog/catalog.json
+            reverse_proxy homehub-ottertube-media:8080
+        }
+        # THE UPDATE CHANNEL (SR-125; OtterTube desktop/src/main/update.ts).
+        # Exact names only, from the updates folder, and NO `encode`: the app
+        # checks Content-Length against the manifest's size and hashes the
+        # bytes, and the signature covers update.json's exact bytes. The
+        # manifest and its signature are always revalidated; the exe is named
+        # by its commit, so a new build gets a new name - except a rebuild of
+        # the same commit, which HomeHub's publisher refuses to put over a
+        # different exe of that name unless forced. `handle` sorts
+        # ahead of every `handle_path` below, so the web build's catch-all can
+        # never answer these names. Anything else in the folder (its README, a
+        # publish's .tmp) has no route.
+        @ot_update path /ottertube/update.json /ottertube/update.json.sig
+        handle @ot_update {
+            header >Cache-Control "no-cache"
+            root * /srv/ottertube/updates
+            uri strip_prefix /ottertube
+            file_server
+        }
+        # Reserved for later platforms (decision 5.6): served once published,
+        # 404 until then; nothing writes them yet.
+        @ot_update_os path_regexp ^/ottertube/update-(linux|darwin|windows)-(x64|arm64)\.json(\.sig)?$
+        handle @ot_update_os {
+            header >Cache-Control "no-cache"
+            root * /srv/ottertube/updates
+            uri strip_prefix /ottertube
+            file_server
+        }
+        @ot_update_exe path_regexp ^/ottertube/OtterTube-[0-9a-f]{7}\.exe$
+        handle @ot_update_exe {
+            root * /srv/ottertube/updates
+            uri strip_prefix /ottertube
+            file_server
+        }
+        # Media: the publication only, media and image types only. A name never
+        # changes between runs and a changed download is replaced by rename, so
+        # clients revalidate (ETag / Last-Modified) rather than cache for good.
+        handle_path /ottertube/media/* {
+            @media path_regexp ^/(video|music)/[a-z0-9-]+\.(mp4|m4v|webm|mkv|mov|m4a|mp3|ogg|opus|oga|flac|wav|aac|jpg|jpeg|png|webp)$
+            handle @media {
+                header >Cache-Control "no-cache"
+                rewrite * /media{path}
+                reverse_proxy homehub-ottertube-media:8080
+            }
+            handle {
+                respond 404
+            }
+        }
+        # The web build, relative base.
+        handle_path /ottertube/* {
+            root * /srv/ottertube/web
+            encode zstd gzip
+            file_server
+        }
+        # THE LANDING PAGE at the root (SR-125; the Owner, 2026-10-27): a
+        # static page from ./ottertube/landing (git-tracked, so a web-build
+        # delivery never wipes it) whose script reads update.json and offers
+        # the exe it names. Three exact names; the page loads nothing from
+        # elsewhere, and its CSP says so. It replaced a 302 to /ottertube/
+        # (the page links there).
+        @ot_landing path / /landing.js /landing.css
+        handle @ot_landing {
+            header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            header X-Content-Type-Options nosniff
+            header Referrer-Policy no-referrer
+            header >Cache-Control "no-cache"
+            root * /srv/ottertube/landing
+            file_server
+        }
+        handle {
+            respond 404
+        }
+    }
+    handle {
+        respond "ottertube: LAN only" 403
+    }
+}
+
+# ── macgames.{$DOMAIN} — Systemless Mac games, OtterTube home add-ons (SR-179, SR-180) ──
+# Three classic-Mac games (a Systemless browser-emulator bundle) that OtterTube
+# frames as add-ons from its home screen. LAN-only, NO login (children's
+# devices cannot complete one, and nothing here is writable); saves never touch
+# the hub, OtterTube carries them. The @lan gate is what keeps it off the
+# internet, as for photos./music. above.
+#
+# THE NAME IS FIXED, NOT A KNOB: OtterTube binds each add-on's identity (its
+# saves, the per-child id) to the ORIGIN of the add-on's URL, so a renamed site
+# would start every child's tiles empty. Hence a literal macgames.{$DOMAIN} and
+# no MACGAMES_SUBDOMAIN anywhere.
+#
+#   /index.json /index.json.sig   the signed add-on list: the EXACT bytes that
+#                                 were signed, always revalidated, never encoded
+#   /clockwerx/ /delirium/ /blobbo/
+#                                 three routes, ONE page (index.html): the page
+#                                 picks the game from its own path
+#   everything else               the bundle's static files, flat, from
+#                                 /opt/homehub/stack/macgames/site (read-only;
+#                                 the disk images under private/ are the
+#                                 Owner's personal copies and live ON THE HUB
+#                                 ONLY: never in git, the ISO, an image export
+#                                 or a backup - stack/macgames/site/README.md)
+#   /README.md                    404: the tracked README shares the document
+#                                 root but is not part of the site
+#
+# NO `encode` (the signature covers index.json's exact bytes, and the disk
+# images do not compress usefully) and NO `browse` (nothing lists the folder).
+# The three response headers below come from the bundle's own _headers file
+# (COOP/COEP) and its ottertube-link.json (frame_ancestors): the CSP MUST equal
+# that frame_ancestors, which names the two OtterTube origins the bundle was
+# packaged for. A new OtterTube origin means a rebuilt bundle AND this line.
+#
+# THE KNOB (SR-180). MACGAMES_SITE_ENABLED, exactly `true` = on, anything else
+# off, ABSENT = off. A fresh hub has no payload, so the site must not exist
+# until someone delivers one. Off, the block still holds its certificate and
+# answers 404 to every request, on the LAN or off it (the gate comes before the
+# @lan one), and the name has no record (provision-technitium.sh). On with no
+# payload yet it answers 404 for every file, which is the honest state.
+# DELIVER THIS BLOCK AND docker-compose.yml TOGETHER and recreate caddy: a caddy
+# created from the older compose file has neither the variable (this block would
+# answer 404 for ever) nor the /srv/macgames mount.
+macgames.{$DOMAIN} {
+    import acme_cloudflare
+    @lan remote_ip {$LAN_CIDR}
+    # The knob, read at REQUEST time (the {env.*} placeholder, not the
+    # parse-time {$...}): a CEL string, so no character in the value can break
+    # the expression. A named, non-path matcher, so it keeps its place FIRST
+    # among the handles below.
+    @mg_site_off expression `{env.MACGAMES_SITE_ENABLED} != "true"`
+    handle @mg_site_off {
+        respond "macgames: site off" 404
+    }
+    handle @lan {
+        # Must equal frame_ancestors in the payload's ottertube-link.json.
+        header Content-Security-Policy "frame-ancestors https://ottertube.{$DOMAIN} https://ot-prev.{$DOMAIN}"
+        # From the bundle's _headers file: cross-origin isolation, for the
+        # emulator's SharedArrayBuffer GPU path. `credentialless` keeps no-cors
+        # images loading; a browser without it stays unisolated on the CPU path.
+        header Cross-Origin-Opener-Policy same-origin
+        header Cross-Origin-Embedder-Policy credentialless
+        header X-Content-Type-Options nosniff
+        root * /srv/macgames
+        # The signed list: exact bytes, always revalidated, never encoded.
+        @mg_list path /index.json /index.json.sig
+        handle @mg_list {
+            header >Cache-Control "no-cache"
+            file_server
+        }
+        # The three games are one page.
+        @mg_game path /clockwerx /clockwerx/ /delirium /delirium/ /blobbo /blobbo/
+        handle @mg_game {
+            header >Cache-Control "no-cache"
+            rewrite * /index.html
+            file_server
+        }
+        # The folder's own README is not part of the site.
+        @mg_readme path /README.md
+        handle @mg_readme {
+            respond 404
+        }
+        handle {
+            file_server
+        }
+    }
+    handle {
+        respond "macgames: LAN only" 403
+    }
+}
+
+# ── {$CAMERA_VIEW_HOST} — the camera page (SN-057, SR-171, IF-087) ───────────
+# The Owner's rulings of 2026-11-12 (HomeHub open-items A89, cameras plan 8.1,
+# 8.2, 8.9): every camera watched from a phone's browser, at home and over the
+# tailnet, BEHIND CADDY'S ONE SHARED LOGIN, because the page shows every camera
+# ("the camera page can be behind a caddy login as it contains all cameras").
+# THE DOOR ALONE stays open WITHOUT a login to the LAN alone
+# ({$CAMERA_VIEW_DOOR_OPEN_CIDR}; "a public view of the front of a house on a
+# closed network"), so the wall panel can take it; a tailnet source always goes
+# through the login. Only go2rtc's player page, its two scripts and its stream
+# websocket pass, MSE only. The viewer is stack/camera-remote's go2rtc, reached
+# on a unix socket (no port anywhere); go2rtc itself registers only its static
+# files and /api/ws (camera_remote.py), so this block is the SECOND of two
+# allow-lists.
+#
+# IN ORDER:
+#   1. the switch, at request time (`true` exactly, from caddy's environment):
+#      off, every request is a 404, on the LAN or off it, before the gate.
+#   2. @lan: LAN_CIDR. On the hub it must pass camera_remote.py's source
+#      allow-list (the LAN, 100.64.0.0/10 and ranges ruled in by name; NEVER
+#      private_ranges): the viewer's unit refuses to start otherwise, and
+#      `check` puts caddy's OWN LAN_CIDR through it. Anything else: 403.
+#   3. throttle (120 requests a minute per address).
+#   4. THE OPEN DOOR, no login, only for a source in CAMERA_VIEW_DOOR_OPEN_CIDR
+#      (the LAN alone; `check` refuses anything else; empty, compose hands
+#      0.0.0.0/32, which no packet comes from): the player page and its two
+#      scripts, and /api/ws with the raw query EXACTLY src=door or
+#      src=door_flat.
+#   5. everything else: basic_auth (one user, a bcrypt hash; the password
+#      never reaches the hub), then exactly these, and 403 for the rest
+#      (/api/streams, /api/config, go2rtc's own pages, stream.html included,
+#      frames, mp4, hls):
+#        /                 the landing page, GET/HEAD: one file,
+#                          stack/camera-remote/www/index.html, bound read-only
+#                          at /srv/camera-page (four tiles; one camera full
+#                          screen on a tap; the operator, 2026-11-13)
+#        /video-stream.js /video-rtc.js   go2rtc's player scripts, GET/HEAD
+#        /api/ws           THE STREAM GATE: the raw query must be EXACTLY
+#                          src=<one of the six names>. go2rtc's handler takes
+#                          `src`, and a src that is not a stream name CREATES a
+#                          stream from it (an rtsp:// URL is accepted), and
+#                          with `name=` it REPLACES an existing stream's source
+#                          (internal/streams GetOrPatch, Patch). So: one `src`,
+#                          canonical spelling, nothing else - absent, repeated,
+#                          percent-encoded, foreign or extra keys are all 403.
+#                          A listed name the viewer does not serve (an indoor
+#                          camera while its relay is off) creates nothing: it
+#                          has no scheme. No method matcher: a browser may open the
+#                          websocket over HTTP/2 as an extended CONNECT.
+#      The names are camera_remote.py's STREAMS and DOOR_STREAMS; the tests
+#      hold the lists equal.
+#   The browser's Authorization (the shared password, base64) and cookies are
+#   stripped before the viewer; go2rtc has no login of its own (its socket's
+#   directory is 0700 root).
+#
+# The site holds its certificate (dns-01) even while off, like OtterTube's;
+# the Technitium record exists only while CAMERA_VIEW_ENABLED is true.
+# DELIVER THIS BLOCK AND docker-compose.yml TOGETHER and recreate caddy: a
+# caddy created from the older compose file has no CAMERA_VIEW_* in its
+# environment. Each variable here also carries a Caddyfile default (review
+# round 5), so that such a caddy, restarted or rebooted before the recreate,
+# still loads every site: the host an .invalid name (no certificate can be
+# had, nothing is served), the open range nobody, the login the lock no
+# password opens. They equal compose's defaults; the tests hold them equal.
+{$CAMERA_VIEW_HOST:cameras.invalid} {
+    import acme_cloudflare
+    @cv_off expression `{env.CAMERA_VIEW_ENABLED} != "true"`
+    handle @cv_off {
+        respond "cameras: off" 404
+    }
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import throttle
+        header {
+            Strict-Transport-Security "max-age=31536000"
+            Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://{http.request.host}; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            X-Content-Type-Options nosniff
+            Referrer-Policy no-referrer
+            Cache-Control "no-store"
+            -Server
+        }
+        # The open door: the LAN alone, the door's two streams alone, no login.
+        @cv_door_open {
+            remote_ip {$CAMERA_VIEW_DOOR_OPEN_CIDR:0.0.0.0/32}
+            path /api/ws
+            expression `{query} == "src=door" || {query} == "src=door_flat"`
+        }
+        handle @cv_door_open {
+            reverse_proxy unix//srv/camera-view/api.sock {
+                header_up -Authorization
+                header_up -Cookie
+            }
+        }
+        @cv_player_open {
+            remote_ip {$CAMERA_VIEW_DOOR_OPEN_CIDR:0.0.0.0/32}
+            method GET HEAD
+            path /stream.html /video-stream.js /video-rtc.js
+        }
+        handle @cv_player_open {
+            reverse_proxy unix//srv/camera-view/api.sock {
+                header_up -Authorization
+                header_up -Cookie
+            }
+        }
+        # Everything else: the shared login first.
+        handle {
+            basic_auth {
+                {$CAMERA_VIEW_AUTH_USER:viewer} {$CAMERA_VIEW_AUTH_HASH:bG9ja2Vk}
+            }
+            @cv_stream {
+                path /api/ws
+                expression `{query} in ["src=door", "src=door_flat", "src=livingroom", "src=livingroom-main", "src=corner", "src=corner-main"]`
+            }
+            handle @cv_stream {
+                reverse_proxy unix//srv/camera-view/api.sock {
+                    header_up -Authorization
+                    header_up -Cookie
+                }
+            }
+            @cv_player {
+                method GET HEAD
+                path /video-stream.js /video-rtc.js
+            }
+            handle @cv_player {
+                reverse_proxy unix//srv/camera-view/api.sock {
+                    header_up -Authorization
+                    header_up -Cookie
+                }
+            }
+            # The landing page: the one file, whatever / is asked for with.
+            @cv_page {
+                method GET HEAD
+                path /
+            }
+            handle @cv_page {
+                root * /srv/camera-page
+                rewrite * /index.html
+                file_server
+            }
+            handle {
+                respond "cameras: not here" 403
+            }
+        }
+    }
+    handle {
+        respond "cameras: LAN only" 403
+    }
+}
+
+# ── tier-2 opt-in sites (SR-012) — COMMENTED, the OLDER PUBLIC SHAPE ───────────
 # Publishing a tier-2 service is a deliberate THREE-step opt-in:
 #   1. enable its compose profile (COMPOSE_PROFILES in .env),
-#   2. uncomment its block here,
+#   2. add its site here,
 #   3. add its label to EXTRA_SUBDOMAINS in .env (split-horizon record).
-# Every service below carries its OWN login — do NOT wrap them in basic_auth;
-# their mobile/desktop clients authenticate against the app's API directly and
-# a second auth layer breaks them. Most are also LAN-reachable on their LAN_IP
-# port bind (exception: Vaultwarden, which is HTTPS-only by design — this site
-# IS its ingress).
+# THESE STUBS PREDATE THE @lan GATES and have neither the gate nor
+# acme_cloudflare: uncommented as they stand, a site would answer the internet
+# while 443 is forwarded, and would try an http-01 challenge that cannot
+# succeed. Write it in the shape of the household-app sites above instead.
+# Every service below carries its OWN login — do NOT put it behind the admin
+# login; its mobile/desktop clients authenticate against the app's API directly
+# and a second auth layer breaks them. Most are also LAN-reachable on their
+# LAN_IP port bind (exception: Vaultwarden, which is HTTPS-only by design — its
+# site IS its ingress).
 #
 # vault.{$DOMAIN} {          # Vaultwarden — the Bitwarden clients point here
 #     encode zstd gzip
 #     reverse_proxy vaultwarden:80
 # }
-# photos.{$DOMAIN} {         # Immich — the mobile app needs this for away-from-home auto-backup
-#     encode zstd gzip
-#     reverse_proxy immich-server:2283
-# }
 # prism.{$DOMAIN} {          # PhotoPrism
 #     encode zstd gzip
 #     reverse_proxy photoprism:2342
-# }
-# jellyfin.{$DOMAIN} {       # Jellyfin
-#     encode zstd gzip
-#     reverse_proxy jellyfin:8096
-# }
-# music.{$DOMAIN} {          # Navidrome — Subsonic clients point here
-#     encode zstd gzip
-#     reverse_proxy navidrome:4533
 # }
 # audio.{$DOMAIN} {          # Audiobookshelf — its apps point here
 #     encode zstd gzip
@@ -230,7 +1384,31 @@ dns.{$DOMAIN} {
 #     reverse_proxy host.docker.internal:8123    # trusted_proxies in its config.
 # }
 
-# ── apex — bare domain answers on-LAN too ──────────────────────────────────────
-{$DOMAIN} {
-    respond "AWOW always-on core. Try https://{$TRACKER_HOST}" 200
-}
+# ── NO WILDCARD CERTIFICATE, AND THAT WAS MEASURED RATHER THAN ASSUMED ───────
+# A `*.{$DOMAIN}` site was added here 2026-08-29 and REVERTED the same evening.
+# The goal was worth having: with one exact certificate per site, all six private
+# hostnames are enumerable through public certificate-transparency logs, and a
+# reflash re-issues all six against Let's Encrypt's 5-duplicates-per-168h limit —
+# which this repo already flags as a real constraint on lab runs.
+#
+# IT DID NOT WORK, and the failure is worth recording so nobody re-attempts it
+# the same way. Caddy 2.11.4 will SERVE a wildcard for a covered subdomain — every
+# site here was measured serving `CN=*.{$DOMAIN}` — but it goes on MANAGING every
+# exact name that has its own site block. The admin API showed all seven subjects
+# under one automation policy, so a fresh box would obtain SEVEN certificates
+# rather than two: strictly worse than the six it replaced, for no benefit.
+# `prefer_wildcard` does not exist in this version — tried as a global option, a
+# `tls` subdirective and an `auto_https` argument; all three are rejected.
+#
+# THE ONLY ARRANGEMENT THAT ACTUALLY GETS TWO is one `*.{$DOMAIN}` site block
+# with `@host` matchers replacing the per-name blocks — which moves the routing
+# of every guarded site, the oauth2-proxy handoff and the host:port kiosk site in
+# a single edit to the most security-critical file on the box. Not worth doing
+# immediately before an image freeze; recorded as a candidate for when the
+# routing is being touched anyway, or for a Caddy version that prefers wildcards
+# at the management layer and not just the serving one.
+
+# ── NO APEX SITE (removed 2026-10-15) ─────────────────────────────────────────
+# The bare domain is the EXTERNAL website. Technitium no longer answers it with
+# this box (it resolves publicly through the forwarder zone), so a site here
+# would never be reached and would only keep renewing an unused certificate.

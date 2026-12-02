@@ -1,0 +1,128 @@
+# Open items (OI-###) — the operator DECISION registry, TOML carrier.
+#
+# ONE TABLE PER ROW, id-keyed with the prefix retained and the key BARE:
+# `[open_item.OI-1]`. An EMPTY CELL IS AN ABSENT KEY — omit a key rather than
+# setting it to "". A duplicate id is a parse error, which is the carrier doing
+# what a check used to (the reader is scripts/spine_carrier.py).
+#
+# THE `-000` ROW BELOW IS THE SCHEMA. There is no header line to declare a
+# column, so this example row is the only place the vocabulary is written down:
+# it sets EVERY key a new row authors, with the guidance for each as its value
+# (the historical `wi_refs` below is not one).
+# Delete it on the first real entry.
+#
+# `status` leaves `pending` when the ruling lands in docs/log.md's Decisions
+# log; `scripts/gen_open_items.py` renders every pending row a queued or
+# claimed work item cites into the generated docs/open-items.html the operator
+# actually reads.
+#
+# WHAT A RULING ASKED FOR STAYS FINDABLE. Ruling an item takes it off
+# docs/open-items.html, so its action must live where a reader can find it:
+# a work item, open or complete, whose text names the item; or a later open
+# item (one with a higher number) that names it and is `pending`, or `ruled`
+# and itself carried. A follow-up item names the item it continues, so that
+# link is read rather than guessed. Where neither exists, because the ruling was carried out in
+# its own commit or asked for no change, the optional `follow_up` cell says
+# so: what carried the ruling out (a commit, a log entry), or `none — <why>`.
+# `scripts/gen_open_items.py --ruled-cover` reports, warn-only, each `ruled`
+# item that has none of the three.
+#
+# A REPOSITORY CARRYING ONLY THE LIGHT SPINE (its stakeholder needs and this
+# registry, with no work-item registry) has no work item to record that what
+# a ruling asked for was done. There an item may move on from `ruled` to
+# `implemented` once that work is done, so the registry still says which
+# items are closed. A repository on the full spine records completion on its
+# work items and never uses the value. The kit's readers treat every status
+# other than `pending` as settled, so `implemented` changes nothing they do
+# but one: the report above judges only `ruled` items, so it stops asking
+# where the item's work went.
+# The kit does not yet ship a light-spine variant: the placeholder rule below
+# still assumes a work-item registry, so its checks report each pending item
+# in such a repository as an error.
+#
+# WORK ITEMS POINT TO OPEN ITEMS, NEVER THE REVERSE. What an item is, and when
+# one is filed, is process.md §5, "Open items". The held work item
+# cites it in its own `needs` (`needs = ["OI-7"]`) and reads
+# `blocked` until the item is ruled; an open item carries no work-item
+# pointer. Older registries may still carry a `wi_refs` cell on rows filed
+# before this changed: it is history, preserved as written, and nothing reads
+# it. New rows carry none.
+#
+# FILE EVERY OPEN ITEM WITH ITS PLACEHOLDER. A pending item no queued or claimed
+# work item cites never reaches the operator's queue, so the checker reports it as
+# an error. A claimed row citing the item, for a step its Done-when names, needs
+# no placeholder beside it; any other item gets a queued one.
+# The placeholder may hold nothing but its item: a `title`, a `safety_class`,
+# `needs = ["OI-7"]` and `specref = "docs/requirements/open-items.toml#OI-7"`.
+#
+# RULING AN ITEM UPDATES THE ROWS THAT CITE IT, IN THE SAME COMMIT. Set
+# `status` away from `pending` and, in that commit, write each citing row's
+# Done-when with the decided criteria citing the item (even a gate on a
+# person's act gets one, e.g. "OI-7 ruled 2026-01-02: the re-sync was
+# performed"), point its `specref` at a real spec, and move `title`,
+# `buildtier`, `sr_refs` or `safety_class` where the ruling changes them — or
+# close the row. The commit-time check refuses a ruling that leaves a citing
+# row's Done-when untouched. A claimed citer's Done-when already names the
+# step: the ruling commit ticks that item and adds no evidence there. The rule's
+# home is the work-item format's readiness contract (IF-054) and this
+# registry's (IF-073).
+#
+# WRITE FOR A RULER, NOT FOR THE RECORD. These cells are read by an operator
+# deciding, usually several at a sitting, and a brief that buries its question
+# under its history costs the ruling it was written to get. The renderer
+# supports three BLOCK forms — a blank line starts a paragraph, `- ` a bullet,
+# `### ` a sub-heading — plus inline `code`, **bold** and [links](target). Use
+# them; a cell written as one long paragraph arrives as a wall.
+#
+#   one_line       ONE sentence, <= ~35 words: the decision + the recommended
+#                  option + the deciding reason. No history, no measurements.
+#   decision       The unresolved question first, then ONLY the facts needed to
+#                  rule it. Open with <= ~60 words. BULLET measurements,
+#                  affected artifacts and separately-ruleable sub-questions.
+#                  `###` only when the item has genuinely independent parts.
+#   blast_radius   What choosing, deferring and REVERSING each cost. Bullet the
+#                  distinct classes (migration, re-acceptance, downstream,
+#                  compatibility). Do not restate `decision`'s evidence.
+#   options        One bullet per option: the choice, then `FOR:` and
+#                  `AGAINST:`, one or two decisive points each — not a debate.
+#   recommendation Name the option in the FIRST sentence. Then <= 3 bullets:
+#                  the deciding reason, any required guard, the sequencing.
+#
+# WHAT DOES NOT BELONG IN A BRIEF: how the item came to be filed; which review
+# found what; defects already fixed; the implementation design (that is the
+# WI's job); and rebuttals of objections nobody has raised. History goes to
+# docs/log.md. A paragraph over ~80 words, or a sentence with more than three
+# clauses, is a signal to split — not a style preference: a ruler who has to
+# re-read a cell to find the question is being taxed for the author's
+# convenience.
+[open_item.OI-000]
+title = "Example row - the shape of an operator decision brief"
+status = "pending"
+raised = "2026-01-01"
+one_line = """ONE sentence the status surface projects: what is being decided, the recommended option, and the deciding reason - no history, no measurements"""
+decision = """The unresolved question in one short paragraph, then only the facts needed to rule it.
+
+Bullet what is countable rather than narrating it:
+
+- a measurement, with its date and what it was taken against;
+- an artifact the ruling touches;
+- a sub-question that could be ruled separately.
+
+Use a `###` sub-heading only when the item has genuinely independent parts."""
+blast_radius = """What choosing, deferring and REVERSING each cost - the honest cost, not the optimistic one. Bullet the distinct classes rather than running them together:
+
+- migration: what has to be rewritten, and how much of it;
+- re-acceptance: whether accepted text moves, which opens a window;
+- downstream: what an adopting repo has to do;
+- reversal: what it costs to undo this later."""
+options = """- (a) THE CHOICE, named in a few words. FOR: its one or two decisive advantages. AGAINST: the honest cost, including the case where it is simply wrong.
+- (b) THE NEXT CHOICE. FOR: ... AGAINST: ...
+- (c) ... - keep each to its decisive points; a brief is not the place to hold both sides of a debate."""
+recommendation = """Name the option in the FIRST sentence, then at most three bullets:
+
+- the deciding reason - the one fact that makes this option right;
+- any guard the ruling needs to be safe;
+- the sequencing: what this must precede or follow, and why."""
+ruled_date = """the date the ruling landed (ISO), set together with status leaving `pending` — absent while the item is open."""
+ruling_ref = """where the ruling is recorded — the docs/log.md Decisions anchor, or the design doc section that carries it. Absent while the item is open."""
+follow_up = """set on a ruled item only when no work item and no later open item carries what the ruling asked for: what carried it out (a commit, a log entry), or `none — <why>` when the ruling asked for no change. Absent otherwise, and absent while the item is open."""

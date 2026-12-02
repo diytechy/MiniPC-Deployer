@@ -16,8 +16,10 @@
 #   caddy       ACME public certs -> local_certs internal CA (Caddyfile.sim);
 #                                 gains network aliases so the client resolves
 #                                 the vhost names to Caddy
-#   ddns        real Cloudflare -> DISABLED (profile sim-disabled): zero calls
-#   aux (kuma/dozzle) LAN_IP binds -> DISABLED (out of V1 gate scope)
+#   ddns        retired 2026-10-15 in the real stack, so nothing to disable
+#   aux (kuma/dozzle) -> DISABLED (out of V1 gate scope)
+#   admin-auth  htpasswd materialised by firstboot -> the committed fixture
+#                 sim/admin-auth/htpasswd.sim (simadmin / simpass)
 #   + dex        NEW sim-only mock OIDC provider (2 static users)
 #   + simclient  NEW sim-only probe box (dig/curl/jq) the gate execs into
 
@@ -60,6 +62,16 @@ services:
     volumes: !override
       - ../sim/oauth2-proxy/authenticated-emails.sim.txt:/etc/oauth2-proxy/authenticated-emails.txt:ro
 
+  # ── admin-auth: the admin portal's one login, with a committed fixture ───────
+  # Every flag and the image are the REAL service's (base file). One delta only:
+  # the credential: on the box firstboot writes admin-auth/htpasswd from .env; the
+  # sim mounts a fictional bcrypt of "simpass" for `simadmin` (the same fixture
+  # hash the old basic_auth sites used).
+  admin-auth:
+    volumes: !override
+      - ../sim/admin-auth/htpasswd.sim:/etc/admin-auth/htpasswd:ro
+      - ./admin-auth/templates:/etc/admin-auth/templates:ro
+
   # ── Caddy: internal CA + vhost aliases so the client resolves them to Caddy ──
   caddy:
     # The real stack publishes the wall kiosk port bound to LAN_IP; that address
@@ -82,6 +94,10 @@ services:
           - ${ACTUAL_SUBDOMAIN}.${DOMAIN}
           - dns.${DOMAIN}
           - ${DOMAIN}
+          # the admin portal (Caddyfile.sim): sign-in host + two gated sites
+          - admin.${DOMAIN}
+          - actual.admin.${DOMAIN}
+          - dns.admin.${DOMAIN}
       # Second leg on the fixed-subnet network, so the gate can dial Caddy from a
       # KNOWN source address (see the simlan network comment at the bottom).
       simlan:
@@ -141,8 +157,6 @@ services:
         ipv4_address: ${PANEL_IP}
 
   # ── Neutralized in the sim ──────────────────────────────────────────────────
-  ddns:
-    profiles: ["sim-disabled"]
   uptime-kuma:
     profiles: ["sim-disabled"]
   dozzle:

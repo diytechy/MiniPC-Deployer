@@ -1,16 +1,26 @@
 #!/bin/sh
 # Pre-commit hook — the agent-neutral *process floor*.
 #
+# Component: CMP-007
+#
+# Contracts: IF-134 — the seam this hook declares (process.md §8; row of record
+# in docs/requirements/interfaces.toml).
+# Contract IF-134: git invokes this hook at commit time with no arguments; exit 0
+#     admits the staged write into governed state, any nonzero exit refuses the
+#     commit, and the failing check is named on stderr. `git commit --no-verify`
+#     skips the invocation entirely, so this seam admits only the writes a
+#     session routes through git's own floor.
+#
 # Runs only the fast, always-valid kit checks so a stale code map, a duplicated
 # or malformed requirement id, or unformatted code never lands in a commit —
 # regardless of which agent (or human) made it. Enforcement lives here (git) and
 # in CI, not in any one agent's hook config, so it holds for Claude, Gemini,
 # Codex, and bare git alike.
 #
-# This is the universal *floor*; the full gate bar (placeholder rejection, schema
-# checks, tests, coverage) is gate-scoped and lives in check.py / CI. Those
+# This is the universal *floor*; the full gate checks (placeholder rejection, schema
+# checks, tests, coverage) are gate-scoped and live in check.py / CI. Those
 # heavier checks are deliberately NOT here: they would block legitimate
-# early-stage (G0/G1) commits. See process.md §7 (process vs product checks).
+# early-stage (stage 0/1) commits. See process.md §7 (process vs product checks).
 #
 # Enable:  git config core.hooksPath .githooks   (setup.sh / setup.ps1 do this)
 # Disable: git config --unset core.hooksPath
@@ -19,64 +29,308 @@
 # bundled sh, so this same file works on Windows, Linux, and macOS.
 set -e
 
-# Find a Python 3 interpreter the same way setup.sh does (python3 then python).
-# Probe by *running* the candidate, not just finding it: on Windows, `python3`
-# often resolves to the Microsoft Store app-execution alias, which exists on
-# PATH but exits nonzero when Python isn't installed through it — existence
-# alone would wedge every commit on such machines.
-PY=""
-for cand in python3 python; do
-  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "" >/dev/null 2>&1; then
-    PY="$cand"; break
-  fi
-done
-if [ -z "$PY" ]; then
-  echo "pre-commit: Python 3 not found on PATH; skipping process checks." >&2
-  exit 0
-fi
+# Locate the repo root. `git rev-parse --show-toplevel` is authoritative and works
+# regardless of where this hook file physically lives — so a repo whose harness is
+# elsewhere can DELEGATE to this one shipped hook (see KIT_SCRIPTS_DIR below,
+# IMPROVEMENT_PLAN.md WI-1.42). Fall back to the hook's own location (.githooks/../)
+# if rev-parse is unavailable.
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-# Locate the scripts directory relative to the repo root rather than using a
-# bare "scripts/" cwd-relative string. NTFS is case-preserving: a repo whose
-# existing directory is "Scripts/" keeps that name, and bare "scripts/" fails
-# on case-sensitive Linux CI even though Windows never notices. Resolve from
-# the hook's own location (.githooks/../) and accept either casing.
-REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPTS_DIR=""
-for sd in scripts Scripts; do
-  if [ -d "$REPO_ROOT/$sd" ]; then
-    SCRIPTS_DIR="$REPO_ROOT/$sd"; break
-  fi
-done
-if [ -z "$SCRIPTS_DIR" ]; then
-  echo "pre-commit: cannot find scripts/ dir under $REPO_ROOT; skipping process checks." >&2
-  exit 0
-fi
+# Identity is no longer pinned by a repo file — the author-identity check is now
+# the privacy-layer step 3a below (Python, via check_privacy.py --author), run
+# only when docs/privacy-check is `true`. See process-options.md "Commit
+# identity & privacy". Since WI-880 a machine with no Python 3.11+ cannot
+# commit through this hook at all (the interpreter step below refuses), so the
+# check holds wherever the hook runs.
 
-# 1. Code map must be fresh — protects the GENERATED regions from hand-edits and
-#    catches a map that has drifted from the source.
-#    EDIT FOR A NON-PYTHON STACK: this line drives the *Python* generator. A
-#    PowerShell repo swaps it for the reference port (ship it as
-#    scripts/gen_arch_map.ps1; the kit provides scripts/gen_arch_map.reference.ps1):
-#        pwsh -NoProfile -File scripts/gen_arch_map.ps1 -Check
-#    Any generator that fills the same marker block works — the block is the whole
-#    contract (ADOPTING.md §3). Drop this step only if you also drop the arch-map.
-"$PY" "$SCRIPTS_DIR/gen_arch_map.py" --check
+# The hook as a whole is never skipped: a missing interpreter refuses
+# (WI-880), and so does a missing kit scripts dir (WI-926), whatever the
+# privacy policy says. A single step may still report SKIP or "nothing to
+# check" when it does not apply (format with no formatter installed, step 4,
+# prints SKIP by name). A repo whose harness lives elsewhere sets
+# KIT_SCRIPTS_DIR (relative to the repo root, or absolute) so this one shipped
+# hook fits ANY layout, e.g. the kit's own meta-repo, where .githooks/pre-commit
+# is a two-line wrapper that sets the var and delegates here (WI-1.42); the
+# probe below resolves it. A MIXED config (both policy homes live), or a policy
+# file that cannot be read or parsed, refuses outright rather than picking a
+# reading: "which file wins" is not a question a privacy gate should have an
+# opinion about.
 
-# 2. Traceability *integrity*: no duplicate / malformed ids — wrong at any
-#    stage, so safe to enforce on every commit. Deliberately NOT the full
-#    --strict orphan check: orphans are a G2+ gate criterion (a mid-G1 registry
-#    legitimately holds SRs with no LLR/TC yet), and --no-placeholders is
-#    likewise gate-scoped in check.py. The floor must never block a legitimate
-#    early-stage commit.
-"$PY" "$SCRIPTS_DIR/trace.py" --strict-integrity
+# The ONE interpreter every step below runs on, resolved once, here, by the
+# probe all three kit hooks share (hooks/kit-python.sh, shipped beside this
+# hook; WI-880). With no Python 3.11+ it refuses, naming dev-setup's install.
+# Then the probe's kit_policy resolves the kit scripts dir (SCRIPTS_DIR) and
+# makes the hooks' one policy read, refusing a mixed or unreadable policy.
+. "$(dirname "$0")/kit-python.sh"
+kit_python pre-commit commit || exit 1
+kit_policy pre-commit commit || exit 1
 
-# 3. Format check on staged Python files — product tooling, so run it only if
-#    ruff is importable by this interpreter (matching check.py's detection); skip
-#    silently otherwise, so a non-Python or not-yet-set-up repo can still commit.
-if "$PY" -c "import importlib.util as u, sys; sys.exit(0 if u.find_spec('ruff') else 1)" >/dev/null 2>&1; then
-  staged=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null | grep '\.py$' || true)
-  if [ -n "$staged" ]; then
-    # shellcheck disable=SC2086  # word-splitting is intended: one arg per file.
-    "$PY" -m ruff format --check $staged
+# 1. The batched freshness/integrity floor — ONE interpreter spawn running the
+#    independent floor checks concurrently (`check.py --run-steps`), where this
+#    hook once chained a separate `--run-step`/script call per check. Faster on every
+#    commit, and it reports EVERY stale artifact in one pass (the old `set -e`
+#    chain stopped at the first, hiding the rest until the next attempt). The
+#    delegation keeps each step honoring the declared docs/stack.ini profile
+#    (Finance-Auditor re-sync field report, WI-1.26). The steps (the arch-map
+#    committed-map step retired at WI-455 — the module map derives live from
+#    the source AST):
+#      - okf             knowledge bundle fresh: a registry edit stales docs/okf/
+#                        exactly like the dashboard; vacuous for a non-adopter,
+#                        [checks] okf_export = false silences.
+#      - trajectory-map  PROJECT_STATE.html fresh: reads all four spine
+#                        registries + the README vision tag + the okf bundle
+#                        (WI-070), so an ordinary requirement edit stales it,
+#                        and CI-only checking makes that a push-long feedback
+#                        loop (THREAD_52_REVIEW.md F2). The floor rule, stated
+#                        once here: a generated artifact's freshness check joins
+#                        this hook when regenerating is one stdlib command and
+#                        the step is vacuous for a non-adopter; checks needing
+#                        the product toolchain or gate context (tests, perf,
+#                        flows) stay in check.py / CI.
+#      - acceptance-fresh    the re-acceptance brief fresh against the registry it
+#                        summarizes (WI-325). It self-stamps its baseline, so the
+#                        compare uses the one the FILE declares, never a re-derived
+#                        one. Doubly self-arming: silent with no brief, and silent
+#                        once the window is closed. Here rather than only at the
+#                        gate because a stale brief is read by an OPERATOR about to
+#                        accept, and the sitting can happen between gate runs.
+#      - status-map      docs/status.md's GENERATED STATUS block fresh (WI-202):
+#                        the derived snapshot (spine + derived gate + open-items
+#                        one-liners) regenerates + byte-compares like trajectory-map,
+#                        so a registry / open-items / gate edit that stales it blocks
+#                        HERE, not first in CI. It is the freshness successor to the
+#                        WI-200 forward-only token guard (which stands down once the
+#                        marker is present). Vacuous when status.md has no marker
+#                        pair, so a non-adopter pays nothing.
+#      - trajectory      the status.md <-> work-items.csv SSOT floor, WARN-FIRST
+#                        at gate=all: only R-A (Deliverable non-empty iff done)
+#                        is a hard ERROR here — a commit is the agent handoff
+#                        point, so an incoherent WI state launches the next
+#                        session wrong; R-B…R-E warn at commit, gate at DevStg-Tests+.
+#      - registry-integrity  trace.py --strict-integrity: no duplicate/malformed
+#                        ids — wrong at any stage. Deliberately NOT the full
+#                        --strict orphan check: orphans are a DevStg-Tests+ gate criterion
+#                        (a mid-DevStg-Reqs registry legitimately has SRs with no LLR/TC
+#                        yet); the floor must never block an early-stage commit.
+#      - derived-stage   docs/stage is GENERATED from artifact states by
+#                        derive_stage.py; --check fails if an accept/reopen moved
+#                        the derived rung, or any declared derivation input, but
+#                        the recorded file did not. Its predecessor `derived-gate`
+#                        retired with `docs/gate` and the three-value bar axis.
+#                        Regenerate with `python scripts/derive_stage.py`.
+#      - skills-sync     per-agent skill copies byte-match the ONE neutral
+#                        source; one-command fix (bootstrap.py --sync); a no-op
+#                        where the kit-only generator isn't beside check.py.
+#      - skills-index    skills/INDEX.csv still matches the SKILL.md frontmatter
+#                        (WI-427). A DIFFERENT property from skills-sync above:
+#                        that one compares hand-authored copies to hand-authored
+#                        source and never reads the index. The fix is one stdlib
+#                        command (`gen_skills_index.py`) and the branch that
+#                        edited the SKILL.md is the only one that can run it —
+#                        which is exactly the floor rule stated at trajectory-map.
+#      - prompt-catalog  prompts/CATALOG.md still matches the shipped templates
+#                        (WI-427). It is the join key from a session log's
+#                        `# prompt-sha:` back to the template that produced it,
+#                        so a stale one misleads whoever is debugging a session —
+#                        and a template edit is precisely a COMMIT. Fix:
+#                        `gen_prompt_catalog.py`. Both steps are no-ops where the
+#                        kit-only generator isn't beside check.py, so a
+#                        non-adopter pays nothing.
+#      - acceptance-immutable  refuses a STAGED change (other than a brand-new add)
+#                        to an existing docs/ratify/<date>-*.md (WI-503): a
+#                        dated re-acceptance brief is the record of what an
+#                        operator was shown at a sitting, and rewriting it in
+#                        place is the defect the CURRENT.md/dated split fixes.
+#                        Mint a new one with `trace.py --mint-acceptance-brief
+#                        SLUG`; regenerate the live surface at
+#                        docs/ratify/CURRENT.md. Fail-closed, no warn mode.
+#      - staged-divergence  the one step here that is NOT a freshness check, and
+#                        it exists because every step above reads the WORKING
+#                        TREE: it asks which declared generated artifact is
+#                        modified on disk but absent from the INDEX, i.e. which
+#                        one you regenerated and did not `git add`. Without it a
+#                        regenerate-and-forget commit honestly passes and
+#                        lands stale (measured: 3b8d306d). IT BLOCKS since the
+#                        WI-498 close: OI-31 ruled option (b) warn-first and
+#                        promoted "once it has run clean for a program", and
+#                        that is the promotion — so a regenerated-but-unstaged
+#                        artifact REFUSES the commit rather than warning past
+#                        it. Fix by staging the regenerated files (or reverting
+#                        them). It does NOT catch an artifact staged
+#                        while stale, which needs the gates themselves to read
+#                        the staged tree (OI-31 option (a), the destination).
+#                        Skips cleanly with no git and outside a checkout.
+#      - held-status     not a freshness check either, and it reads the index
+#                        (SR-208), under the dial committed at HEAD. A squash
+#                        landing is judged by its lane commits, marked or not:
+#                        a held-rung row's acceptance lands from a lane only as a
+#                        CLARITY re-acceptance bound to its judged text. A
+#                        commit made under the loop marker outside a claimed
+#                        lane may not move a held status or make a held
+#                        acceptance claim; a merge in progress is judged only for
+#                        a status neither side carried. A marked commit inside
+#                        a lane, and an unmarked plain trunk commit, pass here.
+#                        The merge slot judges every lane commit whether or not
+#                        this hook ran, since hooks are opt-in.
+#      - reserved-ids    reads the index too (SR-174): a squash in progress is a
+#                        landing, so the staged tree may add only the
+#                        registry ids the id carrier's records reserve for the
+#                        squashed lane's claimed work item, and its watermark
+#                        must hold the fold of the carrier's tip; refused, run
+#                        `trace.py --fold-ids` and `git add docs/id-watermark`.
+#                        Every other commit passes. The merge slot asks the
+#                        same landing check of a branch.
+#      - ruling-sync     reads the index too (WI-790, OI-102 Q3): a commit that
+#                        takes an open item out of `pending` must update the
+#                        Done-when of every row open at HEAD whose `needs`
+#                        cites it, or close or remove that row. Every
+#                        committer, no dial. The merge slot asks the same of
+#                        each lane commit against its first parent.
+#      - text-then-act   reads the index too (WI-806, OI-101 Q2): a commit that
+#                        writes docs/archive/last_accepted/ changes no spine
+#                        cell but Status and adds or removes no row, so the
+#                        text is committed first and the act second. Every
+#                        committer, a direct trunk commit included; a squash
+#                        landing passes when each commit it squashes does. The
+#                        merge slot asks the same of each lane commit.
+#      - parent-first    reads the index too (WI-850): a commit that leaves an
+#                        accepted spine row under a cited parent that is not
+#                        accepted, where it moved either row's status, is
+#                        refused (against HEAD, and MERGE_HEAD during a
+#                        merge). Every committer; the first commit is not
+#                        judged. The merge slot asks the same of each lane
+#                        commit, and `trace.py --strict-integrity` reports a
+#                        standing case.
+#      - done-when-blessed  reads the index too (WI-841, WI-921, WI-925): it
+#                        refuses a staged close whose changed Done-when no
+#                        recorded verdict or operator ruling in the index binds,
+#                        and a trunk commit that changes a claim copy's
+#                        Done-when unblessed. A read it cannot complete (the
+#                        index delta, the current branch) holds, naming why.
+#                        A lane's commit that edits its own Done-when is
+#                        never refused, and a claim copy rewritten only by
+#                        the inbound relink of a spec move in the same commit
+#                        is not a change. The merge slot asks the same of the
+#                        branch. THE PROMISE: over the supported routes onto
+#                        trunk (an ordinary commit, the squash landing, a
+#                        hand close), a trunk commit is judged against its
+#                        parent, on the declared trunk (docs/process.toml
+#                        [policies] trunk), in any worktree. THE RESIDUE,
+#                        stated once here under PROCESS.md section 6's threat
+#                        model. Seven routes fail open:
+#                          1. an amend of a trunk commit is judged against
+#                             the commit it replaces;
+#                          2. a cherry-pick, a revert or a rebase onto trunk
+#                             runs no pre-commit hook;
+#                          3. a plain `git merge` of a lane that makes a
+#                             merge commit runs no pre-commit hook (the
+#                             merge slot judges its own merge before it
+#                             merges);
+#                          4. a hand fast-forward of trunk makes no commit;
+#                          5. if git fails mid-commit when the step asks
+#                             whether it is in a work tree, the step reads
+#                             "off a work tree" and judges nothing;
+#                          6. the merge-time mint skips, without a word, a
+#                             closed spec it cannot read or parse, which
+#                             needs a forbidden hand act on trunk;
+#                          7. on a detached HEAD, a Done-when change that
+#                             closes nothing is not judged.
+#                        The landing sweep's mint flags an uncovered
+#                        Done-when change after the fact. Two shapes fail
+#                        closed:
+#                          1. no route returns a claimed spec to the queue,
+#                             so a hand return or re-cut of a claim copy on
+#                             trunk is held, and no blessing releases it;
+#                          2. a spec move's relink that reaches a claim copy
+#                             outside the same commit reads as a change: an
+#                             existing lane's merge slot is held once another
+#                             row's landing relinks trunk's copy, and so is a
+#                             build hold read against the claim commit after
+#                             the lane takes that copy in; at the row's own
+#                             close the mint asks for the done-when
+#                             adjudication. A claim's own relink is one more
+#                             source: the claim commits through plumbing, so
+#                             no hook judges the claim copy it rewrites (only
+#                             the ritual's byte-exact relink, which the
+#                             exemption above, reading only a close's move,
+#                             would not pass), and its later reach is held as
+#                             above. An operator ruling releases each.
+#      - plan-gate       reads the index too (WI-913): in a lane whose claimed
+#                        row declares `planmode = "single"`, a commit carrying
+#                        build output is refused until a pass record under
+#                        docs/plans/<WI>/ binds the row's plan and Done-when,
+#                        and a commit writing a pass record is checked against
+#                        its parent. On trunk, a `git merge --squash` landing
+#                        is judged by each lane commit it carries; trunk's own
+#                        commits, and a lane with no such row, are never
+#                        judged. The shapes no landing recipe makes are listed
+#                        in IF-295's contract, in plan_gate.py. The merge slot
+#                        asks the same of each lane commit.
+#      - adoption-record reads the index too (WI-969): only the machinery's
+#                        adjudication close writes a disposition's `adopted`
+#                        record, so a staged record change, or a spec whose
+#                        Dispositions adopt a successor moved into complete/
+#                        without its record, is refused (the close commits
+#                        with this hook skipped). On a `git merge --squash`
+#                        landing whose lane tip contains HEAD, each lane
+#                        commit it carries is judged as the merge slot judges
+#                        it, and a staged spec equal to the tip's own is
+#                        carried. The merge slot asks the same of each lane
+#                        commit.
+#    When a step reports STALE, regenerate in dependency order — okf ->
+#    trajectory (the dashboard consumes the bundle); the gate marker via
+#    spine_rules.py and the stage marker via derive_stage.py, then the status
+#    snapshot via `gen_trajectory.py --status`
+#    (it reads the fresh gate), then the operator surface via `gen_open_items.py`
+#    — then STAGE THE REGENERATED FILES (`git add`) and re-commit. Staging is
+#    not a formality: these steps compare the tree ON DISK, so regenerating
+#    without staging makes them pass over a commit that still carries the
+#    stale bytes — the staged-divergence step above reports exactly that.
+#    The two kit-only index/catalogue steps stand alone: each regenerates with
+#    its own single command and feeds nothing else.
+"$PY" "$SCRIPTS_DIR/check.py" --path-triggered
+"$PY" "$SCRIPTS_DIR/check.py" --run-steps okf,trajectory-map,status-map,open-items,component-view,cli-reference,interface-reference,trajectory,registry-integrity,derived-stage,skills-sync,skills-index,prompt-catalog,verdict-rollup,acceptance-fresh,acceptance-immutable,staged-divergence,held-status,reserved-ids,ruling-sync,text-then-act,parent-first,done-when-blessed,plan-gate,adoption-record
+
+# 2. No-validation-delta warn (warn-first, never blocks): when this commit
+#    closes a WI that is a follow-up on an SR a previously-done WI already
+#    delivered, yet touches neither the TC registry nor a test file, the fix
+#    landed in the code but not the validation chain — so the same failure can
+#    recur. Reads the staged diff (git is available in the hook context); a
+#    silent no-op outside a git checkout and when the registry is untouched.
+"$PY" "$SCRIPTS_DIR/check_trajectory.py" --root "$REPO_ROOT" --staged || true
+
+# 3. Secrets + privacy lint. The always-on SECRETS FLOOR (private-key headers,
+#    key/token shapes) runs in EVERY repo — the security net an ordinary
+#    project gets too; opt out with the one word `off` in docs/secrets-scan. The
+#    PRIVACY layer (author identity, home-dir paths carrying the OS username,
+#    non-exempt emails, the machine's global git identity) runs only when
+#    docs/privacy-check is `true`. The script decides which layers apply and
+#    exits 0 fast when both are off: zero cost. Deterministic floor only —
+#    judgment-layer review lives at the push boundary and in the sync scrub.
+#    3a. Author identity as a PRIVACY check — the commit author email must be in
+#        the exempt allowlist (a no-op when docs/privacy-check is off). Replaces
+#        the old commit-identity pin (integrity) with the privacy property.
+#    3b. Content scan of the staged diff.
+#    The commit *message* is scanned by the separate .githooks/commit-msg hook —
+#    pre-commit runs before the message exists, so it cannot see it here.
+"$PY" "$SCRIPTS_DIR/check_privacy.py" --root "$REPO_ROOT" --author
+"$PY" "$SCRIPTS_DIR/check_privacy.py" --root "$REPO_ROOT"
+
+# 4. Format check — the product formatter, sourced from the declared toolchain
+#    (docs/stack.ini) rather than restated here. When the profile exists,
+#    delegate to `check.py --run-step format`: check.py runs the profile's
+#    format command itself (no shell-quoting of the interpreter path), treats a
+#    missing tool as SKIP (exit 0, so a not-yet-set-up repo still commits), and
+#    fails only on a real format violation. When there's no profile, fall back
+#    to the historical staged-.py ruff check, run only if ruff is importable.
+if [ -f "$REPO_ROOT/docs/stack.ini" ]; then
+  "$PY" "$SCRIPTS_DIR/check.py" --run-step format
+else
+  if "$PY" -c "import importlib.util as u, sys; sys.exit(0 if u.find_spec('ruff') else 1)" >/dev/null 2>&1; then
+    staged=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null | grep '\.py$' || true)
+    if [ -n "$staged" ]; then
+      # shellcheck disable=SC2086  # word-splitting is intended: one arg per file.
+      "$PY" -m ruff format --check $staged
+    fi
   fi
 fi

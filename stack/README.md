@@ -1,5 +1,8 @@
 # AWOW AK41 always-on core — deploy stack
 
+Sure's dormant household-finance profile and source audit are documented in
+[sure/README.md](sure/README.md). Actual stays running until a later cutover.
+
 Zero-manual-config, always-on box image for the **AWOW AK41** (Celeron J4125,
 8 GB, x86). Flash a USB → boot the hub → the whole stack comes up on its own.
 Migrated from `life-tracker/deploy/` (WI-10.1); NagLight is now the source of the
@@ -10,19 +13,28 @@ Services (all health-checked, all `restart: unless-stopped`):
 - **Technitium DNS** — split-horizon LAN DNS + recursion + ad-blocklists; its
   HTTP API is the health/config surface.
 - **Caddy** — reverse proxy + automatic TLS (valid on the LAN via split-horizon).
-  `basic_auth` guards the single-user services (Actual, the DNS console) only.
+  Every management UI sits under `*.admin.<domain>` behind **one admin login**
+  (`admin-auth`, below); every site but the tracker and the game relay is
+  LAN + tunnel only (`@lan` gate, 403 default). See §8.
+- **admin-auth** — the admin portal's login: a second oauth2-proxy in password
+  mode, in front of Homepage, Uptime-Kuma, Dozzle, the Technitium console and
+  Actual. Its cookie is scoped to `.admin.<domain>`, so the tracker never sees it.
 - **oauth2-proxy** — Google sign-in in front of the tracker subdomain (D1/D2);
   forwards verified identity headers to the tracker container.
 - **tracker** — the **NagLight** web container (`naglight:local`), multi-user via
   trusted headers (D3).
-- **Actual Budget** — finances on its own subdomain, behind `basic_auth`.
-- **ddns** — Cloudflare dynamic-DNS updater (qmcgaw/ddns-updater): keeps the
-  apex + wildcard A records pointed at the home IP, checked every
-  `DDNS_PERIOD` (default 5m). Replaces the legacy DDNS-Cloudflare-PowerShell
+- **Actual Budget** — finances, at `actual.admin.<domain>` behind the admin
+  login (and its own server password).
+- **ddns** — RETIRED 2026-10-15 (the hub publishes no public record; a
+  `*.<domain>` wildcard at Cloudflare is a defect, verify-hub TC-H-I01). It
+  was qmcgaw/ddns-updater, keeping the apex + wildcard A records pointed at the
+  home IP every `DDNS_PERIOD`. It replaced the legacy DDNS-Cloudflare-PowerShell
   scripts on Mini-serv (WI-9 Q4). Needs a NEW scoped Cloudflare token — the
   old share token is rotation-flagged (see `.env.example`).
-- **Uptime-Kuma · Dozzle · (ntfy)** — auxiliary LAN-only observability
-  (WI-10.11); see §8.
+- **Uptime-Kuma · Dozzle · Homepage** — the admin portal's tools,
+  loopback-published and reached through Caddy (WI-10.11, ADMIN_PORTAL_PLAN);
+  see §8. **(ntfy)** — optional self-hosted push, a household app at
+  `ntfy.<domain>`.
 - **Finance-Auditor** — the daily finance audit pipeline (SR-014/IF-004):
   triggers Actual's bank sync, runs the audit rules, posts a de-identified
   status to the tracker. **Profile-gated** (`finance-auditor` in
@@ -34,7 +46,9 @@ Services (all health-checked, all `restart: unless-stopped`):
 - **Tier-2 opt-in catalog (SR-012)** — Immich / PhotoPrism, Jellyfin, Navidrome,
   Audiobookshelf, Vaultwarden, Home Assistant + Mosquitto, Syncthing,
   FreshRSS / Mealie / Homepage, diun — all behind compose **profiles**, OFF by
-  default and excluded from the baked ISO payload; see §9.
+  default; see §9. **What `COMPOSE_PROFILES` enables IS baked** into the ISO
+  payload (corrected 2026-08-07) — the boundary is the profile switch, not the
+  bake.
 
 This directory is the **image pipeline**. It is self-contained and committed with
 placeholders only — no secrets. Copy `.env.example` → `.env` and fill it in;
@@ -48,15 +62,24 @@ placeholders only — no secrets. Copy `.env.example` → `.env` and fill it in;
 stack/
   docker-compose.yml          the services, health-checked, restart:unless-stopped
   .env.example                every knob (domains, LAN IP, tokens, data-repo remote, image tags)
-  caddy/Caddyfile             reverse proxy; oauth2-proxy for tracker, basic_auth for actual/dns
+  caddy/Caddyfile             reverse proxy; oauth2-proxy for tracker, the admin login for *.admin.<domain>
+  caddy/fail2ban/             the jail that bans repeated wrong admin passwords (DOCKER-USER)
   oauth2-proxy/
     authenticated-emails.txt.example   allow-list template (real file gitignored)
+  admin-auth/
+    templates/sign_in.html    the admin sign-in page (password form, no dead provider button)
+    htpasswd.example          credential template; the real htpasswd is written by firstboot, gitignored
+  homepage/                   the admin landing page's config, mounted read-only (every file required)
+  dns-console/                the tcp/5380 fence that keeps Technitium's console to loopback + Caddy
+  cockpit/                    cockpit.socket drop-in: Cockpit on 127.0.0.1 only
   mosquitto/
     mosquitto.conf              MQTT broker config (tier-2 homeassistant/mosquitto profiles, §9)
   tracker/
+    tracker-defs-guard.sh     LIVE lane: deleted-definitions alarm (IF-036; firstboot installs it + its timer)
+    frame-freshness.sh        LIVE lane: picture-frame video freshness (IF-035; firstboot installs it + its timer)
     Dockerfile.deprecated     REFERENCE ONLY — NagLight owns the canonical build (WI-10.4)
     entrypoint.sh.deprecated  REFERENCE ONLY
-    README.md                 why these are deprecated + the local build step
+    README.md                 the two lanes, why the .deprecated files stay, the local build step
   provision/
     provision-technitium.sh   ZERO-TOUCH DNS: token + zone + split-horizon records + forwarders + blocklists (idempotent)
     healthcheck.sh            one-shot PASS/FAIL box check (Technitium API, dig, tracker, actual)
@@ -70,7 +93,7 @@ stack/
       user-data / meta-data     graphical autoinstall: cage kiosk, Wi-Fi, no Docker
       wall.env.example          the panel's knobs (seeded to /etc/wall-panel/wall.env)
       wall-firstboot.{service,sh}  hardware-quirk fixes, netplan, sleep timers, autologin
-      wall-wakeprep.{service,sh}   per-boot ACPI/USB wake enablement (does not persist)
+      wall-wakeprep.{service,sh}   per-boot USB wake OFF (does not persist)
       wall-sleep.sh + wall-{sleep,wake}.service   the D-W4 nightly window
       wall-kiosk.sh             cage + the shell app, with a visible failure screen
       netplan-wifi.yaml.template   rendered to /etc/netplan/60-wall-wifi.yaml (0600)
@@ -151,13 +174,14 @@ Fill in at minimum:
 | `DOMAIN` | your public apex (e.g. `example.tld`) |
 | `LAN_IP` | the hub's LAN IP — **give it a DHCP reservation** at this address |
 | `ACME_EMAIL` | email for Let's Encrypt |
-| `ACTUAL_BASICAUTH_HASH` / `DNS_BASICAUTH_HASH` | `docker run --rm caddy:2-alpine caddy hash-password --plaintext 'yourpass'` |
+| `ADMIN_AUTH_USER` / `ADMIN_AUTH_HASH` | the admin sign-in; the hash is `docker run --rm caddy:2-alpine caddy hash-password --plaintext 'yourpass'` (double every `$` in `.env`) |
+| `ADMIN_AUTH_COOKIE_SECRET` | `openssl rand -base64 32 \| tr -- '+/' '-_'` — a different value from the tracker's |
 | `TECHNITIUM_ADMIN_PASSWORD` | strong password (set on Technitium's first start) |
 | `OAUTH2_PROXY_CLIENT_ID` / `_SECRET` | from your Google OAuth client (**Owner manual step**, below) |
 | `OAUTH2_PROXY_COOKIE_SECRET` | `openssl rand -base64 32 \| tr -- '+/' '-_'` |
 | `OAUTH2_PROXY_ALLOWED_EMAILS` | comma-separated Google accounts permitted into the tracker |
 | `TRACKER_DATA_REMOTE` | git remote of your private **data** repo (single-user); blank for multi-user |
-| `CLOUDFLARE_ZONE_ID` / `CLOUDFLARE_API_TOKEN` | dynamic DNS (`ddns` service) — a **new** scoped token (Zone→DNS→Edit, this zone only); never reuse the old plaintext token that sat on the legacy Windows box's setup share |
+| `CLOUDFLARE_ZONE_ID` / `CLOUDFLARE_API_TOKEN` | Caddy's dns-01 certificate challenge (the `ddns` service that also read it was retired 2026-10-15) — a **new** scoped token (Zone→DNS→Edit, this zone only); never reuse the old plaintext token that sat on the legacy Windows box's setup share |
 | `BACKUP_DRIVE_DEVICES` / `BACKUP_DRIVE_STANDBY` | backup-drive spin-down (WI-10.10) — space-separated `/dev/disk/by-id/...` paths (never `sdX`, it renumbers); empty = no-op |
 
 > **This table lists the knobs that need YOUR values filled in.** For the full
@@ -168,12 +192,29 @@ Fill in at minimum:
 > knobs (`COMPOSE_PROFILES`, `MEDIA_ROOT`, `EXTRA_SUBDOMAINS`, per-service
 > pins/ports/passwords) live in the same file — see §9.
 
-**Filling these in today is a manual step.** The automated secret-handoff
-design in the sibling `Personal` repo's `SECRET_HANDOFF.md` was **ratified
-2026-07-25** but is **not built yet**, so hand-fill `.env` until it exists.
-Once built it extends the Owner's DPAPI credential pattern to materialize this
-file; path-shaped values (`MEDIA_ROOT`, the backup source/target table) come
-from `Personal\deploy\storage-map.md`, which is the pathing SSOT.
+> **Giving someone else tracker access, or taking it away.** The tracker is
+> multi-user (per-user data keyed by Google `sub`), so access is only the
+> allow-list:
+>
+> - **Grant:** append the address to `stack/oauth2-proxy/authenticated-emails.txt`.
+>   oauth2-proxy watches that file, so no restart is needed. Add it to
+>   `OAUTH2_PROXY_ALLOWED_EMAILS` as well, or a reimage drops it — the file is
+>   materialized from that key at first boot.
+> - **Edit the file in place** (`cat new > file`). It is a single-file bind mount,
+>   so replacing the inode leaves the container reading the old one.
+> - **Revoke:** the allow-list is checked at sign-in, not per request, and the
+>   cookie lasts 168 h with refresh disabled. Removing an address does not end a
+>   session already issued; rotating `OAUTH2_PROXY_COOKIE_SECRET` does, and signs
+>   everyone out.
+
+**For the Owner's box these are materialized, not hand-filled.** The
+secret-handoff design is `SECRET_HANDOFF.md` in the private HomeHub repo
+(**ratified 2026-07-25**, implemented 2026-07-29). It extends the Owner's DPAPI
+credential pattern: HomeHub `scripts/deploy/Materialize-Deploy.ps1` walks this
+repo's `*.example` templates and writes the filled file. Path-shaped values
+(`MEDIA_ROOT`, the backup source/target table) come from HomeHub
+`scripts/deploy/storage-map.md`, which is the pathing SSOT. Without that
+tooling, hand-fill `.env` from `.env.example`.
 
 ### OWNER MANUAL STEP — Google OAuth client (required for the tracker)
 
@@ -196,7 +237,8 @@ the OAuth client (needs the Owner's Google account — an agent cannot):
 
 Actual **owns the SimpleFIN relationship** (Finance-Auditor, when it lands,
 only *triggers* Actual's sync — it never talks to banks). After first
-bring-up: open `https://actual.<domain>`, set Actual's server password, then
+bring-up: open `https://actual.admin.<domain>`, sign in to the admin portal,
+set Actual's server password, then
 link SimpleFIN under its bank-sync settings. The credential is stored
 **server-side in the `actual_data` volume** — never in `.env`, never in git.
 It survives every container update and comes back from the SR-013 volume
@@ -283,7 +325,8 @@ bash provision/healthcheck.sh --env .env
 
 ```sh
 dig @<HOMEHUB_LAN_IP> tracker.<domain> +short          # expect the hub's LAN IP
-curl -s "http://<HOMEHUB_LAN_IP>:5380/api/dashboard/stats/get?token=<TOKEN>" | head
+# Technitium's API is fenced to loopback + Caddy (stack/dns-console/), so ask it ON the box:
+ssh hub@<HOMEHUB_LAN_IP> 'curl -s "http://127.0.0.1:5380/api/dashboard/stats/get?token=<TOKEN>" | head'
 bash provision/healthcheck.sh --env .env            # all-in-one from the box
 ```
 
@@ -332,32 +375,83 @@ a day or two, then pick the secondary DNS. Track:
 
 ---
 
-## 8. Auxiliary observability (LAN-only, WI-10.11)
+## 8. The admin portal — management UIs behind one login (WI-10.11, ADMIN_PORTAL_PLAN)
 
-Three optional management UIs, each **published bound to `LAN_IP` only** — they
-are reachable from the LAN but are **not** proxied through Caddy and **not**
-forwarded by the router. Do not add public Caddy sites for them.
+**The rule (P1, 2026-09-25):** a browser-only management UI publishes on
+`127.0.0.1` only and is reached through a Caddy site under `*.admin.<domain>`,
+behind **one** admin login. Every admin site is `@lan`-gated with a 403 default
+(P2) — that gate, not the router, keeps them off the internet. It replaced the
+old rule ("bind `LAN_IP`, do not add Caddy sites"), whose raw LAN ports were the
+weaker door: Dozzle's had no login at all.
 
-| Service | Default URL | Purpose |
+| Site | What | Its own login behind the admin one? |
 |---|---|---|
-| Uptime-Kuma | `http://<LAN_IP>:3001` | generic up-checks (can POST to NagLight `/api/feed`) |
-| Dozzle | `http://<LAN_IP>:8081` | live container log viewer (docker socket, read-only) |
-| ntfy | `http://<LAN_IP>:8090` | **optional** self-hosted push — opt-in |
+| `https://admin.<domain>` | the sign-in page, then **Homepage** (profile `homepage`) with a status dot per tool | no — the admin login is its only credential |
+| `https://kuma.admin.<domain>` | Uptime-Kuma | yes (D-A2) |
+| `https://logs.admin.<domain>` | Dozzle — live container logs | **no** — the admin login is its only credential |
+| `https://dns.admin.<domain>` | Technitium's console | yes |
+| `https://actual.admin.<domain>` | Actual Budget | yes (its server password) |
 
-ntfy is behind a compose **profile**, so it starts only when asked:
+- **One sign-in covers all five.** The cookie (`__Secure-homehub_admin`, 168h)
+  is scoped to `.admin.<domain>`, so the tracker and the game relay never
+  receive it. A wrong password is a 401 in Caddy's access log, which the
+  `caddy-guarded` fail2ban jail bans on.
+- **The old names** `actual.<domain>` and `dns.<domain>` redirect to the new
+  ones for one release, then go. A browser that cached a basic_auth credential
+  for the old name keeps replaying it; close those tabs.
+- **Kuma's push path** (`GET /api/push/<token>`) is the one route in the admin
+  zone that needs no sign-in: the wall panel's heartbeat cannot sign in. Make
+  the push token 32 characters when you create the monitor, and build Kuma's
+  monitors against **container names**, not the LAN IP.
+- **Every name needs its label in `EXTRA_SUBDOMAINS`** (`admin kuma.admin
+  logs.admin dns.admin actual.admin`), or split-horizon has no record for it.
 
-```sh
-docker compose --profile ntfy up -d
-```
+### When Caddy is the thing that is broken: the SSH fallback
 
-All ports are configurable in `.env` (`UPTIMEKUMA_PORT`, `DOZZLE_PORT`,
-`NTFY_PORT`); each has a healthcheck that has been **run against its pinned
-image** (2026-08-01). Do not "simplify" the Uptime-Kuma or Dozzle probes back
-into a `wget`/`CMD-SHELL` one-liner: kuma ships no `wget` and Dozzle is
-distroless (no shell at all), which is exactly why both sat permanently red
-until 2026-08-01. Each now runs the probe binary its own image provides — see
-`docs/status.md`, entry "2026-08-01". The WI-10.14 lesson generalises: check
-what a probe tool actually exists in the image before writing a healthcheck.
+Each tool is published on the hub's loopback, so an SSH tunnel reaches it with
+Caddy down. From the laptop (see REMOTE_MANAGEMENT.md for the key):
+
+| Service | Command | Then open |
+|---|---|---|
+| Dozzle | `ssh -L 8081:127.0.0.1:8081 hub@homehub` | `http://localhost:8081` |
+| Uptime-Kuma | `ssh -L 3001:127.0.0.1:3001 hub@homehub` | `http://localhost:3001` |
+| Technitium | `ssh -L 5380:127.0.0.1:5380 hub@homehub` | `http://localhost:5380` |
+| Homepage | `ssh -L 3002:127.0.0.1:3002 hub@homehub` | `http://localhost:3002` |
+| Actual | `ssh -L 5006:127.0.0.1:5006 hub@homehub` | `http://localhost:5006` |
+| Cockpit | `ssh -L 9090:127.0.0.1:9090 hub@homehub` | `https://localhost:9090` |
+
+Ports follow `DOZZLE_PORT`, `UPTIMEKUMA_PORT`, `HOMEPAGE_PORT` and `ACTUAL_PORT`
+in `.env`. Technitium's console answers on every interface (it is
+host-networked), so `stack/dns-console/` fences tcp/5380 to loopback and the
+pinned `admin` network — one REJECT per address family, above Tailscale's
+`ts-input` jump, re-asserted after every tailscaled start and every ~2 min, with
+an ntfy alert on drift. A failed fence does **not** stop Technitium (D-A5): it
+is the household resolver.
+
+A tailnet client reaches every published port with its **own** address, so
+Caddy's `@lan` gate admits it: `stack/tailscale/tailnet-keep-source.sh` keeps one
+mangle rule that stops tailscaled masquerading tailnet traffic into the docker
+bridges (SR-175; knob `TAILSCALE_KEEP_SOURCE_TO_DOCKER`, default true; IPv4 only).
+Its unit is installed by `setup-tailscale.sh`, and `--check-only` reports it.
+
+### Healthchecks
+
+Each tool's healthcheck has been **run against its pinned image** (2026-08-01).
+Do not "simplify" the Uptime-Kuma or Dozzle probes back into a
+`wget`/`CMD-SHELL` one-liner: kuma ships no `wget` and Dozzle is distroless (no
+shell at all), which is exactly why both sat permanently red until 2026-08-01.
+Each now runs the probe binary its own image provides — see `docs/status.md`,
+entry "2026-08-01". The WI-10.14 lesson generalises: check what a probe tool
+actually exists in the image before writing a healthcheck. `admin-auth` has no
+container healthcheck for the same reason as `oauth2-proxy` (distroless); if it
+is down, every gated site answers 502 — it fails closed.
+
+### ntfy and the household apps
+
+ntfy is optional and profile-gated (`ntfy` in `COMPOSE_PROFILES`). It is a
+household app, not an admin tool: like Immich, Jellyfin and Navidrome it gets a
+site **outside** the admin namespace with **no admin login** — their phone and
+TV apps cannot do a web sign-in (§9, Phase B).
 
 ---
 
@@ -370,17 +464,40 @@ explicitly enabled.
 
 | Profile | Service | Access (default) | Purpose |
 |---|---|---|---|
-| `immich` (+`immich-ml`) | Immich (+DB+Redis) | `http://<LAN_IP>:2283` | photo backup, Google-Photos-style; ML is a separate heavy profile — leave off on the J4125, or cap it with `IMMICH_ML_MEM_LIMIT` |
+| `immich` (+`immich-ml`) | Immich (+DB+Redis) | `https://photos.<domain>`; `http://<LAN_IP>:2283` until `IMMICH_BIND_IP=127.0.0.1` | photo backup, Google-Photos-style; ML is a separate heavy profile — leave off on the J4125, or cap it with `IMMICH_ML_MEM_LIMIT`. Reads a photo tree **read-only** at `/external/library` (`IMMICH_EXTERNAL_LIBRARY_DIR`, default `${MEDIA_ROOT}/photos`): register that path as an External Library in Immich's UI; names from MWG face-region sidecars arrive when Administration → Settings → Metadata → import faces is on, for sidecars present when a photo is first imported; a sidecar added or changed later needs Immich's "refresh metadata" job (a rescan only compares the photo's modification time) |
 | `photoprism` | PhotoPrism (+MariaDB) | `http://<LAN_IP>:2342` | photo library indexed in place (run at most ONE photo stack) |
-| `jellyfin` | Jellyfin | `http://<LAN_IP>:8096` | movies/TV; library path via `JELLYFIN_LIBRARY_DIR`; QSV `/dev/dri` wired up by firstboot when an iGPU is present |
-| `navidrome` | Navidrome | `http://<LAN_IP>:4533` | music, Subsonic API |
+| `jellyfin` | Jellyfin | `https://jellyfin.<domain>`; `http://<LAN_IP>:8096` until `JELLYFIN_BIND_IP=127.0.0.1` | movies/TV; library path via `JELLYFIN_LIBRARY_DIR`; QSV `/dev/dri` wired up by firstboot when an iGPU is present |
+| `navidrome` | Navidrome | `https://music.<domain>`; `http://<LAN_IP>:4533` until `NAVIDROME_BIND_IP=127.0.0.1` | music, Subsonic API |
+| `ntfy` | ntfy | `https://ntfy.<domain>`; `http://<LAN_IP>:8090` until `NTFY_BIND_IP=127.0.0.1` | self-hosted push; also where host-side alerts go (`HOMEHUB_ALERT_TOPIC`, through [`monitoring/homehub-alert.sh`](monitoring/README.md)) |
 | `audiobookshelf` | Audiobookshelf | `http://<LAN_IP>:13378` | podcasts + audiobooks |
 | `vaultwarden` | Vaultwarden | **Caddy site only** (HTTPS required) | Bitwarden-compatible passwords |
 | `homeassistant` | Home Assistant | `http://<LAN_IP>:8123` (host net) | home automation (container flavor — no add-on store) |
 | `mosquitto` | Mosquitto | `<LAN_IP>:1883` | MQTT bus for HA; config in `mosquitto/mosquitto.conf` |
 | `syncthing` | Syncthing | `http://<LAN_IP>:8384` | p2p file sync — feeds `MEDIA_ROOT` from phones/PCs |
-| `freshrss` / `mealie` / `homepage` | FreshRSS / Mealie / Homepage | LAN ports in `.env` | RSS · recipes · LAN dashboard |
+| `freshrss` / `mealie` | FreshRSS / Mealie | LAN ports in `.env` | RSS · recipes |
+| `homepage` | Homepage | `https://admin.<domain>` (§8) | the admin portal's landing page |
 | `diun` | diun | logs / ntfy topic | update **notifier** for the pinned images (never auto-updates) |
+
+### The one service that is NOT in this table: the crossplay relay
+
+`gunmaster3-relay` is a compose service with `profiles: ["gunmaster3"]`, and it
+is deliberately absent from the catalog above because **its profile is not an
+enable switch.** Since 2026-08-29 (HomeHub's `CROSSPLAY_HANDOFF.md` §7):
+
+- the enable knob is **`GAME_RELAY_ENABLED=true`** in `.env`, the same
+  convention as `REMOTE_UI_ENABLED`;
+- the container carries `restart: "no"`, so **Docker never starts it**;
+- `homehub-gunmaster3-relay.service` is the only thing that ever passes
+  `--profile gunmaster3`, and it `Requires=homehub-game-isolation.service` — the
+  host firewall REJECT that makes the relay's isolation claim true. No fence, no
+  relay, enforced by systemd rather than by shell branching in firstboot;
+- the `profiles:` entry now exists solely to keep the relay **out of**
+  firstboot's bulk `docker compose up -d`.
+
+**Putting `gunmaster3` into `COMPOSE_PROFILES` is a defect**, not an alternative
+spelling: it would let that bulk `up -d` start a public, unauthenticated service
+outside the unit that fences it. `verify-hub.sh` (TC-H-T07),
+`scripts/ensure-local-images.sh` and `vmtest/export-images.sh` each refuse it.
 
 ### Where everything is configured (the pre-build chain)
 
@@ -391,20 +508,56 @@ four places — then the build scripts carry it onto the box:
    pins, `MEDIA_ROOT`, and the enable switch **`COMPOSE_PROFILES`**. Compose
    reads `COMPOSE_PROFILES` from `.env`, so firstboot's plain
    `docker compose up -d` brings enabled profiles up at first boot.
-2. **`stack/caddy/Caddyfile`** — uncomment a tier-2 site block to publish that
-   service (each carries its own login; no basic_auth on them).
-3. **`stack/.env` → `EXTRA_SUBDOMAINS`** — one label per uncommented site;
+2. **`stack/caddy/Caddyfile`** — add a site for that service in the gated
+   shape of the household-app sites (`photos.`, `jellyfin.`, `music.`,
+   `ntfy.`: `acme_cloudflare`, `@lan`, 403 default). Do not uncomment a stub
+   as it stands — the stubs predate the `@lan` gate. Each app carries its own
+   login; never put one behind the admin login, which its clients cannot do.
+3. **`stack/.env` → `EXTRA_SUBDOMAINS`** — one label per site;
    provisioning adds the split-horizon A records.
-4. **`vmtest/export-images.sh`** — bakes core+ntfy images only. Tier-2 images
-   are **not baked** (pins are best-effort, not sim-validated); they pull at
-   enable time. To bake an enabled set into the ISO anyway:
-   `EXTRA_PROFILES="navidrome vaultwarden" bash vmtest/export-images.sh`.
+4. **`vmtest/export-images.sh`** — bakes core+ntfy **plus every profile
+   `COMPOSE_PROFILES` names in the `.env` being bundled**. Nothing extra is
+   needed: enable a profile and its image is baked on the next build, or the
+   build is refused because the tag cannot be resolved. `EXTRA_PROFILES="…"`
+   still adds profiles the `.env` does not enable.
+
+   > **Corrected 2026-08-07, and it mattered.** This used to bake core+ntfy and
+   > nothing else, whatever the `.env` said. A hub configured with
+   > `COMPOSE_PROFILES=ntfy,immich,immich-ml,jellyfin,finance-auditor` therefore
+   > shipped with 9 images and needed 15, so first boot went to
+   > `registry-1.docker.io` for the rest — the offline-install promise broken one
+   > step past the install. Worse, `docker compose up -d` is all-or-nothing: the
+   > failed pull of one **optional** image took the whole command down,
+   > `homehub-firstboot.service` exited 1, and DNS, Caddy, the tracker and Actual
+   > never started. Tier-2 pins are still best-effort rather than sim-validated,
+   > so verify a tag when you enable its profile — but an unresolvable one is now
+   > a refused build, where someone can act on it.
 
 Then build as in §3: the USB payload carries your filled `.env` (autoinstall
 seeds from `.env.example` **only if you didn't pre-fill one**), the stack lands
 in `/opt/homehub/stack`, and first boot brings up core + enabled profiles.
 
 ### Enabling a service on a RUNNING box (no reflash)
+
+> **This section is for the TIER-2 CATALOG ONLY, and it reads like it is for
+> everything.** It works because a catalog service is *a compose profile plus
+> an upstream image* — nothing new has to reach the disk. The moment a service
+> ships FILES it is wrong: `stack/litellm/` carries two bind-mounted files the
+> container cannot start without, and `stack/llm-isolation/` a script and two
+> systemd units. Following the steps below for those gives you a container that
+> cannot start and a fence that was never installed, with nothing saying so.
+>
+> **To deliver a service's files to a running hub, use
+> [`scripts/deploy_stack.py`](../scripts/deploy_stack.py).** Dry run is the
+> default:
+>
+> ```
+> python scripts/deploy_stack.py --target hub@<LAN_IP>
+> python scripts/deploy_stack.py --target hub@<LAN_IP> --apply --run-firstboot
+> ```
+>
+> It also names the `.env` knobs the box is missing, which it deliberately
+> cannot write for you.
 
 ```sh
 ssh hub@<LAN_IP>
@@ -479,9 +632,10 @@ load-bearing:
 | The port is published bound to `{$LAN_IP}` **and the router never forwards it** | `docker-compose.yml` `ports:` + your router | the site is on the internet |
 | `respond 403` default | Caddyfile | a miss becomes a fall-through instead of a refusal |
 
-**Do NOT add a router forward for `WALL_PORT`.** The hostname resolves publicly
-the day it exists (the DDNS updater maintains a wildcard record), so structural
-unreachability is doing real work here.
+**Do NOT add a router forward for `WALL_PORT`.** The hostname does not resolve
+off the LAN/tailnet (no public record since 2026-10-15; Technitium alone answers
+it), but structural unreachability is doing real work here: it is what still
+protects the site if a public record ever reappears.
 
 Enabling it: fill `WALL_HOST`, `WALL_PORT`, `PANEL_IP`, `PANEL_USER_SUB` in
 `.env`, add the host's bare label to `EXTRA_SUBDOMAINS` (so provisioning creates
@@ -564,3 +718,9 @@ is never involved in validation.** Checked against Caddy's docs and source
   (`scripts/validate_config.py`); every `{$VAR}` in the Caddyfile is passed by
   the caddy service's environment; all files referenced by compose/autoinstall
   exist. See `../docs/status.md` for the full validation ledger.
+
+Sure is on in the default template by Owner direction 2026-10-09, through
+`SURE_ENABLED=true` and `homehub-sure.service`, never `COMPOSE_PROFILES` (SR-100).
+HomeHub also selects it during materialization. Prepare its secrets before
+build/deploy; Actual and the bridge Actual data source remain available.
+See [Sure deployment prerequisites](sure/README.md).

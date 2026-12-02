@@ -30,7 +30,73 @@ carrying exactly this image's package list, where `ldd` resolves everything and
 Electron reaches Ozone init. **Nothing has watched it come up under `cage` on a
 display.** That is the A19 gate's job. See docs/status.md for the full ledger.
 
-## 0. Q10.9 B+ — the image payload (bake EVERY container "from infancy")
+## 0a. The offline install — bake every PACKAGE too (2026-08-06)
+
+§0b below makes the *stack* independent of a registry. This makes the *install*
+independent of the Ubuntu archive, and it is the newer and sharper of the two:
+on 2026-08-06 a production stick installed a **bare Ubuntu** onto the real hub
+and reported success — no `/opt/homehub`, no `openssh-server`, no Docker, no
+Cockpit, and a password-locked console account, so no way in at all. One cause,
+five symptoms, three steps apart: the install had no working network when apt
+ran, `packages:` died on `cockpit` with exit 100, subiquity errored, and every
+late-command after it never ran.
+
+`packages:` runs **before** any late-command, so no local apt source could ever
+have rescued it. Making the network more reliable is not the fix; removing the
+dependency is.
+
+```
+stack/autoinstall[/wall]/packages.list      the ONE list. Nothing retypes it.
+   │
+   ├─► vmtest/export-apt.sh                 resolve the closure in a clean
+   │      │                                 ubuntu:24.04 container, then PROVE it
+   │      │                                 in a second one: --network none, every
+   │      │                                 archive source deleted, seeded with the
+   │      │                                 ISO's OWN install base (--src-iso), and
+   │      │                                 --no-remove. Refuses to ship a repo that
+   │      ▼                                 cannot resolve OR that resolves by
+   │                                        DELETING something (defect 31).
+   │   .out/apt/{*.deb, Packages, packages.baked.list}
+   │      │
+   │      ▼  stage_apt_into_payload() — and it checks the baked stamp against
+   │         packages.list, so the repo and the list cannot describe different
+   │         installs
+   │   deploy-payload/apt/
+   │      ▼
+   │   autoinstall late-command 3  copies the whole payload to <root>/apt
+   └─► autoinstall late-command 3c `deb [trusted=yes] file:///<root>/apt ./`
+                                   + `xargs -a packages.baked.list apt-get install`
+```
+
+Both images ship `packages: []` and `ssh: install-server: false`. Measured:
+**hub 224 debs / 176 MB**, **wall 340 debs / 129 MB** — both offline-verified,
+and the hub ISO is 3.9 GB on an 8 GB stick.
+
+- **The repo is a local path INSIDE the target**, never `file:///cdrom/...`.
+  Whether `/cdrom` is visible in the chroot during curtin's package phase is
+  Ubuntu's business; by late-commands the payload is already on `/target`, so
+  the question does not arise. Do not reintroduce a `/cdrom` apt source.
+- **Nothing is written to `/etc/apt`.** The source line and an empty parts
+  directory live in `/run` for the duration of the command and apt is pointed at
+  them with `-o Dir::Etc::*`. The target's `ubuntu.sources` is never moved,
+  disabled or restored, so `unattended-upgrades` tracks the archive normally
+  from first boot.
+- **Frozen debs.** You install the set you tested, not whatever the archive
+  holds that day. Re-bake when you rebuild the image; a stale repo is a refused
+  BUILD, not a bad box.
+- **Build order:** `export-apt.sh` before any `build-*.sh`. Unlike the image
+  payload this is not a warning — the build REFUSES, because `packages:` is
+  empty and an ISO without the repo installs nothing at all. `ALLOW_MISSING_APT=1`
+  opts out, loudly, for exercising the seed machinery alone.
+
+```sh
+bash vmtest/export-apt.sh --target hub  --out vmtest/.out/apt
+bash vmtest/export-apt.sh --target wall --out vmtest/.out-wall/apt
+```
+
+---
+
+## 0b. Q10.9 B+ — the image payload (bake EVERY container "from infancy")
 
 Per the Owner's locked Q10.9 B+ decision, a freshly-imaged AWOW comes up with EVERY
 stack container image already present — **zero registry/internet dependency for
@@ -138,6 +204,57 @@ new `/nocloud/` directory (user-data + meta-data) and `/deploy-payload/`
 (the repo copy) added at the ISO root. This is genuinely hands-off from
 power-on — no GRUB edit needed.
 
+**There is one entry that does not autoinstall: `Diagnostic Shell (no
+autoinstall)`, appended last in the menu.** It boots the stock live installer
+with no `autoinstall` and no seed, so nothing is written to disk; from it, Help
+→ *Enter shell*, or Ctrl+Alt+F2, gives you a console. It exists because an
+autoinstall that halts — most often a `storage: match:` disk pin that finds no
+such device — offers "press enter to start a shell" and then reboots out from
+under you before you can answer, leaving no way to ask the machine what it
+actually has. The unattended entry is still index 0 and still what boots when
+nobody touches the keyboard (`set default=0`, asserted at build time); the
+5-second timeout is your window to choose otherwise. First things to run:
+
+```sh
+lsblk -o NAME,SIZE,MODEL,SERIAL
+udevadm info --query=property --name=/dev/nvme0n1 | grep ID_SERIAL
+```
+
+**And one that installs, but asks first: `Install - choose target disk manually
+(unpinned)`.** It boots the same payload and the same credentials from a second
+seed (`/nocloud-confirm/`, generated from the pinned one at build time) whose
+storage section is interactive and carries no `match:`. Subiquity stops at its
+guided-storage screen — every disk with model, serial and size, explicit
+selection, then its own destructive-action confirmation — instead of choosing
+for you. This is the escape hatch for "I am standing at the right machine and
+the pin is wrong": no rebuild, no hand-edited kernel line.
+
+> **It changes what the pin guarantees.** Before, the stick physically could not
+> install anywhere but the pinned machine. Now it can, given one deliberate menu
+> choice inside a 5-second window. That is judged acceptable because the pin was
+> never protecting the *secrets* — the payload is readable by anyone who mounts
+> the ISO — it protects against destroying the wrong machine's disk, which an
+> interactive storage screen addresses directly. If you want the hard lock back,
+> delete the `menuentry` and the `/nocloud-confirm` mapping in
+> `build-repacked-iso.sh`; the build asserts they are consistent, so removing
+> one without the other fails loudly rather than shipping a dead menu line.
+
+The build refuses to produce an ISO where the two seeds differ by anything other
+than the storage selector and `interactive-sections`, so the unpinned entry can
+never quietly become a *different install* — same user, same payload, same
+late-commands, only the disk choice moves.
+
+**The ISO carries its own volume label** (`--volid`, default `HOMEHUB` /
+`WALLPANEL`; HomeHub passes its `ImageSpec.StickLabel` so the two cannot drift).
+This matters for the raw-written stick, not the VM: a hybrid ISO written to USB
+exposes a large **read-only ISO9660** partition — the one Windows letters and
+shows you, and which therefore *cannot* be relabelled afterwards — plus a ~5 MB
+EFI System Partition that is writable but which Windows hides. A post-write
+relabel had, at best, a partition nobody ever sees. Baking the label into the
+Primary Volume Descriptor puts it on the partition you actually look at, and it
+survives the raw write with no post-hoc step. The build reads the volume id back
+off the finished ISO and fails if it isn't what was asked for.
+
 It does **not** rebuild the ISO's boot catalog from scratch (which is fiddly
 and easy to get subtly wrong for a hybrid BIOS+UEFI ISO). Instead it uses
 `xorriso`'s `-boot_image any replay`, which reuses the **original** El Torito
@@ -237,15 +354,18 @@ Both scripts:
   (Q10.9 B+ — hardlinked when the filesystem allows, to save C: space per OI-6),
   with a **SIM `.env`**
   materialized from `stack/.env.example` — fictional domain, fictional Google
-  OAuth client, a real-shaped (but throwaway) oauth2-proxy cookie secret, a
-  random Technitium admin password, and real Caddy bcrypt basic_auth hashes
-  (generated via `docker run --rm caddy:2-alpine caddy hash-password`, if
-  Docker is available in WSL — it is, per WI-10.13).
+  OAuth client, real-shaped (but throwaway) cookie secrets for oauth2-proxy
+  and the admin portal's `admin-auth`, a random Technitium admin password, and
+  a real bcrypt for the admin sign-in (generated via `docker run --rm
+  caddy:2-alpine caddy hash-password`, if Docker is available in WSL — it is,
+  per WI-10.13). The sign-in's SIM plaintext is kept in `secrets/creds.env` as
+  `SIM_ADMIN_AUTH_PASSWORD`, so a gate can sign in to `*.admin.<domain>`.
 - Are **idempotent**: re-running reuses the existing SSH key + SIM secrets
   (pass `CLEAN=1` in the environment, or `--clean`, to force fresh ones).
 - **Never** touch a real secret. Real materialization for the physical AWOW
-  happens later via **SECRET_HANDOFF** (WI-10.3, **RATIFIED 2026-07-25**;
-  the tooling itself is not written yet) — these scripts say so in their own
+  happens via **SECRET_HANDOFF** (WI-10.3, **RATIFIED 2026-07-25**,
+  implemented 2026-07-29 in the private HomeHub repo as
+  `scripts/deploy/Materialize-Deploy.ps1`) — these scripts say so in their own
   header comments.
 
 If `C:` is tight (see §2), point the output elsewhere:
@@ -368,6 +488,67 @@ VM summary pane — Default Switch NAT hands out a `172.x`-range address).
 
 ## 7. What "success" looks like
 
+> **The A19/V3 gates below are SIM gates, and everything in them is read by a
+> human.** They build with `SITE_DIR` unset, so `common.sh` emits a sim image —
+> a different user-data, a different disk pin, a different `.env` — and nothing
+> is checked after `Start-VM`. A green run means "two VMs were created and are
+> Running".
+>
+> **HomeHub's `VirtualHomeHub.cmd` is the automated counterpart, and it boots the
+> PRODUCTION images on the REAL LAN.** Added 2026-08-06, after a production stick
+> installed a bare Ubuntu onto the real hub and reported success: no
+> `/opt/homehub`, no `openssh-server`, no Docker, and no way in. Every check in
+> the repo passed, because all of them run before the ISO is written.
+>
+> It uses this directory's pieces — `make-gate-iso.sh`, `Send-VmConsoleKeys.ps1`,
+> `assert-installed.sh`, `New-HomeHubVm.ps1` — but owns the sequencing itself, on
+> an **external** switch with the VMs carrying the real machines' MAC addresses
+> so DHCP hands them the production reservations. It refuses to start while the
+> real hub or panel is powered on.
+>
+> Two runs of the same image, asserting opposite properties:
+>
+> - **Run A — containment.** Boot the shipped ISO untouched. The disk pin must
+>   refuse this machine, and **nothing may be written** — measured on the VHDX,
+>   because the installer's own claim about whether it wrote is the thing under
+>   test.
+> - **Run B — completeness.** Boot the gate ISO from `make-gate-iso.sh` (same
+>   payload, one extra unattended-unpinned entry, equivalence asserted at build
+>   time), install, find the guest by MAC in the host's neighbour table (no KVP
+>   daemon on these guests), SSH in, and run `assert-installed.sh` then
+>   `stack/provision/healthcheck.sh`.
+>
+> The VHDX carries materialised credentials once Run B finishes and is destroyed
+> on every exit path unless `-KeepVhdxForDebug`, which says so and names the
+> file. The gate ISO installs unattended to any disk it finds and **must never be
+> written to physical media** — that is exactly why the shipped image does not
+> carry such an entry.
+>
+> **THE INSTALL ITSELF NEEDS NO NETWORK (2026-08-06), and the gate proves it
+> without being asked.** Both images ship `packages: []` and `ssh:
+> install-server: false`; every package comes from `deploy-payload/apt/`, a repo
+> of frozen `.deb` files `export-apt.sh` resolves and then verifies in a
+> container with `--network none`.
+>
+> Stages 5–7 **disconnect the VM's network adapter before the VM is started** and
+> reconnect it once the install is done. Not the vSwitch — that is External with
+> `-AllowManagementOS`, so disconnecting it would take the host's networking and
+> the other VM with it; a per-VM adapter disconnect is exactly "someone unplugged
+> the Ethernet from this machine".
+>
+> Knowing *when* the install finished, with no channel to ask over, is a
+> heuristic — a heartbeat cycle through the guest's reboot, or the VHDX going
+> quiet, floored and ceilinged. **The verdict does not depend on it.** After the
+> reconnect the launcher reads `/var/log/installer/`'s newest timestamp off the
+> installed box and compares it with the moment the cable went back in: earlier
+> means the install completed with no link, later is a named FAILURE. An early
+> reconnect cannot produce a pass. `-OnlineInstall` opts out and says so in the
+> summary.
+>
+> The link is restored before the stack comes up, deliberately: offline covers
+> the *install*, not first-boot service bring-up (ACME, DDNS, OAuth, Cloudflare
+> all need the internet), and `healthcheck.sh` is asking a different question.
+
 Watch first-boot bring-up:
 
 ```sh
@@ -489,6 +670,8 @@ error.
 vmtest/
   README.md               this file
   export-images.sh        Q10.9 B+: docker save every pinned stack image -> .out/images/*.tar
+  export-apt.sh           §0a: every .deb the image installs -> .out[-wall]/apt/, proven offline
+                          against the ISO's install base (--src-iso) and with --no-remove
   build-seed.sh           HUB, LIGHT path: stock ISO + CIDATA seed ISO (folds in the image payload)
   build-repacked-iso.sh   HUB, HEAVIER path: one self-contained ISO (fallback; folds in the payload)
   build-wall-seed.sh      WALL PANEL seed ISO (§11) — the second image target, SR-017
@@ -616,8 +799,7 @@ reads. `WALL_SHELL_DIST=` points at a `dist/` elsewhere;
 ### Building a REAL panel image
 
 Personal's `Materialize-Deploy.ps1 -Image wall` writes `user-data.filled`,
-`wall.env`, `cifs-music.creds` and `cifs-frame.creds` into
-`homelab\deploy\out\wall`. Point the builder at that directory and it takes them
+`wall.env` and `cifs-frame.creds` into `homelab\deploy\out\wall`. Point the builder at that directory and it takes them
 verbatim instead of substituting anything:
 
 ```sh
@@ -636,21 +818,33 @@ than warn: a `WALL_SITE_DIR` with no `user-data.filled` (staging the real
 nothing on screen); and a network block with no `wifis:` (the panel has no RJ45,
 so that image would come up unreachable).
 
-**TWO credential files since OI-18 exit (b) (2026-08-03), and a stale single one
-is REFUSED.** The panel mounts two media sources on two hosts, so
-`Materialize-Deploy.ps1 -Image wall` emits `cifs-music.creds` (a HOMEHUB Samba
-identity) and `cifs-frame.creds` (the Mini-serv `share` account). The builder
-stages both when they are there and names each absence individually — "one of
-two" is a panel with half its media, and which half decides whether the wall is
-silent or blank. An `out\wall\` that still carries the pre-OI-18 single
-`cifs.creds` is a **stale materialisation** and the builder refuses it rather
-than staging nothing and logging two absences: one credential cannot
-authenticate on two hosts. Re-run the emitter.
+**ONE credential file since Q-S7 (2026-08-05), and both a stale single
+`cifs.creds` AND a stale `cifs-music.creds` are REFUSED.** The panel mounts two
+media sources on two hosts, but only one of them asks it to authenticate:
+`cifs-frame.creds` is the Mini-serv `share` account, and the music mount reads
+`//homehub/Media`, which is now an ANONYMOUS read-only share — it presents no
+credential and no file is emitted for it. The builder stages the frame
+credential when it is there and names its absence.
 
-**The remaining gap is Personal's, and it is a decision, not code:** the store
-key `PanelMusicCifsCredential` has no value, because nobody has ruled what the
-HOMEHUB music account is called. Until it does, `-Image wall` refuses with
-exactly one violation naming that key.
+Two stale shapes are refused rather than quietly worked around, because both
+would produce a wrong image without saying so:
+
+* a pre-OI-18 single `cifs.creds` — one credential cannot authenticate on two
+  hosts, and staging nothing while logging an absence hides that the directory
+  is stale rather than incomplete;
+* a pre-Q-S7 `cifs-music.creds` — that file is a HOMEHUB Samba password, and
+  baking it would put a credential for the box holding the private document
+  trees onto a wall-mounted panel, to authenticate a mount that no longer asks
+  for one.
+
+Re-run the emitter in either case.
+
+**There is no remaining gap on Personal's side.** Until 2026-08-05 this section
+recorded one: the store key `PanelMusicCifsCredential` had no value and
+`-Image wall` refused with exactly one violation naming it. The Owner ruled the
+`Media` share anonymous (storage-map Q-S7), which removed the need for the
+account rather than filling it. The key is retired and `-Image wall` resolves
+every knob.
 
 ### Testing the builder itself
 
@@ -775,8 +969,8 @@ exactly like a hung VM.
   `--ignore-certificate-errors`, **this gate proves nothing about TLS trust**,
   and a production `wall.env` carrying that flag is refused by the builder.
 - **The tracker is seeded from a fixture.** `sim/tracker-seed/definitions/` is
-  the only committable thing that declares `library-mounted` and
-  `backup-drive-mounted`. Without it the gate hub reports `healthy` with an
+  the committable fixture that declares `file-share-backup-health`. Without it
+  the gate hub reports `healthy` with an
   empty `/data` (the healthcheck probes `/healthz`, which is data-free by
   design), and the panel renders a tracker with no items — where "no red drive
   check" and "the drive check is green" look identical on a wall. Seeding is

@@ -1,79 +1,80 @@
 #!/bin/bash
-# Wake-source enablement for the wall panel — runs ONCE PER BOOT via
-# wall-wakeprep.service, because none of this persists across a reboot.
+# Wake-source policy for the wall panel - runs ONCE PER BOOT via
+# wall-wakeprep.service, because USB wakeup flags do not persist across a reboot.
 #
-# D-W4's two wake sources, in priority order:
-#   1. THE RTC ALARM IS PRIMARY. It is armed by wall-sleep.sh at suspend time and
-#      needs nothing enabled here — it is the reason a failed USB wake cannot
-#      leave the panel dark all day. This script only VERIFIES the interface
-#      exists, loudly, because if it does not then SLEEP_MODE=suspend has no
-#      guaranteed way back and SLEEP_MODE=backlight is the honest choice.
-#   2. The USB mouse is the manual/early wake, and it is REQUIRED rather than a
-#      nice-to-have: the internal touchscreen is an I2C-HID device and those
-#      generally cannot wake a machine from S3 (they work fine from
-#      backlight-off). Without the mouse, tapping the panel during the window
-#      does nothing at all. It needs TWO things enabled, neither persistent:
-#        a) the USB controller as an ACPI wake source (/proc/acpi/wakeup, XHC),
-#        b) the device itself (/sys/bus/usb/devices/*/power/wakeup).
+# The panel has exactly two ways out of S3 (the Owner, 2026-11-28: "Power button
+# only is okay"):
+#   1. THE RTC ALARM, armed by wall-sleep.sh before every suspend: the morning
+#      wake. This script only VERIFIES the interface exists, loudly, because
+#      without it a suspended panel has no timed way back.
+#   2. THE POWER BUTTON: the only early wake. It is an ACPI fixed event that
+#      wakes the machine from S3 by itself, so there is nothing to arm here.
 #
-# Idempotent, never fatal: a panel that cannot arm a wake source must still come
-# up and show the wall. Every failure is a loud journal line, not an exit code —
+# Every USB device's wakeup is therefore turned OFF, root hubs included.
+# Measured on this panel 2026-11-24..28: while the USB2 root hub (usb1) was
+# allowed to wake, every one of 13 night suspends ended 4-8 s after it began (the
+# USB controller's PME GPE 0x6D fired once per suspend; a device dropping off a
+# root port is the likely trigger, not proven). Turning off only the touchscreen
+# (2026-11-27) did not help; with every USB wake off, and again with usb1 alone
+# off, a test suspend held until its alarm. The cost, accepted by the Owner: a
+# USB mouse no longer wakes the panel early.
+#
+# The ACPI USB controller row (/proc/acpi/wakeup, XHC) is left as the firmware
+# set it: with no USB device allowed to wake, it has nothing to signal.
+#
+# Idempotent, never fatal: a panel that cannot change a flag must still come up
+# and show the wall. Every failure is a loud journal line, not an exit code;
 # `journalctl -u wall-wakeprep` is the place to look.
+# Implements: SR-017
 set -u
 log() { echo "[wall-wakeprep] $*"; }
 
-# ── 1. the RTC alarm interface (primary wake) ────────────────────────────────
-if [ -w /sys/class/rtc/rtc0/wakealarm ]; then
-    log "RTC wakealarm present (/sys/class/rtc/rtc0/wakealarm) — primary wake available"
+# Process-only path overrides let tests run without touching the host's kernel.
+usb_dir=${WALL_WAKEPREP_USB_DIR:-/sys/bus/usb/devices}
+rtc_wakealarm=${WALL_WAKEPREP_RTC_WAKEALARM:-/sys/class/rtc/rtc0/wakealarm}
+
+# -- 1. the RTC alarm interface (the morning wake) ----------------------------
+if [ -w "$rtc_wakealarm" ]; then
+    log "RTC wakealarm present ($rtc_wakealarm) - the morning wake is available"
 else
-    log "WARNING: no writable /sys/class/rtc/rtc0/wakealarm. SLEEP_MODE=suspend would"
-    log "WARNING: have NO guaranteed wake — only the USB mouse. Consider"
-    log "WARNING: SLEEP_MODE=backlight in /etc/wall-panel/wall.env."
+    log "WARNING: no writable $rtc_wakealarm. A suspended panel would have NO"
+    log "WARNING: timed wake. Consider NIGHT_SLEEP=observe in /etc/wall-panel/wall.env."
 fi
 
-# ── 2a. the USB controller as an ACPI wake source ────────────────────────────
-# The device name is XHC on this hardware generation (XHCI); older/other firmware
-# uses EHC1/EHC2/XHC1. Enable every USB-ish one that is currently disabled — the
-# file is a TOGGLE, so writing the name flips it and we must check first.
-if [ -w /proc/acpi/wakeup ]; then
-    enabled_any=0
-    while read -r dev _ status _; do
-        case "$dev" in
-            XHC|XHC1|EHC1|EHC2|EHCI|XHCI)
-                case "$status" in
-                    *disabled*)
-                        if echo "$dev" > /proc/acpi/wakeup 2>/dev/null; then
-                            log "ACPI wake source enabled: $dev"
-                            enabled_any=1
-                        else
-                            log "WARNING: could not enable ACPI wake source $dev"
-                        fi
-                        ;;
-                    *) log "ACPI wake source already enabled: $dev"; enabled_any=1 ;;
-                esac
-                ;;
-        esac
-    done < /proc/acpi/wakeup
-    [ "$enabled_any" = "1" ] || log "WARNING: no USB ACPI wake source (XHC/EHC*) found — the mouse cannot wake it"
-else
-    log "WARNING: /proc/acpi/wakeup not writable — cannot enable USB as a wake source"
-fi
-
-# ── 2b. the USB devices themselves ───────────────────────────────────────────
-# Enable wakeup on every USB device that has the control file. That is broader
-# than "the mouse", deliberately: which port the mouse is in is not knowable from
-# here, and a wall-mounted panel that ignores the one wake button because the
-# mouse got moved to the other port is a service call.
+# -- 2. USB wakeup off on every device that can wake --------------------------
+# A device that cannot wake reads an empty flag and refuses a write; skip it
+# rather than warn about it.
 shopt -s nullglob
-count=0
-for w in /sys/bus/usb/devices/*/power/wakeup; do
-    [ -w "$w" ] || continue
-    if echo enabled > "$w" 2>/dev/null; then count=$((count + 1)); fi
+turned_off=0
+already_off=0
+failed=0
+for w in "$usb_dir"/*/power/wakeup; do
+    device=${w%/power/wakeup}
+    if ! state=$(tr -d '[:space:]' < "$w" 2>/dev/null); then
+        log "WARNING: could not read the USB wakeup flag of ${device##*/}"
+        failed=$((failed + 1))
+        continue
+    fi
+    case "$state" in
+        '') continue ;;
+        disabled) already_off=$((already_off + 1)); continue ;;
+    esac
+    if [ -w "$w" ] && echo disabled 2>/dev/null > "$w"; then
+        turned_off=$((turned_off + 1))
+    else
+        log "WARNING: could not turn off USB wakeup on ${device##*/} (it reads '$state')"
+        failed=$((failed + 1))
+    fi
 done
-log "USB device wakeup enabled on $count device(s)"
-
-# NOTE (quirk 6, thermals): sustained video decode in a sealed wall mount is the
-# load case that cooks this machine. Confirming VA-API is actually ENGAGED rather
-# than assumed is a burn-in check (`vainfo`, then watch the thermal zones under
-# playback) — see WALL-BURN-IN.md §6. Nothing to enable here.
+log "USB wakeup off: turned off on $turned_off device(s), already off on $already_off"
+# Claim the policy only when it holds: one armed USB device is enough to end a
+# night suspend within seconds, and a tree with no flags at all checked nothing.
+if [ $((turned_off + already_off + failed)) -eq 0 ]; then
+    log "WARNING: no USB wakeup flag found under $usb_dir: the USB wake policy was not checked."
+elif [ "$failed" -eq 0 ]; then
+    log "early wake: the power button only"
+else
+    log "WARNING: $failed USB wakeup flag(s) could not be read or turned off. An armed"
+    log "WARNING: USB device can end every night suspend within seconds (2026-11-24..28)."
+fi
 exit 0

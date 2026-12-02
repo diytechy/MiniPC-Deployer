@@ -39,12 +39,19 @@ autoinstall:
   # DHCP never ran, and the install died fetching `cockpit` with apt exit 100
   # — network failure surfacing as a package error, three steps downstream.
   # `e*` is a strict superset: everything `en*` matched, plus eth*. There is no
-  # case where `en*` is right and `e*` is wrong, and the failure mode it
-  # prevents is an UNATTENDED box that installs with no network at all. That
-  # matters beyond the VM: swap the mini PC for anything presenting eth0 and
-  # `en*` would strand the replacement exactly the same way.
+  # case where `en*` is right and `e*` is wrong.
   # Keeping ONE match for both production and the VM is deliberate — it means
   # the V3 gate actually exercises the config that ships.
+  #
+  # THE COUPLING THAT MADE THAT BUG EXPENSIVE IS GONE (2026-08-06). "netplan
+  # matched nothing" and "the box is empty" were the same event, because the
+  # install fetched every package over this link. It no longer fetches
+  # anything: `packages:` is empty and everything is installed from a repo of
+  # frozen .debs on the payload (see packages.list and late-command 3c). This
+  # match is still worth getting right — a hub nobody can reach is a hub nobody
+  # can reach — but it is no longer load-bearing for the INSTALL, and a
+  # netplan failure now surfaces as a machine with no address rather than as a
+  # bare Ubuntu that reported success.
   network:
     version: 2
     ethernets:
@@ -52,6 +59,17 @@ autoinstall:
         match:
           name: "e*"
         dhcp4: true
+        # WAKE-ON-LAN, so the box can be brought back from an SSH poweroff
+        # without a hand on the button (added 2026-08-30 for the lab handoff:
+        # the virtual hub takes this MAC, so the real one has to be OFF for a
+        # lab run and ON again afterwards, from the dev PC, unattended).
+        # Measured on the real hub: the NIC supports it (`Supports Wake-on:
+        # pumbg`) and shipped with it disabled (`Wake-on: d`), so without this
+        # line every reflash silently turns it back off. This is the ONE place
+        # it needs to live - subiquity copies this block verbatim into
+        # /etc/cloud/cloud.cfg.d/90-installer-network.cfg, from which cloud-init
+        # renders /etc/netplan/50-cloud-init.yaml on every boot.
+        wakeonlan: true
 
   identity:
     # HOSTNAME is the ROLE, not the hardware (Owner's ruling, same reasoning as
@@ -79,16 +97,57 @@ autoinstall:
     # `hub` is the ROLE, deliberately not the hardware: AWOW is just the box
     # that happens to run it today.
     username: hub
-    # SSH KEY-ONLY box (WI-10.12): no usable password login. "!" is a locked
-    # hash — the account cannot be logged into with a password at all. Console/
-    # emergency access is via the physical console only. If you MUST allow a
-    # password (not recommended for a headless box) replace this with a real
-    # `mkpasswd --method=SHA-512` hash AND set ssh.allow-pw: true below.
+    # SSH IS STILL KEY-ONLY (WI-10.12) — THIS LINE DOES NOT CHANGE THAT.
+    # `ssh.allow-pw` stays false and sshd carries `passwordauthentication no`,
+    # so a password here grants the PHYSICAL CONSOLE and (where the SR-015
+    # opt-in is installed) LAN xrdp, and nothing remote.
+    #
+    # "!" IS THE TRACKED PLACEHOLDER, NOT WHAT SHIPS. Materialize-Deploy.ps1
+    # replaces this whole line with AUTOINSTALL_PASSWORD_HASH — sha512-crypt,
+    # derived from OperatorPassword in the deploy store. A locked "!" survives
+    # only when the store has no hash, which since 2026-08-26 means someone has
+    # not run PrepDeploySecrets.ps1.
+    #
+    # IT USED TO SHIP LOCKED, and that had a cost nobody had connected: the hub
+    # account had NO console login at all, so a box that lost its network was
+    # recoverable only with `init=/bin/bash` from GRUB (which is exactly how the
+    # 2026-08-06 install was rescued), and the SR-015 xrdp opt-in installed
+    # perfectly and then refused every login, because xrdp authenticates through
+    # PAM against this. B20 called locked "the safer default"; on a box whose
+    # sudo is already passwordless and whose SSH refuses passwords, it mostly
+    # removed a recovery path. The Owner ruled it always-minted 2026-08-26.
     password: "!"
 
   # Remote management is KEY (WI-10.12): SSH on, KEY-ONLY. Paste your PUBLIC key.
+  #
+  # install-server: FALSE, AND SSHD IS STILL INSTALLED — read this before
+  # "fixing" it. `install-server: true` is not a switch that turns sshd on; it
+  # adds `openssh-server` to the SAME apt run `packages:` uses, which happens
+  # during curtin's install step, BEFORE any late-command. On 2026-08-06 that
+  # run had no network, so it died, and the box came up with no sshd AND a
+  # password-locked console account — no way in at all, recovered with
+  # `init=/bin/bash` from GRUB. openssh-server is now in packages.list and is
+  # installed from the baked offline repo by late-command 3c, which also
+  # enables ssh.service.
+  #
+  # authorized-keys STAYS AND WORKS. subiquity applies it through the target's
+  # cloud-init user config (99-installer.cfg), which is independent of
+  # install-server — that is the only reason it is safe to turn install-server
+  # off, since the keys would otherwise go nowhere and a key-only box would be
+  # unreachable by construction.
+  #
+  # allow-pw DOES NOT. This comment used to claim both survived; the second half
+  # was wrong and nothing had ever checked it. `sshd -T` on an installed lab hub
+  # reported `passwordauthentication yes` and `permitrootlogin without-password`
+  # with an EMPTY /etc/ssh/sshd_config.d/ — allow-pw is rendered by cloud-init's
+  # set_passwords module during the in-target pass install-server governs, so it
+  # went away with it on 2026-08-06 and nobody noticed for two days.
+  #
+  # It is kept here as the declaration of intent, and late-command 3c-ter now
+  # installs the drop-in that actually enforces it. Do not delete either one:
+  # this line is what a reader looks for, that one is what sshd reads.
   ssh:
-    install-server: true
+    install-server: false
     allow-pw: false
     authorized-keys:
       # REPLACE with your real public key(s). allow-pw:false above means the box
@@ -127,60 +186,146 @@ autoinstall:
       match:
         path: /dev/nvme0n1
 
-  packages:
-    - ca-certificates
-    - curl
-    - git
-    - dnsutils          # provides dig for the health check
-    - apt-transport-https
-    - cockpit           # LAN web console (terminal/logs/updates/reboot) — WI-10.12
-    - unattended-upgrades  # hands-off OS security patching — WI-10.12
-    - powertop          # low-power auto-tune, applied per boot by powertune.service
-    - hdparm            # backup-drive spin-down (WI-10.10) — NOT guaranteed on Ubuntu Server
-    - samba             # household file server (A14) — shares come from storage-map §3
-    - samba-common-bin  # provides smbpasswd/pdbedit for the per-account passwords (A13)
+  # EMPTY, DELIBERATELY AND PERMANENTLY (2026-08-06). The list moved to
+  # ./packages.list; late-command 3c installs it from a repo of frozen .debs
+  # carried on the payload, so the install needs no network at all.
+  #
+  # WHY IT CANNOT BE "EMPTY EXCEPT FOR A COUPLE OF SAFE ONES": `packages:` runs
+  # during curtin's install step, which is BEFORE the first late-command. No
+  # apt source a late-command adds can serve it, so every name left here is one
+  # more thing this install reaches for the Ubuntu archive to satisfy — and
+  # reaching for the archive at all is the failure. On 2026-08-06 the first
+  # casualty was `cockpit` (apt exit 100); subiquity errored, late-commands
+  # never ran, and the real hub rebooted as a bare Ubuntu that reported
+  # success. One entry here is enough to reproduce that exactly.
+  #
+  # ANYTHING ADDED HERE ALSO BYPASSES EVERY GUARD. export-apt.sh resolves
+  # packages.list, assert-installed.sh asserts packages.list, and
+  # stage_apt_into_payload refuses a baked repo that disagrees with
+  # packages.list. A name here is in none of those.
+  packages: []
+
+  # ── DIAGNOSABILITY: make a stalled install leave evidence (2026-09-11) ──────
+  # THE ETHERNET PATH IS BLIND BY CONSTRUCTION, and it cost an evening. kexec
+  # leaves no console (`nomodeset` does not save it), the installer's logs live
+  # in tmpfs and die with the power, and subiquity copies them into the target
+  # only at the END of a successful install. On 2026-09-11 a hub install stalled
+  # in curthooks for two hours: partitioned, base image extracted, then nothing
+  # - empty /boot, hostname still localhost.localdomain, no /opt/homehub. All
+  # three vantages were empty, and the SMB server logged no fault at all, so the
+  # cause could not be determined even afterwards. A failure you cannot see is a
+  # failure you get to have twice.
+  #
+  # These run in the INSTALLER environment before anything is touched, and every
+  # one of them is non-fatal by construction (`|| true`, `2>/dev/null`).
+  # INSTRUMENTATION MUST NEVER BE THE REASON AN INSTALL FAILS - a diagnostic
+  # that can break the thing it watches is worse than no diagnostic.
+  early-commands:
+    # 1. THE LIVE VANTAGE. The operator's key is already in this seed (the ssh:
+    #    section above, materialized from Personal). Reuse it for the INSTALLER's
+    #    own sshd - subiquity's `ssh:` block configures the TARGET and does
+    #    nothing for the environment the install actually runs in. With this,
+    #    a stalled install can be opened and watched:
+    #        ssh root@<box>  then  tail -f /var/log/installer/*.log
+    - |
+      {
+        seed=$(ls /autoinstall.yaml /cdrom/nocloud/user-data 2>/dev/null | head -1)
+        if [ -n "$seed" ]; then
+          mkdir -p /root/.ssh
+          grep -oE 'ssh-(ed25519|rsa) [A-Za-z0-9+/=]+' "$seed" >> /root/.ssh/authorized_keys
+          chmod 700 /root/.ssh
+          chmod 600 /root/.ssh/authorized_keys
+        fi
+        systemctl start ssh || systemctl start sshd
+      } 2>/dev/null || true
+    # 2. THE POST-MORTEM VANTAGE. Mirror the installer's own logs onto the
+    #    TARGET DISK as it goes. tmpfs dies with the power; the disk survives,
+    #    so the diagnostic shell can read what happened - which is precisely
+    #    what was missing on 2026-09-11.
+    #
+    #    HEARTBEAT IS THE POINT, not the logs. It answers the question nobody
+    #    could answer that night: is the installer ALIVE and curtin stuck, or is
+    #    the whole box dead? A timestamp that keeps advancing while curtin has
+    #    not moved separates those two, and `ps` plus the journal tail name what
+    #    it is blocked on. Writes to /target only once it exists; before that
+    #    there is nowhere durable to put anything.
+    - |
+      {
+        nohup sh -c 'while true; do
+          if [ -d /target/var/log ]; then
+            d=/target/var/log/installer-live
+            mkdir -p "$d"
+            date -u +%FT%TZ > "$d/HEARTBEAT"
+            cp -a /var/log/installer/. "$d/" 2>/dev/null
+            ps auxf > "$d/ps.txt" 2>/dev/null
+            journalctl -n 300 --no-pager > "$d/journal.txt" 2>/dev/null
+          fi
+          sleep 15
+        done' >/dev/null 2>&1 &
+      } 2>/dev/null || true
+    # 3. KEEP os-prober OFF THE DATA DRIVES. This is the 2026-09-11 root cause,
+    #    caught in the act: curtin's curthooks runs `update-grub` in the target,
+    #    grub-mkconfig runs /etc/grub.d/30_os-prober, and os-prober hands every
+    #    foreign partition to `grub-mount`. On this hub that means GRUB's NTFS
+    #    driver walking a 3.6 TB Library drive -- observed at 74.6% CPU with
+    #    20m27s of CPU time accumulated, in uninterruptible sleep, with a 7.3 TB
+    #    backup drive queued behind it. It reports nothing, times out never, and
+    #    looks identical over Ethernet and USB. Two installs died here.
+    #
+    #    Detaching the disks from the INSTALLER's view is the only lever: the
+    #    scan happens inside curthooks, between curtin writing
+    #    /target/etc/default/grub and running update-grub, where there is no
+    #    hook. The kernel forgets the device; the disk is untouched and returns
+    #    on the next boot, which is why the installed system still mounts it.
+    #
+    #    THE SELECTOR IS "USB AND CARRIES NTFS OR A DATA-DRIVE EXT4 LABEL", and
+    #    that is deliberately exact: the install target is NVMe (never matched),
+    #    the boot medium is iso9660/vfat (never matched), and the data drives are
+    #    NTFS or labelled ext4 since the 2026-11 cutover. EXT4 ALONE IS NOT A
+    #    SELECTOR: a boot stick can carry an ext4 partition of its own, so only
+    #    the storage-map labels count. A selector like "every USB disk" would eat
+    #    the stick the installer is running from.
+    - |
+      {
+        for disk in $(lsblk -dno NAME,TRAN | awk '$2 == "usb" { print $1 }'); do
+          lsblk -rno FSTYPE,LABEL "/dev/$disk" | grep -qiE '^ntfs|^ext4 (Library|PriBackup|MediaDrive)$' || continue
+          echo 1 > "/sys/block/$disk/device/delete"
+        done
+      } 2>/dev/null || true
 
   # Everything site-specific happens in late-commands, which run in the installer
   # environment with the target mounted at /target. We write files INTO /target.
+  #
+  # THE ORDER CHANGED ON 2026-08-06, and the reason is the whole offline change.
+  # Installing packages used to be steps 1 and 2, at the very top, from
+  # download.docker.com and the Ubuntu archive. It is now step 3c, and it CANNOT
+  # move back up: it installs from a repo of .debs that arrives with the payload,
+  # so it has to run after step 3 has put the payload on the target. Everything
+  # that needs an installed package — the Docker config, Cockpit,
+  # unattended-upgrades — moved down with it. Sections 1 and 2 are gone rather
+  # than renumbered so that 3, 3b, 4, 4b, 5 and 6 keep the identities the rest of
+  # this repo refers to them by.
   late-commands:
-    # ---- 1. Install Docker Engine from the official repo (inside the target) --
-    - curtin in-target --target=/target -- bash -c 'install -m 0755 -d /etc/apt/keyrings'
-    - curtin in-target --target=/target -- bash -c 'curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc'
-    - curtin in-target --target=/target -- bash -c 'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list'
-    - curtin in-target --target=/target -- bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin'
-    # Docker log rotation (review 2026-07-10): the default json-file driver grows
-    # unbounded — a slow disk-filler on an always-on box with small eMMC/SSD
-    # (Technitium/Caddy log every query/request). The "local" driver rotates by
-    # default (per-container cap), so one line prevents the failure mode.
-    # YAML: this entry is a FOLDED BLOCK SCALAR (>-), not a plain scalar like
-    # its neighbours, and it has to stay one. The JSON below contains ": "
-    # (colon-space); inside a PLAIN scalar YAML reads that as a mapping key, so
-    # the list item parses as a dict instead of a string and Subiquity rejects
-    # the entire section with "Malformed autoinstall in 'late-commands'
-    # section" — the install dies before it starts. Block scalars take their
-    # content literally, so the colon is harmless. The neighbouring entries get
-    # away with plain scalars only because their colons are in "://" (no
-    # following space). Caught on the first real boot of the V3 gate.
-    - >-
-      curtin in-target --target=/target -- bash -c 'mkdir -p /etc/docker && echo "{ \"log-driver\": \"local\" }" > /etc/docker/daemon.json'
-    - curtin in-target --target=/target -- systemctl enable docker
-    - curtin in-target --target=/target -- usermod -aG docker hub
-
-    # ---- 2. Remote management: Cockpit + unattended-upgrades (WI-10.12) --------
-    # Cockpit web console on :9090 — LAN-only (do NOT proxy it through Caddy to
-    # the public internet). See ../../REMOTE_MANAGEMENT.md.
-    - curtin in-target --target=/target -- systemctl enable cockpit.socket
-    # Enable unattended security upgrades non-interactively.
-    - curtin in-target --target=/target -- bash -c 'echo "unattended-upgrades unattended-upgrades/enable_auto_updates boolean true" | debconf-set-selections'
-    - curtin in-target --target=/target -- dpkg-reconfigure -f noninteractive unattended-upgrades
-    - curtin in-target --target=/target -- systemctl enable unattended-upgrades
-
-    # ---- 2b. Low-power lightening (Owner, 2026-07-04) --------------------------
-    # Nothing in the stack uses snaps; snapd costs RAM + background churn on a
-    # low-power box. Purge it. (powertop tuning is applied per-boot by
-    # powertune.service, installed in step 5 — auto-tune does not persist.)
-    - curtin in-target --target=/target -- bash -c 'DEBIAN_FRONTEND=noninteractive apt-get purge -y snapd 2>/dev/null || true; apt-get autoremove -y --purge'
-
+    # ---- 2b. Disarm os-prober ON THE INSTALLED SYSTEM -------------------------
+    # The early-command above hides the data drives from the INSTALLER. This is
+    # the other half, and without it the trap is permanent rather than
+    # install-time: `update-grub` runs on every kernel update, the drives ARE
+    # attached then, and each update would hang exactly the way the 2026-09-11
+    # installs did -- unattended, on a box nobody is watching, with no message.
+    # A hub is an appliance with no other operating system on it, so probing for
+    # one buys nothing and costs an unbounded NTFS walk.
+    #
+    # Written before anything else in late-commands: curtin has already run its
+    # own update-grub by now, so this cannot rescue the install, only every
+    # update after it. Idempotent - replaces the line if some later Ubuntu
+    # starts shipping one.
+    - |
+      {
+        f=/target/etc/default/grub
+        touch "$f"
+        sed -i '/^#*GRUB_DISABLE_OS_PROBER=/d' "$f"
+        printf 'GRUB_DISABLE_OS_PROBER=true\n' >> "$f"
+      } 2>/dev/null || true
     # ---- 3. Place the stack ---------------------------------------------------
     # The repo payload is copied by the USB-build step to /cdrom/deploy-payload
     # (a second CIDATA stick, or the remastered ISO) and picked up here into
@@ -198,10 +343,19 @@ autoinstall:
     # bug. Found 2026-08-03 by the wall image, which cannot degrade that way.
     # Mount the seed by label as a fallback.
     #
-    # NOT FINDING A PAYLOAD IS STILL NON-FATAL, deliberately, unlike the wall's
-    # copy of this: a hub with no payload has a documented degraded mode
-    # (firstboot.sh step 3 pulls at compose-up). Say so loudly rather than
-    # halting an install that can recover.
+    # NOT FINDING A PAYLOAD IS NOW FATAL, and it was not before 2026-08-06.
+    # The old comment here read: "a hub with no payload has a documented
+    # degraded mode (firstboot.sh step 3 pulls at compose-up), so say so loudly
+    # rather than halting an install that can recover." That was true when the
+    # payload carried only the stack and the container images. It is not true
+    # now: the payload also carries the APT REPO, and `packages:` is empty, so a
+    # box that reaches this point with no payload installs no sshd, no docker
+    # and no cockpit. There is no degraded mode for that — it is precisely the
+    # 2026-08-06 machine, and the only thing that could "recover" it needs a
+    # network to fetch the tools with.
+    #
+    # Step 6 would refuse the install anyway, three steps later, naming four
+    # missing paths and not the cause. Refusing here names the cause.
     #
     # FINDING ONE AND FAILING TO COPY IT IS FATAL, and that is NOT the same
     # thing. Both branches used to read `cp -a … && echo …; exit 0` — and the
@@ -234,9 +388,12 @@ autoinstall:
       echo "homehub: payload copied from the CIDATA seed at $dev";
       exit 0; fi;
       umount "$m" || true; fi; fi;
-      echo "homehub: WARNING - no deploy-payload found under /cdrom, /media, /run/media/* or on the CIDATA volume.";
-      echo "homehub: first boot will PULL every container image from its registry (needs internet), and naglight:local has no registry home.";
-      exit 0'
+      echo "homehub: FATAL - no deploy-payload found under /cdrom, /media, /run/media/* or on the CIDATA volume.";
+      echo "homehub: the payload carries the BAKED APT REPO this image installs every package from - packages: is empty by design (2026-08-06).";
+      echo "homehub: without it late-command 3c installs NOTHING: no openssh-server, no docker, no cockpit. That is the 2026-08-06 machine exactly:";
+      echo "homehub: a box that boots, answers pings, and has no way in. There is no degraded mode for it, and fixing it needs a network to fetch the tools with.";
+      echo "homehub: the seed ISO carries the payload at its root; on the light path nothing mounts that volume for you. Refusing to install.";
+      exit 1'
 
     # ---- 3b. Decide the deploy unit's PERMISSIONS ------------------------------
     # FOUND BY BOOTING, 2026-08-04. The installed gate VM had `drwxrwxrwx
@@ -277,7 +434,7 @@ autoinstall:
     # the same sentence as defect #13's.
     - >-
       bash -c 'R=/target/opt/homehub;
-      if [ ! -d "$R" ]; then echo "homehub: no /opt/homehub to normalise - step 3 found no payload"; exit 0; fi;
+      if [ ! -d "$R" ]; then echo "homehub: FATAL - no $R to normalise, though step 3 reported a copy"; exit 1; fi;
       chown -R 0:0 "$R" || { echo "homehub: FATAL - could not take ownership of $R"; exit 1; };
       chmod -R go-w "$R" || { echo "homehub: FATAL - could not clear group/world write on $R"; exit 1; };
       chmod 0755 "$R";
@@ -293,6 +450,319 @@ autoinstall:
       exit 1;
       fi;
       echo "homehub: /opt/homehub normalised - root-owned, nothing group- or world-writable"'
+
+    # ---- 3c. INSTALL EVERY PACKAGE, FROM THE PAYLOAD, WITH NO NETWORK ---------
+    # THE STEP THIS WHOLE IMAGE WAS REARRANGED FOR (2026-08-06). `packages:` is
+    # empty and `ssh: install-server` is false, so this is where openssh-server,
+    # cockpit, docker-ce, samba and the rest actually arrive. The .debs came in
+    # with the payload at /opt/homehub/apt, resolved and PROVEN offline at build
+    # time by vmtest/export-apt.sh (a second container, --network none, every
+    # archive source deleted, the real list simulated).
+    #
+    # WHY THE REPO IS A LOCAL PATH INSIDE THE TARGET, and not file:///cdrom/...:
+    # whether /cdrom is visible inside the chroot during curtin's package phase
+    # is Ubuntu's business, not ours, and this image is not in a position to
+    # find out on someone's hardware. By late-commands the target filesystem
+    # exists and step 3 has already put the repo INSIDE it, so the question does
+    # not arise. Do not "save the copy" by pointing apt at the boot medium.
+    #
+    # THE LIST IS packages.baked.list, WRITTEN BY THE EXPORTER, and that is
+    # deliberate rather than lazy. It is the exporter's own record of what it
+    # resolved, so this can never ask apt for a name the repo does not carry;
+    # and vmtest/lib/common.sh stage_apt_into_payload refuses to build an ISO
+    # whose baked list disagrees with the tracked stack/autoinstall/packages.list
+    # riding the same payload. Two files, one meaning, checked at build time
+    # where a human can act on it. It also means no comment-stripping parser has
+    # to be written a fourth time, in a folded YAML scalar, in single quotes.
+    #
+    # NOTHING IS WRITTEN TO /etc/apt, and the "what should baked.list look like
+    # afterwards?" question is therefore answered by not creating the problem:
+    # the source line and an empty parts directory live in /run for the duration
+    # of this command, and apt is pointed at them with -o Dir::Etc::*. The
+    # target's own ubuntu.sources is never moved, never disabled and never
+    # restored, so unattended-upgrades tracks the archive normally from first
+    # boot — while THIS apt run cannot touch the network even if there is one.
+    # (Verified in a container: scoped, the update reads only file:/repo and
+    # returns instantly with --network none; unscoped it hangs on DNS.)
+    # APT::Get::List-Cleanup=0 keeps curtin's archive lists, which a scoped
+    # update would otherwise prune as "sources no longer configured".
+    #
+    # --no-remove IS LOAD-BEARING, AND IT IS HERE BECAUSE THIS STEP ONCE BRICKED
+    # THE HUB SILENTLY (2026-08-08). packages.list gained one name —
+    # `systemd-resolved`, so the resolver would stop being an implicit
+    # dependency — and export-apt.sh duly baked systemd 255.4-1ubuntu8.16 to
+    # satisfy it. The ISO's base system carries 8.12, and `udev` Depends on
+    # systemd (= ${binary:Version}) EXACTLY. `udev` was not a named package, so
+    # no 8.16 of it was ever fetched, and apt found the only resolution it had:
+    #
+    #     Remove: udev, initramfs-tools, busybox-initramfs, cloud-init,
+    #             netplan.io, netplan-generator, mdadm, multipath-tools,
+    #             open-iscsi, plymouth, snapd, ubuntu-minimal, ubuntu-server
+    #
+    # It removed the boot infrastructure to install a resolver. No udev means no
+    # /dev/disk/by-uuid/* symlinks; the .device units for /boot and /boot/efi
+    # (which curtin writes as by-uuid PATHS, and which carry no nofail) never
+    # appear; local-fs.target fails; and the box reaches emergency.target on
+    # EVERY boot. No netplan.io means no network was ever configured, so it was
+    # not merely broken, it was unreachable — and the run reported it as "the hub
+    # never appeared on the network within 60 minutes", which reads like the lab.
+    #
+    # -y ANSWERED THE QUESTION A HUMAN WOULD HAVE STOPPED AT. Interactive apt
+    # prints "the following packages will be REMOVED" and waits. Unattended, it
+    # just did it.
+    #
+    # So: this install may UPGRADE and it may INSTALL, and it may never REMOVE.
+    # With --no-remove apt exits non-zero instead, `set -e` fails the
+    # late-command, and the install stops with the offending package named —
+    # which is the difference between a build someone can fix and a machine that
+    # boots to a maintenance prompt on a wall.
+    #
+    # NOTE WHAT DID NOT CATCH THIS. export-apt.sh proves the closure resolves
+    # offline, in a throwaway ubuntu:24.04 CONTAINER — which ships no udev, no
+    # initramfs-tools and no cloud-init, so the resolution it proved is not the
+    # one that runs in /target. And a REMOVAL IS A VALID RESOLUTION: it asked
+    # "can apt satisfy this list with no network?", got yes, and never asked
+    # what the answer cost. Same shape as the caddy plugin validated with a
+    # placeholder token: the check proved the plumbing and nothing about the
+    # outcome.
+    - >-
+      curtin in-target --target=/target -- bash -c 'set -e;
+      R=/opt/homehub;
+      [ -s "$R/apt/Packages" ] || { echo "homehub: FATAL - no baked apt repo at $R/apt (no Packages index)."; echo "homehub: packages: is empty by design, so this install would produce a bare Ubuntu with no sshd. Refusing."; exit 1; };
+      [ -s "$R/apt/packages.baked.list" ] || { echo "homehub: FATAL - $R/apt carries no packages.baked.list, so nothing here knows what to install."; exit 1; };
+      mkdir -p /run/baked-apt/parts;
+      echo "deb [trusted=yes] file://$R/apt ./" > /run/baked-apt/sources.list;
+      APT="-o Dir::Etc::sourcelist=/run/baked-apt/sources.list -o Dir::Etc::sourceparts=/run/baked-apt/parts -o APT::Get::List-Cleanup=0";
+      export DEBIAN_FRONTEND=noninteractive;
+      apt-get $APT update;
+      xargs -a "$R/apt/packages.baked.list" apt-get $APT install -y --no-install-recommends --no-remove;
+      echo "homehub: installed $(wc -l < "$R/apt/packages.baked.list") package(s) from the baked repo, with no network at all"'
+    # ENABLE THEM EXPLICITLY. Every one of these is enabled by its own postinst
+    # in an ordinary install, and none of them can be RELIED on to be: curtin
+    # runs the chroot behind a policy-rc.d, and a unit that is merely "installed"
+    # on a headless box is a service that does not exist. sshd most of all —
+    # this account has a locked password, so a box that boots with ssh.service
+    # not enabled has no way in, which is the 2026-08-06 failure reproduced by a
+    # different road.
+    # ---- 3c-keep. KEEP THE BAKED REPO USABLE AFTER INSTALL DAY ----------------
+    # The repo at /opt/homehub/apt survives the install (183 MB, measured on the
+    # live hub) but nothing referenced it once late-command 3c was done, so it
+    # was inert weight. packages.optional.list bakes the SR-015 opt-in's
+    # packages into it deliberately WITHOUT installing them — and that is only
+    # useful if apt can still see the repo when someone opts in, possibly months
+    # later, possibly on a box with no internet. This is the second half of that
+    # fix (open-items E1(ii)); baking alone leaves a repo nothing can read.
+    #
+    # [trusted=yes] because the debs are unsigned by construction — they were
+    # copied out of a resolver container, not mirrored with their Release
+    # signatures. That is the same trust decision late-command 3c already makes;
+    # the file is root-owned on a LAN-only box and its contents shipped on the
+    # same ISO as the rest of the system.
+    #
+    # IT IS NOT A PRIORITY PIN. An ordinary `apt upgrade` still prefers the
+    # Ubuntu archive when the box is online, because these versions are frozen
+    # at export time and will age. The repo is a FLOOR — what you can still
+    # install with no network — not a source of truth about versions.
+    - >-
+      curtin in-target --target=/target -- bash -c 'set -e;
+      R=/opt/homehub;
+      if [ -s "$R/apt/Packages" ]; then
+      echo "deb [trusted=yes] file://$R/apt ./" > /etc/apt/sources.list.d/homehub-baked.list;
+      echo "homehub: retained the baked repo as an apt source ($(ls "$R"/apt/*.deb 2>/dev/null | wc -l) debs) - the SR-015 opt-in can install with no network";
+      else
+      echo "homehub: no baked repo to retain (nothing to do)";
+      fi'
+
+    - curtin in-target --target=/target -- systemctl enable ssh
+    # Cockpit web console on :9090 — LAN-only (do NOT proxy it through Caddy to
+    # the public internet). See ../../REMOTE_MANAGEMENT.md.
+    - curtin in-target --target=/target -- systemctl enable cockpit.socket
+    # ---- 3c-oom. THE OPPOSITE FOR earlyoom: it SHIPS DISABLED (LLR-1018) ------
+    # Its postinst enables the
+    # unit, and an enabled earlyoom runs from the first boot with Debian's
+    # defaults - through firstboot's image load and Docker pulls, the heaviest
+    # minutes the box ever has - until step 6g converges it off, whatever
+    # HUB_WATCHDOG_ENABLED says. It is the hub recovery capability's backstop
+    # (C3, SR-050) and is opt-in like the rest: setup-recovery.sh enables and
+    # starts it only after converging ON. Guarded so an image baked before
+    # earlyoom joined packages.list still installs. validate_config.py check 6c.
+    - >-
+      curtin in-target --target=/target -- bash -c 'if [ -e /usr/lib/systemd/system/earlyoom.service ]; then
+      systemctl disable earlyoom.service || echo "homehub: WARN - could not disable earlyoom; it runs until firstboot 6g converges it off";
+      echo "homehub: earlyoom is opt-in - setup-recovery.sh enables it only when HUB_WATCHDOG_ENABLED=true";
+      else echo "homehub: earlyoom not in this image - nothing to disable"; fi'
+
+    # ---- 3c-bis. THE PIECE THE LOCKED PASSWORD REQUIRES ----------------------
+    # WITHOUT THIS THE BOX IS UNMAINTAINABLE OVER SSH, and that was true from the
+    # first image until 2026-08-07. `hub` is in the sudo group, but `password:
+    # "!"` above is a LOCKED hash, so `sudo` demanded a password that cannot
+    # exist:
+    #     sudo: a password is required
+    # No apt, no /etc edits, no systemctl, and healthcheck.sh could not even read
+    # its own .env. Cockpit was dead for the same reason — its login is PAM
+    # against the same locked password — and so was the console. Measured on an
+    # installed lab hub, not inferred.
+    #
+    # THIS IS THE STANDARD CLOUD-IMAGE POSTURE AND THE IMAGE HAD TWO OF ITS THREE
+    # PARTS. Ubuntu's own /etc/cloud/cloud.cfg ships:
+    #     default_user: { lock_passwd: True, sudo: ["ALL=(ALL) NOPASSWD:ALL"] }
+    # and AWS, GCP, Azure, DigitalOcean and Hetzner all image that way. Key-only
+    # SSH plus a locked password plus passwordless sudo is one design, not three
+    # choices: the SSH KEY IS THE CREDENTIAL, and a password behind it protects
+    # nothing from anyone already holding the key. We had the first two and not
+    # the third, because subiquity's `identity:` block has no way to express a
+    # sudoers rule — its `password:` is meant to be a real hash, so adopting the
+    # cloud posture there silently drops cloud-init's compensating drop-in.
+    #
+    # ALL, NOT AN ALLOWLIST, and that is a considered choice rather than
+    # laziness. On the hub it changes no exposure whatsoever: `hub` is in the
+    # `docker` group, and the docker socket is root by design — `docker run
+    # -v /:/host` reads and writes anything, with no password, today. What this
+    # adds is AUDITABILITY: sudo journals every command it runs, while the docker
+    # path logs only that a container started. An allowlist would also need
+    # extending for every new workflow, which is how allowlists become ALL with
+    # extra steps.
+    #
+    # VALIDATED BEFORE IT IS INSTALLED, and that is not ceremony. A malformed
+    # sudoers file breaks sudo for EVERY user, on a box whose only account has a
+    # locked password — precisely the no-way-in state that cost a GRUB rescue via
+    # init=/bin/bash on 2026-08-06. So it is written to a temp path, checked with
+    # `visudo -cf`, and only then moved into place; a failed check leaves the box
+    # exactly as it was and fails the install loudly instead.
+    - |
+      curtin in-target --target=/target -- bash -c '
+      set -e
+      T=$(mktemp)
+      printf "%s\n" \
+        "# Managed by the HomeHub autoinstall. See stack/autoinstall/user-data 3c-bis." \
+        "# The SSH key is the credential: this account has a LOCKED password, so" \
+        "# without this line sudo can never succeed and the box cannot be maintained." \
+        "hub ALL=(ALL) NOPASSWD:ALL" > "$T"
+      visudo -cf "$T"
+      install -o root -g root -m 0440 "$T" /etc/sudoers.d/90-homehub-ops
+      rm -f "$T"
+      echo "homehub: /etc/sudoers.d/90-homehub-ops installed and validated"'
+
+    # ---- 3c-ter. THE OTHER HALF OF KEY-ONLY, WHICH `allow-pw: false` DID NOT DO -
+    # MEASURED ON AN INSTALLED LAB HUB, 2026-08-07. `sshd -T` on a box built from
+    # this file reports:
+    #     passwordauthentication yes
+    #     permitrootlogin without-password
+    # and /etc/ssh/sshd_config.d/ is EMPTY. The `ssh:` block above sets
+    # `allow-pw: false`, and the comment beside it asserts that authorized-keys
+    # and allow-pw are "unaffected" by `install-server: false`. Half of that is
+    # true: the KEYS land, which is why anyone can log in at all. The hardening
+    # does not. subiquity renders allow-pw through cloud-init's set_passwords
+    # module, which writes its drop-in during the same in-target pass that
+    # `install-server` governs — so turning install-server off on 2026-08-06 to
+    # make the offline install work silently took the hardening with it.
+    #
+    # IT IS A CLAIM NOTHING EVER CHECKED, which is the shape of nearly every
+    # defect this project has found by booting the thing. assert-installed.sh
+    # now asserts the EFFECTIVE policy out of `sshd -T`, so it cannot go quiet
+    # again.
+    #
+    # WHAT IT COSTS TODAY: nothing visible, and that is exactly why it survived.
+    # Both accounts carry `password: "!"`, a locked hash no password can satisfy,
+    # so there is no credential to guess and the box is key-only in practice. It
+    # is key-only by ACCIDENT rather than by CONFIGURATION — one `passwd hub` (an
+    # explicit instruction in this repo's own handoff, for console recovery) turns
+    # a locked box into a password-authenticating one reachable from the whole
+    # LAN, with nothing anywhere reporting the change.
+    #
+    # VALIDATED BEFORE IT COUNTS, and DIFFERENTIALLY, which is the part worth
+    # reading. A broken sshd_config stops sshd starting at all, on a headless box
+    # whose only other door is a locked console — so the file has to be checked.
+    # But the naive check (`sshd -t || exit 1`) would BRICK EVERY BUILD for a
+    # reason that has nothing to do with this file: inside curtin's chroot the
+    # target may have no host keys yet, and `sshd -t` fails with "no hostkeys
+    # available" regardless of what the config says. An install that refuses over
+    # that is worse than the defect being fixed.
+    #
+    # So: run it with the drop-in, and if that fails, run it WITHOUT. If it fails
+    # both ways the fault is the chroot's and the file is kept with a warning; if
+    # it fails only with the file, the file is the fault and the install stops.
+    # The test therefore measures OUR change and nothing else.
+    - |
+      curtin in-target --target=/target -- bash -c '
+      set -e
+      D=/etc/ssh/sshd_config.d
+      mkdir -p "$D"
+      F="$D/90-homehub-hardening.conf"
+      printf "%s\n" \
+        "# Managed by the HomeHub autoinstall. See stack/autoinstall/user-data 3c-ter." \
+        "# autoinstall ssh.allow-pw: false does NOT survive install-server: false." \
+        "# Measured 2026-08-07: sshd -T said passwordauthentication yes and this" \
+        "# directory was empty. assert-installed.sh checks the effective policy." \
+        "PasswordAuthentication no" \
+        "KbdInteractiveAuthentication no" \
+        "PermitRootLogin no" \
+        "PubkeyAuthentication yes" > "$F"
+      chmod 0644 "$F"
+      if sshd -t 2>/tmp/sshd-t.with; then
+        echo "homehub: $F installed and validated (sshd -t)"
+      else
+        mv "$F" /tmp/90-homehub-hardening.conf
+        if sshd -t 2>/dev/null; then
+          echo "homehub: FATAL - the sshd hardening drop-in does not parse:" >&2
+          cat /tmp/sshd-t.with >&2
+          echo "homehub: removed it. A box that boots with a broken sshd_config has NO" >&2
+          echo "homehub: door: the console password is locked and there is no other way in." >&2
+          exit 1
+        fi
+        install -o root -g root -m 0644 /tmp/90-homehub-hardening.conf "$F"
+        echo "homehub: WARN - sshd -t cannot run in this chroot (it fails with and without" >&2
+        echo "homehub: the drop-in, so the drop-in is not the cause). Keeping it; the boot-time" >&2
+        echo "homehub: check is assert-installed.sh reading sshd -T on the running box." >&2
+        cat /tmp/sshd-t.with >&2
+      fi'
+
+    # ---- 3d. Docker configuration (the engine came from 3c) -------------------
+    # The three late-commands that used to live at the top of this file — fetch
+    # Docker's GPG key, write /etc/apt/sources.list.d/docker.list, apt-get
+    # install docker-ce — are GONE. docker-ce and its four companions are in
+    # packages.list, export-apt.sh notices them and adds download.docker.com to
+    # its resolver, and the .debs ride the payload like everything else. That
+    # removes the last install-time dependency on Docker's CDN.
+    #
+    # It also removes a diagnostic: /etc/apt/keyrings/docker.asc being ABSENT is
+    # what located the 2026-08-06 failure as earlier than late-commands. Nothing
+    # writes that file any more, so its absence means nothing; assert-installed.sh
+    # and step 6 are what answer that question now.
+    #
+    # Docker log rotation (review 2026-07-10): the default json-file driver grows
+    # unbounded — a slow disk-filler on an always-on box with small eMMC/SSD
+    # (Technitium/Caddy log every query/request). The "local" driver rotates by
+    # default (per-container cap), so one line prevents the failure mode.
+    # YAML: this entry is a FOLDED BLOCK SCALAR (>-), not a plain scalar like
+    # its neighbours, and it has to stay one. The JSON below contains ": "
+    # (colon-space); inside a PLAIN scalar YAML reads that as a mapping key, so
+    # the list item parses as a dict instead of a string and Subiquity rejects
+    # the entire section with "Malformed autoinstall in 'late-commands'
+    # section" — the install dies before it starts. Block scalars take their
+    # content literally, so the colon is harmless. The neighbouring entries get
+    # away with plain scalars only because their colons are in "://" (no
+    # following space). Caught on the first real boot of the V3 gate.
+    - >-
+      curtin in-target --target=/target -- bash -c 'mkdir -p /etc/docker && echo "{ \"log-driver\": \"local\" }" > /etc/docker/daemon.json'
+    - curtin in-target --target=/target -- systemctl enable docker
+    - curtin in-target --target=/target -- usermod -aG docker hub
+
+    # ---- 3e. unattended-upgrades (WI-10.12) -----------------------------------
+    # Enable unattended security upgrades non-interactively. This is also what
+    # catches the box up on everything the FROZEN debs are behind on, the first
+    # time it sees a network — which is the accepted cost of baking them.
+    - curtin in-target --target=/target -- bash -c 'echo "unattended-upgrades unattended-upgrades/enable_auto_updates boolean true" | debconf-set-selections'
+    - curtin in-target --target=/target -- dpkg-reconfigure -f noninteractive unattended-upgrades
+    - curtin in-target --target=/target -- systemctl enable unattended-upgrades
+
+    # ---- 3f. Low-power lightening (Owner, 2026-07-04) -------------------------
+    # Nothing in the stack uses snaps; snapd costs RAM + background churn on a
+    # low-power box. Purge it. (powertop tuning is applied per-boot by
+    # powertune.service, installed in step 5 — auto-tune does not persist.)
+    # Purge and autoremove are local dpkg/apt operations and need no network,
+    # which is why this can stay where it always was in the sequence.
+    - curtin in-target --target=/target -- bash -c 'DEBIAN_FRONTEND=noninteractive apt-get purge -y snapd 2>/dev/null || true; apt-get autoremove -y --purge'
 
     # ---- 4. Seed .env from the example if the operator did not pre-fill one ----
     - curtin in-target --target=/target -- bash -c '[ -f /opt/homehub/stack/.env ] || cp /opt/homehub/stack/.env.example /opt/homehub/stack/.env'
@@ -378,7 +848,7 @@ autoinstall:
       if [ ! -d "$S" ]; then
       if [ "$BUILD_PROFILE" = production ]; then
       echo "homehub: FATAL - this is a PRODUCTION image and the deploy payload carried no site/ directory.";
-      echo "homehub: none of .env, backup.env, cifs.creds, samba-users.creds, smb.conf.fragment or library-mounts.fstab would be installed,";
+      echo "homehub: none of .env, backup.env, llm-gateway.env, cifs.creds, samba-users.creds, smb.conf.fragment or library-mounts.fstab would be installed,";
       echo "homehub: so the box would come up on .env.example placeholders while believing it is production. Refusing to install that.";
       echo "homehub: step 3 above reports where the payload was found; site/ is staged into it by vmtest/lib/common.sh from SITE_DIR.";
       exit 1;
@@ -390,11 +860,14 @@ autoinstall:
       rc=0;
       for spec in ".env:/target/opt/homehub/stack/.env:required"
       "backup.env:/target/etc/homehub-backup/backup.env:required"
+      "llm-gateway.env:/target/opt/homehub/stack/llm-gateway/llm-gateway.env:required"
       "cifs.creds:/target/etc/homehub-backup/cifs.creds:optional"
       "samba-users.creds:/target/etc/homehub-samba/samba-users.creds:optional"
       "smb.conf.fragment:/target/etc/homehub-samba/smb.conf.fragment:required"
       "library-mounts.fstab:/target/etc/homehub-samba/library-mounts.fstab:required"
-      "drive-identity.conf:/target/etc/homehub-samba/drive-identity.conf:optional"; do
+      "drive-identity.conf:/target/etc/homehub-samba/drive-identity.conf:optional"
+      "drive-baseline.conf:/target/etc/homehub-samba/drive-baseline.conf:optional"
+      "ottertube-list.json:/target/opt/homehub/stack/ottertube/config/list.json:optional"; do
       f=${spec%%:*}; rest=${spec#*:}; d=${rest%:*}; kind=${rest##*:};
       if [ ! -f "$S/$f" ]; then
       if [ "$kind" = required ]; then
@@ -405,7 +878,7 @@ autoinstall:
       fi;
       continue;
       fi;
-      if install -m600 -o root -g root "$S/$f" "$d"; then
+      if install -D -m600 -o root -g root "$S/$f" "$d"; then
       chmod 600 "$S/$f" || true;
       echo "homehub: installed site/$f -> $d";
       else
@@ -421,12 +894,58 @@ autoinstall:
       exit $rc'
 
     # ---- 5. Install + enable the first-boot unit ------------------------------
-    - cp /target/opt/homehub/stack/autoinstall/homehub-firstboot.service /target/etc/systemd/system/homehub-firstboot.service
+    # `install -m 0644`, NOT `cp`, and that is the whole point of these three
+    # lines. The payload is staged from a Windows checkout through a DrvFs mount,
+    # which hands every file mode 0777; a plain `cp` PRESERVES that, so all three
+    # units landed on the box executable. systemd loads them anyway - it prints
+    # "Configuration file ... is marked executable. Please remove executable
+    # permission bits. Proceeding anyway." - which is exactly why this survived:
+    # nothing failed, and the warning goes to a journal nobody reads on a headless
+    # box. Found 2026-08-28 by TC-H-R07 (`systemd-analyze verify`), which is in
+    # HomeHub's verify-hub.sh. The health units two files over already used
+    # `install -m 0644` and were clean, which is what made the diff obvious.
+    - install -m 0644 /target/opt/homehub/stack/autoinstall/homehub-firstboot.service /target/etc/systemd/system/homehub-firstboot.service
     - cp /target/opt/homehub/stack/autoinstall/firstboot.sh /target/usr/local/sbin/homehub-firstboot.sh
     - curtin in-target --target=/target -- chmod +x /usr/local/sbin/homehub-firstboot.sh
     - curtin in-target --target=/target -- systemctl enable homehub-firstboot.service
+    # ---- 5a. THE CROSSPLAY RELAY'S TWO UNITS, FROM THE VERY FIRST BOOT ------
+    # ADDED 2026-08-29 with the relay lifecycle refresh (HomeHub's
+    # CROSSPLAY_HANDOFF.md §7). THIS IS THE AUTHORITATIVE INSTALL; firstboot.sh
+    # step 4-pre re-applies exactly the same four lines, idempotently, to cover a
+    # stack payload updated in place on an already-flashed box.
+    #
+    # WHY IT HAS TO BE HERE AND NOT ONLY IN FIRSTBOOT: homehub-game-isolation is
+    # ordered `Before=docker.service` with `DefaultDependencies=no`, so its whole
+    # value is being up before dockerd can start anything. Enabling it from
+    # firstboot means it is enabled DURING the first boot, i.e. after docker has
+    # already started once. Enabling it here means the host REJECT for the relay
+    # subnet exists on boot 1, before any container has ever run — which is the
+    # ordering the fence unit's own banner argues for.
+    #
+    # The relay unit is safe to enable unconditionally: its ExecCondition reads
+    # GAME_RELAY_ENABLED from .env and a box with the knob off records a clean
+    # `condition not met` skip, not a failure. Nothing here starts the relay.
+    - install -m 0644 /target/opt/homehub/stack/game-isolation/homehub-game-isolation.service /target/etc/systemd/system/homehub-game-isolation.service
+    - install -m 0644 /target/opt/homehub/stack/game-isolation/homehub-gunmaster3-relay.service /target/etc/systemd/system/homehub-gunmaster3-relay.service
+    - curtin in-target --target=/target -- chmod 0755 /opt/homehub/stack/game-isolation/game-isolation.sh
+    - curtin in-target --target=/target -- chmod 0755 /opt/homehub/stack/game-isolation/gunmaster3-relay.sh
+    - curtin in-target --target=/target -- systemctl enable homehub-game-isolation.service
+    - curtin in-target --target=/target -- systemctl enable homehub-gunmaster3-relay.service
+    # ---- 5b. THE DNS-CONSOLE FENCE, FROM THE VERY FIRST BOOT (2026-09-25) ------
+    # The admin portal's host fence for Technitium's console (tcp/5380). Same
+    # reasoning as 5a: the fence unit is `Before=docker.service`, so enabling it
+    # here is what makes the REJECT exist on boot 1 before Technitium ever
+    # answers; firstboot.sh step 4-pre-a3 re-applies it idempotently for a stack
+    # updated in place. Nothing here Requires= it - Technitium is the household
+    # resolver and must never wait on a firewall rule (plan decision D-A5).
+    - install -m 0644 /target/opt/homehub/stack/dns-console/homehub-dns-console.service /target/etc/systemd/system/homehub-dns-console.service
+    - install -m 0644 /target/opt/homehub/stack/dns-console/homehub-dns-console-tailscaled.service /target/etc/systemd/system/homehub-dns-console-tailscaled.service
+    - install -m 0644 /target/opt/homehub/stack/dns-console/homehub-dns-console-check.service /target/etc/systemd/system/homehub-dns-console-check.service
+    - install -m 0644 /target/opt/homehub/stack/dns-console/homehub-dns-console-check.timer /target/etc/systemd/system/homehub-dns-console-check.timer
+    - curtin in-target --target=/target -- chmod 0755 /opt/homehub/stack/dns-console/dns-console-fence.sh
+    - curtin in-target --target=/target -- systemctl enable homehub-dns-console.service homehub-dns-console-tailscaled.service homehub-dns-console-check.timer
     # Low-power tune unit (per-boot powertop auto-tune + USB-storage guard).
-    - cp /target/opt/homehub/stack/autoinstall/powertune.service /target/etc/systemd/system/powertune.service
+    - install -m 0644 /target/opt/homehub/stack/autoinstall/powertune.service /target/etc/systemd/system/powertune.service
     - cp /target/opt/homehub/stack/autoinstall/powertune.sh /target/usr/local/sbin/powertune.sh
     - curtin in-target --target=/target -- chmod +x /usr/local/sbin/powertune.sh
     - curtin in-target --target=/target -- systemctl enable powertune.service
@@ -434,9 +953,288 @@ autoinstall:
     # Runs from the stack dir (sources common.sh) like homehub-backup.service, so we
     # only install the unit + make the script executable; no cp to /usr/local/sbin.
     # A no-op until BACKUP_DRIVE_DEVICES is set in /etc/homehub-backup/backup.env.
-    - cp /target/opt/homehub/stack/backup/systemd/backup-standby.service /target/etc/systemd/system/backup-standby.service
+    - install -m 0644 /target/opt/homehub/stack/backup/systemd/backup-standby.service /target/etc/systemd/system/backup-standby.service
     - curtin in-target --target=/target -- chmod +x /opt/homehub/stack/backup/backup-standby.sh
     - curtin in-target --target=/target -- systemctl enable backup-standby.service
+    # ---- 5b. THE BACKUP SERVICE ITSELF, WHICH WAS NEVER INSTALLED ------------
+    # FOUND 2026-08-08 by verify-hub.sh section 9, on a hub that was otherwise
+    # healthy: `systemctl is-enabled homehub-backup.timer` answered NOT-FOUND.
+    # Not disabled — ABSENT. stack/backup/systemd/ carries three units and the
+    # line above copied exactly one of them, so homehub-backup.service and
+    # homehub-backup.timer shipped in the payload to every box ever built and
+    # were never put anywhere systemd would look.
+    #
+    # WHAT THAT MEANS, PLAINLY: the backup has never run, on any machine, ever.
+    # Not "ran and failed" — never fired. The whole storage-map §4b/§4c contract
+    # (wake Mini-serv, ingest, pull, archive, hash, report, retain) is code that
+    # has been carried around and never executed, and `restore.sh` is the
+    # recovery half of a contract with no forward half.
+    #
+    # WHY NOTHING NOTICED, and it is the same shape as the sshd finding above.
+    # backup-standby.service — the spin-down unit from the SAME directory — was
+    # installed, so `systemctl | grep backup` looked populated. The two
+    # drive-health timers firstboot installs are also named ...backup..., and
+    # they DO run. Three units answering to the name, one of them the one that
+    # matters, absent. The docs never claimed it worked; nothing had ever asked.
+    #
+    # The timer is enabled, not started: OnCalendar fires it. backup.sh refuses
+    # loudly when the target is not a mountpoint (measured — it is the one part
+    # of this that has been exercised), so a first boot with no drive attached
+    # is a named failure rather than a backup written to the system disk.
+    # install -m0644, NOT cp — found 2026-08-23, the expensive way. The payload
+    # rode in on ISO9660, where every file is mode r-xr-xr-x, and cp preserves
+    # that bit. systemd then warns "Configuration file ... is marked executable.
+    # Proceeding anyway." on every is-enabled — cosmetic on every box ever
+    # built, until the 5d assertion below captured stderr and read the warning
+    # as a bad enable state, refusing the install. Kill the bit at the source.
+    - install -m0644 /target/opt/homehub/stack/backup/systemd/homehub-backup.service /target/etc/systemd/system/homehub-backup.service
+    - install -m0644 /target/opt/homehub/stack/backup/systemd/homehub-backup.timer /target/etc/systemd/system/homehub-backup.timer
+    - curtin in-target --target=/target -- chmod +x /opt/homehub/stack/backup/backup.sh
+    - curtin in-target --target=/target -- chmod +x /opt/homehub/stack/backup/restore.sh
+    - curtin in-target --target=/target -- systemctl enable homehub-backup.timer
+    # ---- 5c. THE LIBRARY BACKUP — the FileBackup container's host side (E2) ---
+    # The SECOND backup unit, and not a replacement for the one above: that one
+    # keeps cifs ingest, the volume: sets, the Mini-serv set and WoL; this one
+    # takes the nine library path: sets, with dedup and Snapshot_<date> history
+    # instead of the eight full copies they would otherwise need. Both units
+    # have to exist for the household to be covered.
+    #
+    # THE CONFIG IS NOT A SITE ARTIFACT, which is why it is installed from the
+    # payload here rather than from site/ in step 4. Every path inside
+    # filebackup.json is a container-internal mount target fixed by
+    # docker-compose.yml — /source, /state, /backup, /changes — so it carries no
+    # secret, no serial and nothing site-specific, and it is tracked in the repo
+    # like the mosquitto config. Hence 0644 root (readable, since the container
+    # binds it read-only) rather than the 0600 the site secrets get.
+    - install -m0644 -o root -g root /target/opt/homehub/stack/backup/filebackup.json /target/etc/homehub-backup/filebackup.json
+    # And the single-store layout's config (ConfigVersion 3, StorePath=/store),
+    # bound only by the filebackup-store service, which runs only when
+    # FILEBACKUP_LAYOUT=single. Installed beside the legacy one so the knob
+    # alone chooses (stack/backup/README.md "The layout knob").
+    - install -m0644 -o root -g root /target/opt/homehub/stack/backup/filebackup-store.json /target/etc/homehub-backup/filebackup-store.json
+    # install -m0644 for the same ISO9660-executable-bit reason as 5b above.
+    - install -m0644 /target/opt/homehub/stack/backup/systemd/homehub-library-backup.service /target/etc/systemd/system/homehub-library-backup.service
+    - install -m0644 /target/opt/homehub/stack/backup/systemd/homehub-library-backup.timer /target/etc/systemd/system/homehub-library-backup.timer
+    - curtin in-target --target=/target -- chmod +x /opt/homehub/stack/backup/library-backup.sh
+    - curtin in-target --target=/target -- systemctl enable homehub-library-backup.timer
+    # ---- 5d. ASSERT THE TIMER IS ACTUALLY THERE (the defect-22 lesson) --------
+    # Defect 22 is the reason this block exists at all: stack/backup/systemd/
+    # held three units, a late-command copied exactly ONE of them, and
+    # `systemctl is-enabled homehub-backup.timer` answered NOT-FOUND on every
+    # box ever built. Not disabled — ABSENT. The nightly backup had never fired
+    # on any machine, and nothing in the install noticed because the copy that
+    # was missing succeeded at being missing.
+    #
+    # So the new units check their own installation, at the moment of it. The
+    # cost of getting this wrong is not a failed install; it is a box that looks
+    # installed and never backs its library up.
+    #
+    # `is-enabled`, NOT `list-timers`, AND THAT IS A LIMIT WORTH NAMING.
+    # `systemctl list-timers` needs a RUNNING systemd to ask, and this runs in a
+    # curtin chroot where there is none — it would fail on the bus every time,
+    # which means it could never distinguish a missing timer from a chroot. What
+    # IS answerable offline is whether the unit files landed and whether
+    # `enable` created its symlink, and that is precisely the state defect 22
+    # found wrong. The real `list-timers` assertion (next-elapse in the future)
+    # lives in firstboot.sh step 6b, on a booted box where the question has an
+    # answer; docs/LAB_TEST_PLAN.md TC-H-M13 is the third layer.
+    - |
+      curtin in-target --target=/target -- bash -c '
+        rc=0
+        for u in homehub-backup.timer homehub-library-backup.timer; do
+          if [ ! -f "/etc/systemd/system/$u" ]; then
+            echo "homehub: FATAL - $u was never copied to /etc/systemd/system." >&2
+            rc=1
+            continue
+          fi
+          # stdout ONLY: is-enabled prints warnings (e.g. the executable-bit
+          # one) on stderr, and folding them in turned a cosmetic warning into
+          # a refused install on 2026-08-23. The verdict word is stdout.
+          state="$(systemctl is-enabled "$u" 2>/dev/null || true)"
+          if [ "$state" != "enabled" ]; then
+            echo "homehub: FATAL - $u is present but is-enabled says \"$state\" (want: enabled)." >&2
+            rc=1
+            continue
+          fi
+          echo "homehub: $u installed and enabled."
+        done
+        for f in /etc/homehub-backup/filebackup.json \
+                 /etc/homehub-backup/filebackup-store.json \
+                 /opt/homehub/stack/backup/library-backup.sh \
+                 /opt/homehub/stack/backup/library-backup-legacy.sh; do
+          [ -s "$f" ] || { echo "homehub: FATAL - $f is missing or empty." >&2; rc=1; }
+        done
+        if [ "$rc" -ne 0 ]; then
+          echo "homehub: refusing to finish an install whose backup timers are not installed." >&2
+          echo "homehub: a box that looks installed and never backs up is exactly defect 22, and it" >&2
+          echo "homehub: went unnoticed for months because nothing ever asked this question." >&2
+          exit 1
+        fi
+      '
+    # ---- 6. REFUSE TO FINISH AN INSTALL THAT DID NOT PRODUCE ITS ARTIFACTS ----
+    # 2026-08-06. An install reported success and produced a box with no
+    # /opt/homehub, no openssh-server, no docker and no cockpit - i.e. a bare
+    # Ubuntu wearing the right hostname, unreachable because the console
+    # account is password-locked and sshd was never installed. Every stage
+    # above had "succeeded" in the sense of not stopping.
+    #
+    # So the last thing the install does is check its own work. `exit 1` here
+    # makes Subiquity fail visibly and run error-commands, which now preserves
+    # the logs - rather than rebooting into a machine whose emptiness is
+    # discovered an hour away from the toolchain.
+    #
+    # THIS CANNOT CATCH EVERYTHING, and the limit is worth stating: if the
+    # failure happens BEFORE late-commands run, this block never executes and
+    # the install still reboots green. That case is caught after boot instead,
+    # by vmtest/assert-installed.sh. The two layers exist because neither
+    # covers the other.
+    #
+    # IT NOW CHECKS THE PACKAGES TOO, one dpkg-query per name in the baked list,
+    # and that is not redundant with the four paths above. Those four are a
+    # sample chosen because they were the visible casualties; the list is the
+    # actual claim the offline install makes. A repo missing one deb installs
+    # everything else and leaves, say, `hdparm` absent — invisible in a path
+    # check, invisible on a headless box, and a build-time refusal is no longer
+    # available because the ISO is already written. Cheap: ~40 dpkg-query calls.
+    - |
+      curtin in-target --target=/target -- bash -c '
+        missing=""
+        for p in /opt/homehub /usr/sbin/sshd /usr/bin/docker \
+                 /etc/systemd/system/homehub-firstboot.service; do
+          [ -e "$p" ] || missing="$missing $p"
+        done
+        if [ -n "$missing" ]; then
+          echo "homehub: FATAL - the install is incomplete. Missing:$missing" >&2
+          echo "homehub: refusing to reboot into a box that looks installed and is not." >&2
+          exit 1
+        fi
+        L=/opt/homehub/apt/packages.baked.list
+        if [ ! -s "$L" ]; then
+          echo "homehub: FATAL - $L is absent, so late-command 3c cannot have installed anything." >&2
+          exit 1
+        fi
+        notinst=""
+        while read -r pkg; do
+          [ -n "$pkg" ] || continue
+          dpkg-query -W -f=\${Status} "$pkg" 2>/dev/null | grep -q "^install ok installed$" \
+            || notinst="$notinst $pkg"
+        done < "$L"
+        if [ -n "$notinst" ]; then
+          echo "homehub: FATAL - the baked repo did not install:$notinst" >&2
+          echo "homehub: every one of those is in packages.list and was proven resolvable offline at build time," >&2
+          echo "homehub: so the payload and the repo that was baked have drifted apart. Refusing to reboot." >&2
+          exit 1
+        fi
+        echo "homehub: install completeness check passed ($(wc -l < "$L") baked package(s) installed)."
+      '
+
+  # ── If the install does not run, SAY WHY, on the console (2026-08-06) ──────
+  # The `match:` above halts by design on any machine it does not recognise.
+  # What Subiquity prints is `Failed to find matching device for {'serial':
+  # ...}` and nothing else — so "wrong machine" and "right machine, wrong
+  # serial format" look identical, and the operator is left with a rebooting
+  # box and no information. It also offers "press enter to start a shell" that
+  # cannot be accepted: `interactive-sections: []` plus `shutdown: reboot`
+  # take the box down first. That combination cost a site visit on 2026-08-06.
+  #
+  # This does NOT rescue the install — by the time it runs the config is
+  # applied and the target is decided. It makes the halt legible and names the
+  # way out. If the failure comes early enough that error-commands never fire,
+  # the GRUB entries are still there, which is why the way out is a menu entry
+  # and not something that depends on this block running.
+  #
+  # THE EXPECTED PIN IS READ BACK FROM THE SEED, not written here: this
+  # template is public and the serial is T1 (HomeHub's Materialize-Deploy
+  # substitutes it in from Personal). Nothing device-identifying is hardcoded.
+  error-commands:
+    - |
+      {
+        echo
+        echo "=============================================================="
+        echo " THE INSTALL FAILED."
+        echo "=============================================================="
+        echo
+        # WAS ANYTHING WRITTEN? DETERMINE IT, NEVER ASSUME IT.
+        #
+        # This banner used to assert "Nothing was written to any disk"
+        # unconditionally, because it was written assuming the only way to
+        # reach error-commands was the storage-pin halt, where nothing has been
+        # touched yet. On 2026-08-06 it printed exactly that over a disk that
+        # had already been partitioned and imaged - the failure was a LATER
+        # stage - and the operator reasonably believed the disk was untouched.
+        # A confident wrong answer about whether a disk was written is worse
+        # than no answer at all.
+        #
+        # /proc/mounts rather than mountpoint(1): always present, no package.
+        if grep -q ' /target ' /proc/mounts 2>/dev/null; then
+          TARGET_MOUNTED=yes
+          echo "STATE: /target IS MOUNTED - the target disk HAS been written."
+          echo "       This is NOT the storage-pin halt. A PARTIAL INSTALL exists"
+          echo "       on the disk below, and it may well boot while being"
+          echo "       incomplete. Do not assume the machine is untouched."
+        else
+          TARGET_MOUNTED=no
+          echo "STATE: /target is not mounted."
+          echo "       Most likely nothing was written by THIS run - but that is"
+          echo "       an inference from what is visible now, not a guarantee."
+        fi
+        echo
+        # PRESERVE THE EVIDENCE. Subiquity copies /var/log/installer to the
+        # target only on SUCCESS, so a failed install's logs die with the live
+        # system at the reboot that follows. On 2026-08-06 that is precisely
+        # what happened, and the post-mortem had nothing to read: the installed
+        # disk carried only the live medium's casper files.
+        if [ "$TARGET_MOUNTED" = yes ] && cp -a /var/log/installer /target/var/log/installer-failed 2>/dev/null; then
+          echo "LOGS: saved to /var/log/installer-failed/ ON THE TARGET DISK."
+          echo "      They survive the reboot - read them from the installed system."
+        else
+          echo "LOGS: could NOT be saved to the target. They are at"
+          echo "      /var/log/installer on this LIVE system and die at reboot."
+          echo "      Copy them off NOW if you need them."
+        fi
+        echo
+        echo "-- the tail of the installer's own log --"
+        tail -n 25 /var/log/installer/subiquity-server-debug.log 2>/dev/null \
+          || echo "   (no subiquity-server-debug.log - the failure was very early)"
+        echo
+        echo "-- the disk this image expects (its pin, read back from the seed) --"
+        for f in /autoinstall.yaml /cdrom/nocloud/user-data; do
+          [ -f "$f" ] || continue
+          sed -n '/^  storage:/,/^  [a-z]/p' "$f" | grep -E '^ +(serial|model|path|wwn):' && break
+        done
+        echo
+        echo "-- the disks this machine actually reports --"
+        lsblk -dn -o NAME,SIZE,MODEL,SERIAL 2>/dev/null
+        echo
+        echo "-- udev ID_SERIAL per disk (THIS is what 'match: serial' compares) --"
+        for d in /dev/sd? /dev/nvme?n? /dev/mmcblk?; do
+          [ -b "$d" ] || continue
+          echo "   $d  $(udevadm info --query=property --name="$d" 2>/dev/null | sed -n 's/^ID_SERIAL=//p')"
+        done
+        echo
+        # The advice DIFFERS by state, because the wrong advice here costs an
+        # evening. The GRUB entries solve a pin that matched nothing; they solve
+        # nothing at all once curtin has written the disk.
+        if [ "$TARGET_MOUNTED" = yes ]; then
+          echo "THE DISK WAS ALREADY WRITTEN, so this is NOT the pin halting and"
+          echo "the unpinned GRUB entry will not help. The cause is in the log"
+          echo "above and in /var/log/installer-failed/ on the installed system."
+          echo "Expect a machine that boots and is INCOMPLETE."
+        else
+          echo "If a disk above IS this machine's internal disk, the pin is most"
+          echo "likely the SHORT serial. Subiquity matches udev ID_SERIAL, usually"
+          echo "MODEL_SERIAL_LUN - not the bare serial on the sticker or in lsblk."
+          echo
+          echo "TO INSTALL ON THIS MACHINE ANYWAY, now, without rebuilding the ISO:"
+          echo "  reboot, and at the GRUB menu (10 second timeout) choose"
+          echo "    Install - choose target disk manually (unpinned)"
+          echo "  It stops at the storage screen for you to pick and confirm a disk."
+          echo
+          echo "TO LOOK AROUND FIRST: choose 'Diagnostic Shell (no autoinstall)'."
+        fi
+        echo "=============================================================="
+        echo
+      } > /dev/console 2>&1
 
   # No reboot prompt — power-cycle straight into the running box.
   shutdown: reboot

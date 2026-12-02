@@ -1,0 +1,245 @@
+# stack/autoinstall/wall/packages.list — every package the WALL PANEL installs.
+#
+# The hub's ../packages.list carries the full argument for why this list lives
+# in a file instead of in the user-data's `packages:`. The short version: that
+# key runs BEFORE any late-command, so nothing a late-command adds can help it,
+# and a single entry left there is enough to make the install reach for the
+# archive and die there when the network is not up.
+#
+# Five things read this file and none of them retypes it:
+#
+#   vmtest/export-apt.sh                     bakes the closure into an apt repo
+#   wall/user-data late-command 3c           installs FROM that repo, reading
+#                                            this file off the payload
+#   vmtest/assert-installed.sh               asserts each name on the booted panel
+#   vmtest/lib/common.sh (assert_electron_runtime_deps)
+#                                            refuses to bake a shell artifact
+#                                            whose DT_NEEDED list is not covered
+#   vmtest/test-wall-artifact.sh             installs exactly this list in a
+#                                            container and runs ldd against it
+#
+# FORMAT: one package per line, `#` comments to end of line, blank lines ignored.
+#
+# REBUILD THE BAKED REPO WHEN YOU CHANGE THIS FILE:
+#   bash vmtest/export-apt.sh --target wall --out .out-wall/apt
+
+ca-certificates
+curl
+cage                   # single-surface Wayland kiosk compositor (the session)
+seatd                  # seat management fallback if the logind seat path fails
+xdg-utils
+fonts-dejavu-core
+util-linux             # rtcwake — the PRIMARY wake source (D-W4)
+network-manager        # quirk 5: powersave off, and the netplan renderer
+# AND THE SUPPLICANT, NAMED EXPLICITLY, because network-manager only RECOMMENDS
+# it and vmtest/export-apt.sh bakes the repo with --no-install-recommends. So
+# the panel installed NetworkManager with no 802.11 backend and said nothing at
+# install time; it failed 45 minutes later, on the wall, as:
+#
+#   NetworkManager[840]: <error> device (wlp1s0): Couldn't initialize supplicant
+#     interface: Failed to D-Bus activate wpa_supplicant service
+#
+# repeating every 13 seconds, taking systemd-networkd-wait-online with it, then
+# wall-firstboot (After=network-online.target), then the kiosk session — a black
+# screen whose stated cause is four services away from the missing package.
+# Measured 2026-09-03 on the real panel: /usr/sbin/wpa_supplicant absent, the
+# radio fine, ath10k bound, firmware loaded, both rfkill switches enabled.
+#
+# THE SAME SHAPE AS THE RESOLVER BELOW, and the reason both are named here
+# rather than left to Recommends: this list is what the install-completeness
+# check reads, so naming it means a panel that did not get it REFUSES TO REBOOT
+# instead of reaching the wall and failing quietly.
+wpasupplicant          # NetworkManager's and networkd's 802.11 backend; without it there is no Wi-Fi at all
+# THE REGULATORY DATABASE, dropped by the same --no-install-recommends. Without
+# it the kernel keeps the conservative world regulatory domain, which forbids
+# 2.4 GHz channels 12-13 and most of the 5 GHz band outright. The panel would
+# then not merely connect badly to an AP on one of those channels - it would not
+# SEE it, and the symptom is "the SSID is not in range" on a radio that is
+# working perfectly. Not the current fault; named so it can never become one.
+wireless-regdb         # kernel regulatory data; without it whole channels are invisible
+# THE PANEL HAD NO RESOLVER AT ALL UNTIL 2026-08-08, and nothing said so.
+# `systemctl is-active systemd-resolved` answered `not-found`: the package was
+# never installed, so /etc/resolv.conf sat as a DANGLING symlink to
+# ../run/systemd/resolve/stub-resolv.conf and glibc had nowhere to ask. networkd
+# knew the nameserver perfectly well — `networkctl status` printed
+# `DNS: <hub>` — it just had nothing to write it into.
+#
+# HOW IT PRESENTED, and this is why it belongs in a package list with a
+# paragraph attached: the wall went BLANK. Electron failed the kiosk URL with
+# ERR_NAME_NOT_RESOLVED, wall-sync could not resolve the hub for the music mount
+# or Mini-serv for the frame pull, both manifests were therefore missing, and the
+# only visible symptom on a wall-mounted display was a dark screen. Every one of
+# those looks like a different fault and all of them were this.
+#
+# The hub never showed it because its heavier package set pulls resolved in
+# transitively; the panel's deliberately lean one does not. Neither list named
+# it, so neither install was actually asking for it — the hub was lucky.
+systemd-resolved       # /etc/resolv.conf; without it the panel resolves NOTHING
+# AND ITS SIBLINGS, for the reason the hub's list now spells out at length:
+# every binary from the systemd source Depends on systemd (= ${binary:Version})
+# EXACTLY, so naming one drags the whole family to the archive's version and apt
+# DELETES any sibling the baked repo cannot match.
+#
+# MEASURED ON THIS PANEL, 2026-08-08, after it installed and came up looking
+# perfectly healthy: `udev` survived at 8.16 (the wall's heavier set happened to
+# carry it), but `libnss-systemd` and `systemd-timesyncd` were both left
+# `deinstall ok config-files` at 8.12 — REMOVED. The hub, whose list did not
+# drag udev, lost udev too and reached emergency.target on every boot.
+#
+# So the panel has been running with NO TIME SYNCHRONISATION, on a device whose
+# entire job is to display a wall clock and honour a sleep window. Nothing
+# reported it: the box boots, the kiosk paints, and the clock is simply wrong by
+# however far the RTC has drifted. That is the failure mode this repo keeps
+# meeting — a machine that looks healthy while missing something load-bearing.
+udev                   # /dev/disk/by-uuid/* — local-fs.target cannot resolve without it
+systemd-timesyncd      # the wall shows a CLOCK; it was being removed at install
+libnss-systemd         # base-installed sibling; strict-versioned against systemd
+
+# -- systemd-sysv + libpam-systemd: NAMED, not left to the graphical closure --
+# A27, ruled by the Owner 2026-08-29. NEITHER IS A PACKAGE THE WALL NEEDS
+# INSTALLING - the install base already has both. They are named so a MATCHING
+# VERSION is always fetched into the baked repo, which is a different guarantee
+# from "something already pulls them in".
+#
+# WHY IT WAS NOT SAFE TO LEAVE THEM TRANSITIVE, and this is measured on the HUB
+# rather than argued: both images bake a systemd newer than the 24.04.4 base
+# (255.4-1ubuntu8.17 vs 8.12), because systemd-resolved and systemd-timesyncd
+# depend on `systemd (= <exact version>)`. That obliges apt to move the
+# version-locked siblings in lockstep. On the hub, with IDENTICAL systemd
+# versions, the core list alone fetched systemd-sysv (238 debs, resolve OK) and
+# the same list plus 22 optional packages did NOT (430 debs, resolve BROKEN).
+# Nothing about the core list changed - apt simply picked a different plan once
+# it had more packages to choose from.
+#
+# So "the wall build passes today" was never evidence about tomorrow: switching
+# on an unrelated wall feature could evaporate a transitive dependency, and the
+# failure would name neither the feature nor the package. The two outcomes are
+# an offline resolve dying on `init : PreDepends: systemd-sysv`, or - worse, for
+# libpam-systemd - apt NOT FAILING AT ALL and planning a removal that cascades
+# into snapd, polkitd, ubuntu-server and the boot path, with only
+# export-apt.sh's --no-remove guard between that plan and an ISO.
+#
+# They are already downloaded, so the ISO does not grow. The full derivation is
+# in ../packages.list lines 193-239; this is the wall half of it.
+systemd-sysv           # init PRE-depends on it; must match the baked systemd
+libpam-systemd         # base-installed sibling; a silent removal cascades
+
+# ── the media sync (OI-15): the panel PULLS, so it needs a cifs client ───────
+cifs-utils             # mount.cifs — the read-only mount of the media share
+rsync                  # the mirror itself (`rsync -a --delete`)
+python3                # wall-media-manifest.py (JSON escaping, not bash) and
+                        # wall-occupancy.py (the SN-015 power decision).
+                       # Present anyway (cloud-init needs it); listed so the
+                       # dependency is explicit rather than inherited by luck.
+alsa-utils             # audio sink pinning (WSN-012 lives in the app's runbook)
+pulseaudio-utils
+# ALSA'S CONFIG DATA, NAMED FOR THE SAME REASON AS THE SUPPLICANT ABOVE.
+# libasound2t64 only RECOMMENDS these two, and the repo is baked with
+# --no-install-recommends, so a panel that asks for audio would arrive with the
+# library and none of the per-card configuration it reads. Found 2026-09-03 by
+# resolving this list with and without recommends against the server squashfs's
+# own dpkg status: 88 Recommends are dropped, and these were the audio ones.
+# Cheap, and the failure they prevent (a codec that never produces sound, with
+# nothing in any log to say why) is expensive to chase on a wall-mounted box.
+alsa-ucm-conf          # per-card use-case configs; without them many codecs never route output
+alsa-topology-conf     # DSP topology data, same relationship, same reason
+va-driver-all          # VA-API decode; quirk 6 says PROVE it is engaged
+vainfo
+
+# grim — screenshot the RUNNING kiosk over SSH, from inside the compositor:
+#   sudo -u panel env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim /tmp/panel.png
+# The panel is on a wall, often asleep, and hard to photograph; "send me a
+# picture of what it is showing" is otherwise a trip across the office. It is
+# also the ONLY way to see a cage session on real hardware — /dev/fb0 is the
+# text console underneath and shows nothing once cage takes over KMS, and
+# Hyper-V's thumbnail API does not exist off a VM. ~50 KB, wlr-screencopy.
+grim
+
+unattended-upgrades    # same hands-off patching posture as the hub
+# Explicit here for the same reason it is explicit on the hub: `ssh:
+# install-server` is an apt install at the pre-late-command moment and is now
+# `false`. This line is the panel's only door once it is on a wall.
+openssh-server
+
+# ── the Electron runtime's shared libraries (IF-005 / PKG-1) ────────────────
+# The shell artifact ships its own Electron binary but NOT the ~24 system
+# libraries it links against — those are the image's job. Every name below is
+# derived from the shipped binary's own DT_NEEDED list and is enforced:
+# ./electron-runtime-deps.tsv maps soname -> package, and the wall builder
+# (vmtest/lib/common.sh assert_electron_runtime_deps) refuses to bake an
+# artifact whose dependencies are not all covered here. Do not prune this list
+# by eye — a missing library is a BLACK WALL, not an error message: Electron
+# exits before painting, wall-kiosk.sh restarts it every 3 s, and `[ -x ]` stays
+# true so the NOT INSTALLED screen never fires either.
+# The `t64` suffixes are 24.04's 64-bit-time_t renames; the old names do not
+# exist in noble and apt would fail the install outright.
+libx11-6
+libxcomposite1
+libxdamage1
+libxext6
+libxfixes3
+libxrandr2
+libasound2t64
+libatk1.0-0t64
+libatk-bridge2.0-0t64
+libatspi2.0-0t64
+libcairo2
+libcups2t64
+libdbus-1-3
+libexpat1
+libgbm1
+libglib2.0-0t64
+libgtk-3-0t64
+libnspr4
+libnss3
+libpango-1.0-0
+libudev1
+libxcb1
+libxkbcommon0
+
+# Optional panel sensing installation. Heavy Python packages remain a separate
+# complete hash-pinned offline wheelhouse; never downloaded during first boot.
+python3-venv
+# python3-venv upgrades the base Python stack. Keep Vim's matching runtime in
+# the closure so apt's no-removal proof preserves vim and ubuntu-server.
+libpython3.12t64
+python3-evdev           # whole-gesture touchscreen filter; baked for offline installs
+ffmpeg
+python3-opencv         # SR-024: offline MOG2/morphology/connected-components Door detector
+bluez
+# A2DP SINK. The panel is something a phone or laptop CONNECTS TO and plays
+# through; bluez alone cannot carry audio. bluez-alsa is the ALSA-native option
+# and the only one that fits this box: the whole audio path here is raw ALSA
+# (dmix/dsnoop/snd-aloop, see asound-trigger-mode.conf), and PipeWire would mean
+# replacing that working path rather than joining it. bluealsa-aplay writes to
+# the ALSA `default` PCM, which is exactly where the amplifier's detector is
+# already listening -- see wall-bluealsa-aplay-override.conf.
+bluez-alsa-utils
+# The pairing agent is a real BlueZ D-Bus agent (wall-bluetooth-agent.py): it
+# must call RegisterAgent AND RequestDefaultAgent, which `bluetoothctl --agent`
+# does not do. Both of these are present on the panel today only as transitive
+# dependencies of something else, which is not a guarantee -- an offline image
+# that drops the package pulling them in would install an agent that cannot
+# import its own bindings, and the failure would be a pairing window that opens
+# and then refuses everything.
+python3-dbus
+python3-gi
+
+# ── the echo canceller (item 23 step 6; HomeHub docs/AEC_SPIKE_2026-09-14.md) ──
+# BUILT ON THE PANEL, NOT SHIPPED AS A BINARY. wall-firstboot.sh compiles
+# stack/autoinstall/wall/aec at every boot, which is what keeps the daemon
+# matched to the libraries it links against and makes an out-of-date binary
+# impossible to leave behind. The cost is a compiler in the image; the
+# alternative is a prebuilt object whose provenance nothing on the panel can
+# check and whose ABI nothing re-verifies after an apt upgrade.
+#
+# The runtime package is libspeexdsp1, which bluez-alsa-utils already pulls in
+# transitively -- named EXPLICITLY here for the same reason python3-dbus is: a
+# transitive dependency is not a guarantee, and an offline image that dropped
+# the package pulling it in would install a daemon that cannot start.
+gcc
+libc6-dev
+make
+libspeexdsp1
+libspeexdsp-dev        # speex_echo_*, speex_preprocess_*, speex_resampler_*
+libasound2-dev         # the daemon opens both PCMs itself; see the spike, 6.1

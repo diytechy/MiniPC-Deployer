@@ -1,11 +1,13 @@
-# Per-boot wake-source enablement for the wall panel (D-W4).
+# Per-boot wake-source policy for the wall panel (D-W4; SR-017).
 #
-# This is NOT a first-boot job: ACPI wake sources (/proc/acpi/wakeup) and USB
-# device wakeup flags do NOT persist across a reboot, so they must be re-applied
-# every single boot or the mouse silently stops being able to wake the panel.
+# This is NOT a first-boot job: USB device wakeup flags do NOT persist across a
+# reboot, so they are set again every single boot. Left armed, the USB2 root hub
+# ended every night suspend within seconds (measured 2026-11-24..28), so the policy
+# is OFF for every USB device. The RTC alarm and the power button are the panel's
+# only wakes (the Owner, 2026-11-28).
 [Unit]
-Description=Enable the wall panel's wake sources (ACPI USB controller + USB devices)
-# Late enough that USB devices are enumerated — the flags are per-device.
+Description=Turn off the wall panel's USB wake sources (the RTC alarm and the power button wake it)
+# Late enough that USB devices are enumerated - the flags are per-device.
 After=multi-user.target
 
 [Service]

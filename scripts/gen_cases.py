@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate test-case combinations from a requirement's input dimensions.
 
-Stack-agnostic kit, stdlib-only (Python 3.8+). A requirement is rarely satisfied
+Stack-agnostic kit, stdlib-only (Python 3.11+). A requirement is rarely satisfied
 by one happy-path test: each variable input is a *dimension*, and defects hide at
 the **boundaries** of each dimension and in the **interactions** between them.
 Enumerating the full Cartesian product exercises every interaction but explodes
@@ -40,54 +40,53 @@ Spec grammar (one string; ';'-separated dimensions, optional '@strategy'):
   can lift a cell straight into --spec.
 
 Usage:
-    python scripts/gen_cases.py --spec "SPEC" [--strategy S] [--format table|params|csv]
-                                [--id SR-003] [--tier Full]
+    python scripts/gen_cases.py --spec "SPEC" [--strategy S] [--format table|params|toml|csv]
+                                [--id SR-006] [--tier Full]
 
 Examples:
     python scripts/gen_cases.py --spec "size=range[0..2GiB]; field=set{plain,comma,quote,newline}; enc=set{utf8,utf16}"
     python scripts/gen_cases.py --spec "mode=set{Mirror,HashAddressed}; compress=bool; count=range[0..1e6]" --format params
+
+Component: CMP-009
+
+Contracts: IF-017 — the interface seam this module declares (process.md §8;
+row of record in docs/requirements/interfaces.toml).
+
+Contract IF-017: LLR-024's obligation delivered as a CLI here, and a crossing
+    out of the kit. Given one `--spec` string it derives the values worth
+    testing per dimension — a range contributes its bounds plus any listed
+    interior points, a set one representative per class, a bool both — and
+    combines them by the declared strategy, defaulting to pairwise above two
+    dimensions. The cases are printed on stdout in the requested format and
+    nothing is written: the output is text for a human or a registry to take up.
+    The spec grammar is the one the requirement registry's permutations cell
+    uses, so a cell lifts straight into `--spec`, and the same spec always
+    yields the same cases.
 """
 
 import argparse
+import csv
 import itertools
-import re
+import sys
+
+import spine_carrier
+
+# The console guard's one home is the shipped package (WI-448 / D-8);
+# aliased to the module-local name so no call site changes.
+from kitlib.config import utf8_console as _utf8_console
+from kitlib.spine import REGISTRY_KEYS, parse_dimensions
 
 
 def parse_spec(spec):
-    """Return (dims, strategy_or_None). dims = list of (name, values, boundary_flags)."""
-    strategy = None
-    dims = []
-    for seg in spec.split(";"):
-        seg = seg.strip()
-        if not seg:
-            continue
-        if seg.startswith("@"):
-            strategy = seg[1:].strip().lower()
-            continue
-        if "=" not in seg:
-            raise SystemExit("bad dimension (no '='): {!r}".format(seg))
-        name, rhs = seg.split("=", 1)
-        name, rhs = name.strip(), rhs.strip()
-        m = re.match(r"range\[(.+?)\.\.(.+?)(?:\|(.+))?\]$", rhs)
-        if m:
-            lo, hi = m.group(1).strip(), m.group(2).strip()
-            interior = [v.strip() for v in (m.group(3) or "").split("|") if v.strip()]
-            values = [lo, hi] + interior
-            # boundary = the two extremes; interior points are nominal (not boundary)
-            flags = [True, True] + [False] * len(interior)
-        elif rhs.startswith("set{") and rhs.endswith("}"):
-            values = [v.strip() for v in rhs[4:-1].split(",") if v.strip()]
-            flags = [False] * len(values)
-        elif rhs == "bool":
-            values, flags = ["true", "false"], [True, True]
-        else:
-            raise SystemExit("unrecognized dimension type: {!r}".format(seg))
-        if not values:
-            raise SystemExit("dimension {!r} has no values".format(name))
-        dims.append((name, values, flags))
-    if not dims:
-        raise SystemExit("no dimensions parsed from spec")
-    return dims, strategy
+    """Return (dims, strategy_or_None). dims = list of (name, values, boundary_flags).
+
+    The grammar's one parser is `kitlib.spine.parse_dimensions`, which a design
+    row's `dimensions` cell is checked against too; a spec it refuses exits
+    here with its message."""
+    try:
+        return parse_dimensions(spec)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def pair_key(a, va, b, vb):
@@ -164,7 +163,67 @@ def boundary_corners(dims):
     return out
 
 
+def emit_toml_rows(cases, args, strategy, param_str):
+    """Paste-ready TC tables, one per case.
+
+    `param_str` is passed in rather than imported: it closes over the spec's
+    dimension NAMES, which only `main` has parsed."""
+    # TC tables ready to paste (fill the id / verifies / expected / evidence).
+    # The KEYS match registries/test-cases.template.toml — a pasted row must
+    # speak the carrier the registry is written in, which is the whole point
+    # of this format: the repo-review M-2 defect was paste-ready rows drifting
+    # out of the registry's shape, and pasting CSV into a TOML registry is
+    # that defect with the volume turned up. `automated = "Yes"` needs a
+    # non-empty evidence cell at --strict-schema, hence the fill-me hint.
+    for c in cases:
+        print("[test.TC-xxx]")
+        print('verifies = ["{}"]'.format(args.id or "SR-xxx"))
+        print('level = "Unit"')
+        print('method = "{} combination"'.format(strategy))
+        print('tier = "{}"'.format(args.tier))
+        print('parameters = "{}"'.format(param_str(c)))
+        print(
+            'expected = "Satisfies {} AcceptanceCriteria"'.format(args.id or "SR-xxx")
+        )
+        print('automated = "Yes"')
+        print('evidence = "(fill: evidence ref)"')
+        print('status = "Drafted"')
+        print()
+
+
+def emit_csv_rows(cases, args, strategy, param_str):
+    """Paste-ready TC rows for the LEGACY carrier."""
+    # The LEGACY carrier's paste form, kept for a repo that has not run
+    # migrate_carrier yet (the TOML form above is the one the shipped
+    # registries take). Header order is the template's key order.
+    columns = [
+        "TC-ID",
+        *(spine_carrier.SPINE_COLUMN[k] for k in REGISTRY_KEYS["TC-ID"]),
+    ]
+    writer = csv.DictWriter(sys.stdout, columns, lineterminator="\n")
+    writer.writeheader()
+    for c in cases:
+        writer.writerow(
+            {
+                "TC-ID": "TC-xxx",
+                "Verifies": args.id or "SR-xxx",
+                "Level": "Unit",
+                "Method": "{} combination".format(strategy),
+                "Tier": args.tier,
+                "Parameters": param_str(c),
+                "Expected": "Satisfies {} AcceptanceCriteria".format(
+                    args.id or "SR-xxx"
+                ),
+                "Automated": "Yes",
+                "Evidence": "(fill: evidence ref)",
+                "Status": "Drafted",
+            }
+        )
+
+
+# Implements: SR-024, LLR-024
 def main():
+    _utf8_console()
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -175,9 +234,11 @@ def main():
         default=None,
         help="override the spec's @strategy / the default",
     )
-    ap.add_argument("--format", choices=["table", "params", "csv"], default="table")
     ap.add_argument(
-        "--id", default="", help="requirement id to label rows (e.g. SR-003)"
+        "--format", choices=["table", "params", "toml", "csv"], default="table"
+    )
+    ap.add_argument(
+        "--id", default="", help="requirement id to label rows (e.g. SR-006)"
     )
     ap.add_argument("--tier", default="Full", help="Tier to stamp on emitted TC rows")
     args = ap.parse_args()
@@ -226,20 +287,10 @@ def main():
     if args.format == "params":
         for c in cases:
             print(param_str(c))
+    elif args.format == "toml":
+        emit_toml_rows(cases, args, strategy, param_str)
     elif args.format == "csv":
-        # TC rows ready to paste (fill TC-ID / Verifies / Expected).
-        print("TC-ID,Verifies,Level,Method,Tier,Parameters,Expected,Automated,Status")
-        for c in cases:
-            print(
-                'TC-xxx,{},Unit,{} combination,{},"{}",'
-                '"Satisfies {} AcceptanceCriteria",Yes,Draft'.format(
-                    args.id or "SR-xxx",
-                    strategy,
-                    args.tier,
-                    param_str(c),
-                    args.id or "SR-xxx",
-                )
-            )
+        emit_csv_rows(cases, args, strategy, param_str)
     else:
         print("| # | " + " | ".join(names) + " |")
         print("|---|" + "|".join("---" for _ in names) + "|")

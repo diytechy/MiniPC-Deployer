@@ -1,0 +1,87 @@
+[Unit]
+# READ ANTIGRAVITY'S USAGE WITH agy, AND LEAVE IT IN ONE FILE (SR-197; HomeHub
+# docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md).
+#
+# THE SPLIT. The usage feeder (homehub-ai-usage.service) never runs agy and never
+# touches a Google token (SR-021): it reads /var/lib/homehub-ai-antigravity/
+# usage.json, which THIS unit writes. agy has to write its own state -- and its
+# token, when it refreshes the login -- under ~/.gemini, so the one unit allowed
+# to is this one, and it may write nothing else but its own StateDirectory.
+#
+# WHAT RUNS. antigravity_usage_collect.py: `agy -p /usage --output-format json`,
+# stdin /dev/null, a 90 s hard bound (agy waits its own 60 s for an OAuth code on
+# a dead login, ignoring --print-timeout), the answer classified ok / auth / error
+# -- an "auth" answer checked with one unauthenticated GET to Google's OAuth token
+# endpoint, and made an "error" when that is unreachable or answers 5xx -- and
+# written atomically, 0600. Nothing agy prints on stderr is kept: on a dead
+# login that is a fresh sign-in URL. Measured on the hub 2026-11-22 (agy 1.5.14,
+# phase 0, every hardening line below): exit 0 in 3.1 s, 0 tokens.
+#
+# IT IS INSTALLED ONLY WHEN `antigravity` IS IN AI_USAGE_SOURCES, by
+# setup-ai-usage.sh, which also removes it when the source is dropped.
+Description=HomeHub: read Antigravity usage with agy for the AI-usage feeder (SR-197)
+Documentation=file:///opt/homehub/stack/ai-usage/README.md
+After=network-online.target
+Wants=network-online.target
+# "NOT INSTALLED YET" and "LOGIN OWED" ARE QUIET STATES (Owner 2026-10-11), and,
+# exactly as for the Gemini keeper, they are ExecCondition= gates, never
+# Condition*=| lines (systemd merges every Condition*=| of a unit and its drop-ins
+# into ONE OR group). This unit gates on the CLI; the drop-in ADDS the gate on
+# the credential file. Both must pass, and only an EMPTY path skips: a dangling
+# link or a non-executable file is "there", so the run starts and fails loudly.
+
+[Service]
+Type=oneshot
+# User=/Group=, HOME, ReadWritePaths=-<home>/.gemini and the credential gate
+# arrive in a drop-in written by setup-ai-usage.sh from the effective account --
+# not `%h`, which in a system unit is /root.
+NoNewPrivileges=yes
+
+# THE HUB'S USAGE-FEEDER HARDENING, LINE FOR LINE, plus exactly two writable
+# places: ~/.gemini (the drop-in) and the StateDirectory below.
+ProtectHome=read-only
+StateDirectory=homehub-ai-antigravity
+StateDirectoryMode=0700
+# agy asks whether to trust "the contents of this project", the cwd. It is given
+# its own empty directory rather than the home, and it needs no trust anywhere
+# for /usage (phase 0: it was never given any).
+WorkingDirectory=/var/lib/homehub-ai-antigravity
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# No self-update: the binary is root-owned and pinned by hash in the provisioner's
+# manifest, and an update would only fail against it. No account name or e-mail
+# in the answer. The collector forces both again for its child.
+Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
+Environment=AGY_CLI_HIDE_ACCOUNT_INFO=true
+
+# The `+` runs the gate with full privileges (User= not applied), so a CLI behind
+# a path the account cannot see reads "there" and the run fails loudly instead of
+# skipping. ExecCondition exit 1 = SKIP, and the unit is not marked failed.
+ExecCondition=+/bin/sh -c '[ -e "$$1" ] || [ -L "$$1" ]' gate /usr/local/bin/agy
+ExecStart=/usr/bin/python3 /opt/homehub/stack/ai-usage/antigravity_usage_collect.py
+
+# Above the collector's whole run (90 s for agy + 5 s to reap it + 15 s for the
+# probe = 110 s; the test holds the sum below this line), so systemd never kills
+# it first; far below the timer's five minutes, and systemd never starts a oneshot that is
+# still activating, so runs cannot stack.
+TimeoutStartSec=150
+# A failed read is not retried into a loop against Google; the timer brings the
+# next one round in five minutes.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

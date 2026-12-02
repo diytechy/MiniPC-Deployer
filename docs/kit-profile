@@ -1,0 +1,8 @@
+# Kit profile — the structural scaffold choices this repo was generated
+# with. docs/process.md + docs/process-options.md are GENERATED from the
+# kit masters by omitting the sections this profile turns off (omitted
+# sections keep their heading + a one-line stub; § labels never
+# renumber). A re-sync REGENERATES from this file: bootstrap re-reads it
+# when --stack/--omit aren't passed. See ADOPTING.md §6.
+stack=python
+omit=

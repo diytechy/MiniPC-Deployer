@@ -16,10 +16,25 @@ repo (`TRACKER_DATA_REMOTE`) or in the per-user data dir, not in this repo —
 the "no product source" constraint applies to definitions as much as to code.
 
 The seeded path this knob exists for is the **A19 two-VM gate**, which points
-`TRACKER_SEED_SRC` at `../sim/tracker-seed` — a committable fixture whose
-`definitions/drives.md` declares `library-mounted` and `backup-drive-mounted`,
-the two check ids the gate asserts the panel renders red. Without it the gate
-hub comes up with an empty `/data`, reports `healthy` (the healthcheck probes
-`/healthz`, which is data-free by design — SR-040), and the panel renders a
-tracker with no items: "no red drive check" and "the drive check is green" look
-identical on a wall.
+`TRACKER_SEED_SRC` at `../sim/tracker-seed`. SN-014/SR-018 reserve one
+`file-share-backup-health` item for the file-share/whole-library-backup
+contract; no legacy per-drive or backup-run definition is target state.
+
+## Required manual inventory rebaseline after this migration
+
+Replacing several definitions with one intentionally makes the external
+`homehub-tracker-defs-guard` inventory **shrink** and report red. That is
+expected evidence of a changed definition set, not a reason to weaken or
+automatically reset the guard. After the deployed tracker definitions have been
+inspected and the single combined item is confirmed, the operator must run:
+
+```sh
+sudo homehub-tracker-defs-guard --check
+sudo homehub-tracker-defs-guard --baseline
+sudo homehub-tracker-defs-guard --check
+```
+
+The first command records the pre-baseline discrepancy; the final command must
+be green. Never run `--baseline` before inspecting the actual tracker set, and
+never automate it in first boot or the timer: that would launder an accidental
+definition deletion.

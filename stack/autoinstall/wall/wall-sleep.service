@@ -6,10 +6,20 @@
 # Both SLEEP_MODEs share this one unit: the script decides whether "sleep" means
 # S3 suspend (arm the RTC alarm first, then suspend) or backlight-off, which is
 # what makes falling back to L1 a one-line config change.
+#
+# With NIGHT_SLEEP=observe or suspend (Sleep B, SR-182) SLEEP_START only opens
+# the night window: `start` journals one line and writes nothing. The panel
+# shell decides when the panel sleeps and wall-night-sleep.service executes it.
+#
+# NO Conflicts=sleep.target any more (Sleep B v5 sections 7 and 9). It used to
+# say "do not fight a manual suspend/resume in progress", but on the legacy path
+# (NIGHT_SLEEP=off) this very unit submits the suspend, and a conflict with the
+# target its own suspend activates would have systemd stop it inside that
+# transaction (reasoned from the unit semantics, never observed: the live panel
+# keeps its CPU awake). wall-resume.service now owns everything after a resume,
+# whoever suspended.
 [Unit]
 Description=Wall panel: enter the sleep window
-# Do not fight a manual suspend/resume in progress.
-Conflicts=sleep.target
 
 [Service]
 Type=oneshot

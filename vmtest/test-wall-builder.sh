@@ -115,6 +115,31 @@ WALL_DIR="$SANDBOX/stack/autoinstall/wall"
 SYNC="$WALL_DIR/wall-sync.sh"
 BUILDER="$SANDBOX/vmtest/build-wall-seed.sh"
 
+# ── a STAND-IN for the baked apt repo (2026-08-06) ───────────────────────────
+# `packages:` is empty, so stage_apt_into_payload REFUSES a build with no
+# offline repo — every case below needs one. Baking the real thing costs docker,
+# a network and ~130 MB per run, and none of that is what this suite tests: what
+# it tests is the STAGER and its stamp guard. So, the shape the stager judges —
+# a non-empty Packages index, a *.deb, and a packages.baked.list DERIVED from
+# the tracked packages.list, so the stamp check runs for real. Not
+# ALLOW_MISSING_APT=1, which would make every case skip the stager entirely.
+fake_apt_repo() {
+    local dir="$1" list="${2:-$WALL_DIR/packages.list}"
+    rm -rf "$dir"; mkdir -p "$dir"
+    printf 'Package: vmtest-stand-in\nVersion: 0\nArchitecture: all\n\n' > "$dir/Packages"
+    : > "$dir/vmtest-stand-in_0_all.deb"
+    awk '{ sub(/#.*/, ""); gsub(/[[:space:]]/, ""); if (length($0)) print }' "$list" \
+        > "$dir/packages.baked.list"
+}
+FAKE_APT="$WORK/apt"
+fake_apt_repo "$FAKE_APT"
+
+# refresh_fake_apt — re-derive the stamp after a case has edited packages.list.
+# The dependency-gate cases below REMOVE a package from the list to prove the
+# refusal; without this the stager would then refuse first, for drift, and the
+# case would report the wrong reason.
+refresh_fake_apt() { fake_apt_repo "$FAKE_APT"; }
+
 skip_case() { printf 'SKIP  %s\n      %s\n' "$1" "$2"; skip=$((skip + 1)); }
 pass_case() { printf 'ok    %s\n' "$1"; pass=$((pass + 1)); }
 fail_case() { printf 'FAIL  %s\n      %s\n' "$1" "$2"; fail=$((fail + 1)); }
@@ -148,7 +173,10 @@ expect_refusal() {
     local name="$1" needle="$2"; shift 2
     [ "$1" = "--" ] && shift
     local out="$WORK/out.txt"
-    if env "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1; then
+    # APT_OUT FIRST so a case can override it (env takes the last assignment
+    # of a name); OUT_DIR stays last because no case may redirect where this
+    # suite deletes.
+    if env APT_OUT="$FAKE_APT" "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1; then
         printf 'FAIL  %s\n      the build SUCCEEDED; it was supposed to refuse\n' "$name"
         fail=$((fail + 1)); return
     fi
@@ -166,7 +194,7 @@ expect_success() {
     local name="$1" needle="$2"; shift 2
     [ "$1" = "--" ] && shift
     local out="$WORK/out.txt"
-    if env "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1 \
+    if env APT_OUT="$FAKE_APT" "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1 \
        && grep -qF "$needle" "$out"; then
         printf 'ok    %s\n' "$name"
         pass=$((pass + 1))
@@ -185,7 +213,7 @@ expect_absent() {
     local name="$1" needle="$2"; shift 2
     [ "$1" = "--" ] && shift
     local out="$WORK/out.txt"
-    if ! env "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1; then
+    if ! env APT_OUT="$FAKE_APT" "$@" OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$out" 2>&1; then
         fail_case "$name" "the build FAILED; it was supposed to succeed. $(grep -m1 FATAL "$out" | cut -c1-160)"
         return
     fi
@@ -242,8 +270,11 @@ assert_file_matches "wall-sync-frame.service runs the sync with EXACTLY --only f
     "$WALL_DIR/wall-sync-frame.service" '^ExecStart=/usr/local/sbin/wall-sync\.sh --only frame$'
 assert_file_matches "wall-sync-frame.service is bounded (TimeoutStartSec)" \
     "$WALL_DIR/wall-sync-frame.service" '^TimeoutStartSec=[0-9]+$'
-assert_file_matches "wall-sync-frame.timer fires a minute after the run FINISHES" \
-    "$WALL_DIR/wall-sync-frame.timer" '^OnUnitInactiveSec=1min$'
+assert_file_matches "wall-sync-frame.timer fires 30 minutes after the run FINISHES" \
+    "$WALL_DIR/wall-sync-frame.timer" '^OnUnitInactiveSec=30min$'
+# ...and arms before the service has ever run (SR-112: without it, never).
+assert_file_matches "wall-sync-frame.timer arms from its own start (OnActiveSec)" \
+    "$WALL_DIR/wall-sync-frame.timer" '^OnActiveSec=3min$'
 # OnUnitActiveSec measures from ACTIVATION, so a run longer than the period
 # re-fires immediately — and the file used to claim, in a comment, that it meant
 # "after the last run finished".
@@ -258,9 +289,9 @@ assert_file_matches "wall-sync.service still syncs BOTH flows (no --only)" \
 # enabled are units the panel does not have.
 UD="$WALL_DIR/user-data"
 assert_file_matches "user-data installs wall-sync-frame.service" "$UD" \
-    'cp .*wall/wall-sync-frame\.service /target/etc/systemd/system/wall-sync-frame\.service'
+    '(cp|install -m 0644) .*wall/wall-sync-frame\.service /target/etc/systemd/system/wall-sync-frame\.service'
 assert_file_matches "user-data installs wall-sync-frame.timer" "$UD" \
-    'cp .*wall/wall-sync-frame\.timer /target/etc/systemd/system/wall-sync-frame\.timer'
+    '(cp|install -m 0644) .*wall/wall-sync-frame\.timer /target/etc/systemd/system/wall-sync-frame\.timer'
 assert_file_matches "user-data enables the frame TIMER (not the service)" "$UD" \
     'systemctl enable wall-sync-frame\.timer'
 assert_file_matches "user-data does NOT enable wall-sync-frame.service itself" "$UD" \
@@ -314,6 +345,14 @@ assert_file_matches "wall.env.example no longer offers MEDIA_CIFS_EXTRA as a kno
     "$WALL_DIR/wall.env.example" '^MEDIA_CIFS_EXTRA=' --absent
 assert_file_matches "wall.env.example no longer offers the bench overrides as knobs" \
     "$WALL_DIR/wall.env.example" '^# *MEDIA_(MUSIC|FRAME)_SOURCE_OVERRIDE=' --absent
+assert_file_matches "Door motion OpenCV is named in the offline package SSOT" \
+    "$WALL_DIR/packages.list" '^python3-opencv([[:space:]]|$)'
+assert_file_matches "Door service consumes the normalized approach-polygon credential" \
+    "$WALL_DIR/wall-door-stream.service" '^LoadCredential=motion-approach-polygon:'
+assert_file_matches "Door service has a bounded memory ceiling" \
+    "$WALL_DIR/wall-door-stream.service" '^MemoryMax=384M$'
+assert_file_matches "firstboot requires the packaged pure motion core" \
+    "$FB" 'doorstream/motion\.py'
 
 echo
 echo "=== 1. the artifact gate ==="
@@ -342,7 +381,12 @@ if [ -n "$(ls "$DIST_REAL"/officewall-shell-*-linux-x64.tar.gz 2>/dev/null)" ]; 
     echo "=== 2. the runtime-dependency gate ==="
     # Mutating the SANDBOX, never the checkout.
     T="$WALL_DIR/electron-runtime-deps.tsv"
-    cp "$T" "$WORK/tsv.bak"; cp "$UD" "$WORK/ud.bak"
+    # THE LIST MOVED (2026-08-06): the packages the gate judges are in
+    # packages.list now, not in the user-data's `packages:` (which is empty —
+    # it runs before any late-command and so cannot be served by the baked
+    # offline repo). The case below removes a name from THAT file.
+    PL="$WALL_DIR/packages.list"
+    cp "$T" "$WORK/tsv.bak"; cp "$PL" "$WORK/pkglist.bak"
 
     # WALL_SHELL_DIST IS NOT OPTIONAL HERE (fixed 2026-08-04, out of the mode
     # pass). Both cases used to invoke the builder with no dist at all, so it
@@ -358,10 +402,15 @@ if [ -n "$(ls "$DIST_REAL"/officewall-shell-*-linux-x64.tar.gz 2>/dev/null)" ]; 
         "this repo has never heard of" -- "WALL_SHELL_DIST=$DIST_REAL"
     cp "$WORK/tsv.bak" "$T"
 
-    grep -v '^    - libnspr4$' "$WORK/ud.bak" > "$UD"
+    # Drop libnspr4 from the LIST, and re-derive the fake repo's stamp from the
+    # edited list — otherwise stage_apt_into_payload refuses first, for drift,
+    # and the case reports a reason that is not the one under test.
+    grep -v '^libnspr4$' "$WORK/pkglist.bak" > "$PL"
+    refresh_fake_apt
     expect_refusal "a mapped package the image does not install is refused" \
         "does not install package(s)" -- "WALL_SHELL_DIST=$DIST_REAL"
-    cp "$WORK/ud.bak" "$UD"
+    cp "$WORK/pkglist.bak" "$PL"
+    refresh_fake_apt
 else
     skip_case "-dirty / ambiguous / dependency-gate cases" \
         "no shell artifact at $DIST_REAL — build one with 'npm run dist' in OfficeWallNaglight"
@@ -373,9 +422,23 @@ S="$WORK/site"; mkdir -p "$S"
 expect_refusal "WALL_SITE_DIR with no user-data.filled is refused, not half-applied" \
     "has no user-data.filled" -- "WALL_SITE_DIR=$S"
 
+# EVERY placeholder the tracked template carries, not the three this fixture was
+# written against. The panel became STATICALLY addressed on 2026-08-06 (the
+# Owner: hold the address on the panel, keep it outside the DHCP pool), which
+# added REPLACE_WITH_PANEL_CIDR, _LAN_GATEWAY and _HUB_IP — and left every case
+# in this section refusing for "an ACTIVE setting still holds a REPLACE_WITH"
+# instead of for the reason it names. A fixture that stops resembling what
+# Materialize-Deploy emits stops testing the guards downstream of it.
 sed -e 's/REPLACE_WITH_WIFI_SSID/TestNet/' -e 's/REPLACE_WITH_WIFI_PSK/testpsk123/' \
+    -e 's/REPLACE_WITH_TIMEZONE/Etc\/UTC/' \
+    -e 's/REPLACE_WITH_PANEL_CIDR/10.0.0.50\/24/' \
+    -e 's/REPLACE_WITH_LAN_GATEWAY/10.0.0.1/' \
+    -e 's/REPLACE_WITH_HUB_IP/10.0.0.2/' \
     -e 's#- "ssh-ed25519 AAAA_REPLACE_WITH_YOUR_PUBLIC_KEY you@host"#- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItestkey t@t"#' \
     "$UD" > "$S/user-data.filled"
+grep -Eq '^[[:space:]]*[A-Za-z_-]+:.*REPLACE_WITH' "$S/user-data.filled" && \
+    fail_case "the production fixture is placeholder-free" \
+        "the sed above no longer covers every REPLACE_WITH in the tracked wall user-data; every case in sections 3 and 4 will refuse for that instead of for its own reason"
 expect_refusal "a production build with no wall.env is refused (the panel would have no origin)" \
     "no wall.env" -- "WALL_SITE_DIR=$S"
 
@@ -395,41 +458,43 @@ expect_refusal "a production image with no Wi-Fi is refused (the panel has no RJ
     "no ethernet port" -- "WALL_SITE_DIR=$S"
 
 echo
-echo "=== 4. the OI-18 production seam: TWO credentials, on TWO hosts ==="
+echo "=== 4. the production seam: TWO hosts, ONE credential (Q-S7) ==="
 # The last case above rewrote `wifis:` away to prove the no-Wi-Fi refusal; put it
 # back, or every case below refuses for that reason instead of the one it tests.
 sed -i 's/^    ethernets:/    wifis:/' "$S/user-data.filled"
 
-# Absent credential files are NOT a build refusal — a bench panel is a legitimate
-# thing to build — but they must be reported per SOURCE, because "one of two" is a
-# panel with half its media and which half decides what is dead. A single "no
-# credentials" line would have been true of neither.
-#
-# THE STATES ARE ASYMMETRIC ON PURPOSE. Both cases used to run against the same
-# both-absent state and only assert PRESENCE, so a predicate that reported both
-# sources whenever either was missing — or reported the wrong one — passed. Each
-# case now stages the OTHER credential and asserts the other message is ABSENT.
-printf 'username=testframe\npassword=notarealpassword\n' > "$S/cifs-frame.creds"
-expect_success "a missing cifs-music.creds names the MUSIC source as the casualty" \
-    "cannot mount its MUSIC share" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
-expect_absent "…and does NOT also blame the FRAME source, which IS staged" \
-    "cannot mount its FRAME VIDEO share" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
-
-rm -f "$S/cifs-frame.creds"
-printf 'username=testmusic\npassword=notarealpassword\n' > "$S/cifs-music.creds"
+# THE PANEL NOW HOLDS EXACTLY ONE CREDENTIAL (Q-S7, the Owner, 2026-08-05).
+# //homehub/Media went anonymous, so the music mount authenticates with nothing
+# and cifs-music.creds was retired outright. What used to be a symmetric
+# two-credential seam is now asymmetric BY DESIGN, and both halves need proving:
+# the frame credential is still reported when missing, and the music one is
+# REFUSED when present rather than quietly ignored.
+rm -f "$S/cifs-music.creds"
 expect_success "a missing cifs-frame.creds names the FRAME source as the casualty" \
     "cannot mount its FRAME VIDEO share" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
-expect_absent "…and does NOT also blame the MUSIC source, which IS staged" \
+
+# THE MUSIC SOURCE MUST NEVER BE BLAMED AGAIN. A panel with no HOMEHUB
+# credential is fully configured, so any surviving "cannot mount its MUSIC
+# share" note would send the operator off to recreate an account that Q-S7
+# deleted — the exact loop this change exists to end.
+expect_absent "…and never blames the MUSIC source, which needs no credential at all" \
     "cannot mount its MUSIC share" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
 
-# "3 files staged" was a COUNT, which any three files satisfy. Name them.
 printf 'username=testframe\npassword=notarealpassword\n' > "$S/cifs-frame.creds"
-expect_success "the MUSIC credential is staged BY NAME" \
-    "site/ += cifs-music.creds" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
 expect_success "the FRAME credential is staged BY NAME" \
     "site/ += cifs-frame.creds" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
-expect_success "both credential files are staged when both are present" \
-    "PRODUCTION build: 3 wall config file(s) staged" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
+expect_absent "no music credential is staged, because none is emitted any more" \
+    "site/ += cifs-music.creds" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
+expect_success "a fully-configured production panel stages exactly wall.env + cifs-frame.creds" \
+    "PRODUCTION build: 2 wall config file(s) staged" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
+
+# A STALE cifs-music.creds IS A REFUSAL, not a skip. It is a HOMEHUB Samba
+# password, and the whole point of Q-S7 is that a wall-mounted panel no longer
+# carries one; staging it silently would put it back and nothing would say so.
+printf 'username=testmusic\npassword=notarealpassword\n' > "$S/cifs-music.creds"
+expect_refusal "a stale cifs-music.creds is REFUSED, naming it as a pre-Q-S7 materialisation" \
+    "STALE materialisation" -- "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
+rm -f "$S/cifs-music.creds"
 
 # A stale out\wall\ from before OI-18 carries ONE file called cifs.creds. Staged
 # silently it would produce a panel with no media at all, and the failure would
@@ -457,7 +522,7 @@ expect_refusal "SIM_LAB_* on a PRODUCTION wall build is refused rather than sile
 
 echo
 echo "=== 4c. the A19 two-VM lab, and the panel's TLS delta (sim only) ==="
-if env "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 OUT_DIR="$WORK/out-dir" \
+if env APT_OUT="$FAKE_APT" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 OUT_DIR="$WORK/out-dir" \
         bash "$BUILDER" >"$WORK/out.txt" 2>&1; then
     assert_file_matches "with no SIM_LAB_* the shipped e* DHCP matcher survives (the wall gate builds the image it always built)" \
         "$WORK/out-dir/iso-root/user-data" '^[[:space:]]*name: "e\*"'
@@ -465,6 +530,21 @@ if env "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 OUT_DIR="$WORK/out-dir" \
         "$WORK/out-dir/iso-root/deploy-payload/site/wall.env" '^WALL_APP_CMD=.*--ignore-certificate-errors'
     assert_file_matches "…and still disables the GPU (a second flag must not displace the first)" \
         "$WORK/out-dir/iso-root/deploy-payload/site/wall.env" '^WALL_APP_CMD=.*--disable-gpu'
+    SIM_ENV="$WORK/out-dir/iso-root/deploy-payload/site/wall.env"
+    assert_file_matches "SIM Door camera is permanently unreachable" "$SIM_ENV" \
+        '^DOORBELL_RTSP_HOST=vmtest-no-camera\.invalid$'
+    assert_file_matches "SIM Door motion is explicitly disabled" "$SIM_ENV" \
+        '^DOORBELL_MOTION_ENABLED=false$'
+    assert_file_matches "SIM Door motion is explicitly uncalibrated" "$SIM_ENV" \
+        '^DOORBELL_MOTION_CALIBRATED=false$'
+    assert_file_matches "SIM Door motion cadence is explicitly bounded" "$SIM_ENV" \
+        '^DOORBELL_MOTION_SAMPLE_FPS=2$'
+    assert_file_matches "SIM Door approach polygon is normalized and topology-free" "$SIM_ENV" \
+        '^DOORBELL_MOTION_APPROACH_POLYGON=0,0;1,0;1,1;0,1$'
+    assert_file_matches "SIM Door road polygon is a neutral corner rather than property-shaped" "$SIM_ENV" \
+        '^DOORBELL_MOTION_ROAD_POLYGON=0,0;0.1,0;0.1,0.1;0,0.1$'
+    assert_file_matches "SIM Door numeric diagnostics remain disabled" "$SIM_ENV" \
+        '^DOORBELL_MOTION_DIAGNOSTICS=false$'
 else
     fail_case "the plain sim wall build (4c baseline)" "$(tail -n 3 "$WORK/out.txt" | tr '\n' ' ' | cut -c1-200)"
 fi
@@ -472,7 +552,7 @@ fi
 # WALL_SIM_HOST is not decoration here: a lab build is refused without a
 # resolvable name (see the .invalid cases below), which is the whole lesson of
 # 2026-08-04. This case predated that guard and asked for the impossible.
-if env "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 OUT_DIR="$WORK/out-dir" \
+if env APT_OUT="$FAKE_APT" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 OUT_DIR="$WORK/out-dir" \
         WALL_SIM_HOST=wall.vmtest.sim \
         SIM_LAB_WAN_MAC=00:15:5D:A1:90:50 SIM_LAB_MAC=00:15:5D:A1:91:50 \
         SIM_LAB_ADDR=10.99.7.50/24 SIM_LAB_DNS=10.99.7.10 SIM_LAB_SEARCH=vmtest.sim \
@@ -520,7 +600,7 @@ echo "=== 4b. the payload's MODES (the hub's 2026-08-04 defect is this image's t
 #
 # Nothing in this repo had ever asserted a mode until now; every other check
 # reads text. That is why an install found it and three suites did not.
-if env "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 \
+if env APT_OUT="$FAKE_APT" "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 \
        OUT_DIR="$WORK/out-dir" bash "$BUILDER" >"$WORK/out.txt" 2>&1; then
     P="$WORK/out-dir/iso-root/deploy-payload"
     nbad=$(find "$P" -perm /022 | wc -l)
@@ -542,7 +622,6 @@ if env "WALL_SITE_DIR=$S" "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1 \
     check_mode stack/autoinstall/wall/wall-kiosk.sh      755
     check_mode site                                      700
     check_mode site/wall.env                             600
-    check_mode site/cifs-music.creds                     600
     check_mode site/cifs-frame.creds                     600
     if [ -z "$wrong" ]; then
         pass_case "the mode policy holds per file: dirs 0755, data 0644, #! scripts 0755, site/ 0700 with 0600 credentials"
@@ -588,7 +667,12 @@ echo "=== 5. cross-repo knob names: the sim renderer must fill BOTH UNCs ==="
 # call from render_sim_wall_env and the corresponding case stops refusing.
 WEX="$WALL_DIR/wall.env.example"
 cp "$WEX" "$WORK/wallenv.bak"
-for knob in MEDIA_MUSIC_SHARE_UNC MEDIA_FRAME_SHARE_UNC; do
+for knob in MEDIA_MUSIC_SHARE_UNC MEDIA_FRAME_SHARE_UNC \
+    DOORBELL_MOTION_ENABLED DOORBELL_MOTION_CALIBRATED \
+    DOORBELL_MOTION_SAMPLE_FPS DOORBELL_MOTION_MIN_AREA_RATIO \
+    DOORBELL_MOTION_PERSISTENCE_SECONDS DOORBELL_MOTION_DWELL_SECONDS \
+    DOORBELL_MOTION_STATIONARY_RATIO DOORBELL_MOTION_APPROACH_POLYGON \
+    DOORBELL_MOTION_ROAD_POLYGON DOORBELL_MOTION_IGNORE_POLYGONS DOORBELL_MOTION_DIAGNOSTICS; do
     grep -v "^${knob}=" "$WORK/wallenv.bak" > "$WEX"
     expect_refusal "a sim build refuses if wall.env.example loses $knob" \
         "'$knob' is not a key" -- "WALL_SHELL_DIST=$EMPTY" ALLOW_MISSING_SHELL=1
@@ -602,7 +686,7 @@ done
 # silently evaporates on a machine without the sibling is the same false green.
 PERSONAL="${PERSONAL_REPO:-$(cd "$REPO_ROOT/.." 2>/dev/null && pwd)/Personal}"
 if [ -d "$PERSONAL/homelab/deploy" ]; then
-    for token in MEDIA_MUSIC_SHARE_UNC MEDIA_FRAME_SHARE_UNC cifs-music.creds cifs-frame.creds; do
+    for token in MEDIA_MUSIC_SHARE_UNC MEDIA_FRAME_SHARE_UNC cifs-frame.creds; do
         if grep -rqF -- "$token" "$PERSONAL/homelab/deploy" 2>/dev/null; then
             pass_case "Personal's deploy half still names '$token'"
         else
@@ -754,8 +838,20 @@ else
         "WITHOUT claiming the source is asleep" frame -- \
         "WALL_MEDIA_CACHE=$C" "MEDIA_FRAME_SHARE_UNC=//127.0.0.1/PictureFrameVideos" \
         "MEDIA_FRAME_CIFS_CREDENTIALS=$CRED"
+    # NO CREDENTIAL KNOB FOR MUSIC (Q-S7): the mount is anonymous, so this case
+    # also proves the flow gets as far as mounting without one.
     run_sync "an unreachable MUSIC source is an ALERT: the unit FAILS" fail \
         "cifs mount REFUSED" music -- \
+        "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media"
+    run_sync "…and says the mount is ANONYMOUS, so nobody goes hunting for a password" fail \
+        "This mount is ANONYMOUS" music -- \
+        "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media"
+
+    # THE RETIRED KEY IS REFUSED BY NAME. A wall.env carried over from before
+    # 2026-08-05 still sets it, and ignoring it silently is how the panel would
+    # look configured while the operator kept a dead HOMEHUB account alive.
+    run_sync "a wall.env still setting MEDIA_MUSIC_CIFS_CREDENTIALS is REFUSED, not ignored" fail \
+        "NO LONGER READ" music -- \
         "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media" \
         "MEDIA_MUSIC_CIFS_CREDENTIALS=$CRED"
 
@@ -810,7 +906,7 @@ PYEOF
     run_sync "one flow's failure does not cancel the other (the run still fails)" fail \
         "sync FINISHED WITH FAILURES" both -- \
         "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media" \
-        "MEDIA_MUSIC_CIFS_CREDENTIALS=$CRED" "ARG:--bench-source" "ARG:frame=$FSRC"
+        "ARG:--bench-source" "ARG:frame=$FSRC"
     if [ -f "$C/frame/agg.mp4" ]; then
         pass_case "…and the FRAME flow ran anyway, after the music flow failed"
     else
@@ -977,20 +1073,24 @@ MEDIA_FRAME_CIFS_CREDENTIALS=$CRED" -- \
         "names a PATH INSIDE a share" frame -- \
         "WALL_MEDIA_CACHE=$C" "MEDIA_FRAME_SHARE_UNC=//127.0.0.1/Media/PictureFrameVideos" \
         "MEDIA_FRAME_CIFS_CREDENTIALS=$CRED"
-    # Both accounts are called `share` (ruled 2026-08-04), so two UNCs on one host
-    # means one credential could satisfy both mounts.
-    run_sync "two UNCs on the SAME host are refused (one credential must not serve both)" fail \
+    # The two flows now differ in AUTH MODE (Q-S7): music mounts anonymously,
+    # frame presents the Mini-serv credential. One host for both would mean one
+    # of the two is using the wrong mode for the box it is talking to.
+    run_sync "two UNCs on the SAME host are refused (the flows authenticate differently)" fail \
         "both name the host" both -- \
         "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media" \
         "MEDIA_FRAME_SHARE_UNC=//127.0.0.1/PictureFrameVideos" \
-        "MEDIA_MUSIC_CIFS_CREDENTIALS=$CRED" "MEDIA_FRAME_CIFS_CREDENTIALS=$CRED"
-    # "root-only 0600" was claimed by the error message and never checked.
+        "MEDIA_FRAME_CIFS_CREDENTIALS=$CRED"
+    # "root-only 0600" was claimed by the error message and never checked. Runs
+    # on FRAME since Q-S7 — it is the only flow with a credentials file left,
+    # and the check still happens before the reachability probe, so the frame
+    # flow's licence to skip a sleeping box does not swallow the refusal.
     LOOSE="$WORK/loose.creds"
     printf 'username=test\npassword=notarealpassword\n' > "$LOOSE"; chmod 644 "$LOOSE"
     run_sync "a 0644 credentials file is refused (the claim and the check now agree)" fail \
-        "must be mode 0600 owned root:root" music -- \
-        "WALL_MEDIA_CACHE=$C" "MEDIA_MUSIC_SHARE_UNC=//127.0.0.1/Media" \
-        "MEDIA_MUSIC_CIFS_CREDENTIALS=$LOOSE"
+        "must be mode 0600 owned root:root" frame -- \
+        "WALL_MEDIA_CACHE=$C" "MEDIA_FRAME_SHARE_UNC=//127.0.0.1/PictureFrameVideos" \
+        "MEDIA_FRAME_CIFS_CREDENTIALS=$LOOSE"
     # rsync FOLLOWS a symlinked destination, so a symlinked cache leaf redirects
     # both the copy AND the --delete.
     VICTIM="$WORK/victim"; mkdir -p "$VICTIM"; : > "$VICTIM/precious"

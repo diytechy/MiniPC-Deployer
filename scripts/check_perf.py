@@ -45,25 +45,49 @@ Usage:
 
 --root/--docs are the path flags shared with trace.py and check_docs.py: the
 four artifact paths default under <root>/docs unless given explicitly.
+
+Component: CMP-007
+
+Contracts: IF-004, IF-147, IF-167 — the interface seams this module declares (process.md §8; rows of record in docs/requirements/interfaces.toml).
+
+Contract IF-004: the harness runs this CLI as one gate step and reads what it
+    prints. Every budget that is not clean gets one line — `check_perf:
+    <status> - <PB-ID> <metric>: <reason>` — naming its absolute or regression
+    verdict and the measured number against the budget or the baseline band; a
+    `Gate=fail` budget with no measurement this run is reported WARN rather
+    than passing over in silence. The run then closes on exactly one summary
+    line, `check_perf: OK - <summary>` or `check_perf: FAIL - <summary>`. The
+    vacuous cases speak in the same voice rather than printing nothing: no
+    budget rows is `OK - no performance budgets to compare`, and budgets with
+    no metrics file is `SKIP -` naming the path the product measurement step
+    owes.
+Contract IF-147: the gate verdict the harness reads back from this CLI. 0
+    covers every non-breaching outcome — no budget rows at all, budgets with no
+    metrics file, a clean comparison, and any number of WARN or SKIP results,
+    including a `Gate=fail` budget this run did not measure. 1 is returned only
+    when at least one in-tier result is FAIL: a `Gate=fail` budget past its
+    absolute budget for its `Direction`, or regressed beyond its `Tolerance`
+    band against the committed baseline. The `--update-baseline` writer arm
+    compares nothing and returns 1 when there are no metrics to write from.
+Contract IF-167: `docs/test/perf-report.md`, rewritten whole by every run that
+    reaches a comparison and written by no other — the no-budgets, no-metrics
+    and `--update-baseline` arms return before it. `--report` moves the path
+    and changes nothing else. It carries one table row per in-tier budget —
+    status, PB id, metric, measured, baseline, delta against baseline, budget,
+    direction, gate — then a findings list naming the reason for each FAIL and
+    WARN. A regenerated composite; the reviewed truth is the budgets registry
+    and the baseline diff.
 """
 
 import argparse
-import csv
 import json
 import sys
 from pathlib import Path
 
-
-def _utf8_console():
-    """Emit UTF-8 to stdout/stderr whatever the OS console codepage is. Kit
-    scripts print non-ASCII (an em-dash WARNING, `§`/unit glyphs) that a legacy
-    Windows cp1252 console raises UnicodeEncodeError on — wedging the run, not
-    just mojibaking. Python 3.7+ streams expose `.reconfigure`; guard the rest."""
-    for s in (sys.stdout, sys.stderr):
-        try:
-            s.reconfigure(encoding="utf-8")
-        except (AttributeError, ValueError):
-            pass
+# The console guard's one home is the shipped package (WI-448 / D-8);
+# aliased to the module-local name so no call site changes.
+from kitlib.config import utf8_console as _utf8_console
+from kitlib import spine as _kitspine
 
 
 # Cumulative tiers (process.md §4): a row is in scope at run tier R when its own
@@ -78,14 +102,17 @@ def load_budgets(path):
     everywhere else; the registry is optional, so a missing file = no budgets)."""
     if not path.exists():
         return []
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
+    rows = _kitspine.csv_rows(path.read_text(encoding="utf-8-sig"))
     return [r for r in rows if r.get("PB-ID") and not r["PB-ID"].endswith("-000")]
 
 
-def load_metrics(path):
+def load_metrics(path, malformed=None):
     """Read a {PB-ID: number} JSON map. A value may also be {"value": number}.
-    Returns None when the file is absent (the 'not measured this run' signal)."""
+    Returns None when the file is absent (the 'not measured this run' signal).
+    Non-numeric entries are dropped from the returned map; when a `malformed`
+    dict is passed, each dropped PB-ID -> raw value is recorded there so the
+    caller can distinguish 'not measured' from 'measured but unusable' — a
+    hard-gated budget must not quietly stop measuring (M-41)."""
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -94,7 +121,9 @@ def load_metrics(path):
         if isinstance(v, dict):
             v = v.get("value")
         if isinstance(v, bool) or not isinstance(v, (int, float)):
-            continue  # ignore non-numeric / malformed entries
+            if malformed is not None:
+                malformed[k] = v  # present but not a usable number
+            continue
         out[k] = float(v)
     return out
 
@@ -151,9 +180,16 @@ def regression_breach(measured, limit, direction):
     return measured > limit if direction == "lower-better" else measured < limit
 
 
-def evaluate(budgets, metrics, baselines, run_tier):
+def evaluate(budgets, metrics, baselines, run_tier, malformed=None):
     """Compare each in-tier budget row against its measured value. Returns a list
-    of per-row result dicts (status in OK / WARN / FAIL / SKIP)."""
+    of per-row result dicts (status in OK / WARN / FAIL / SKIP). `malformed` is
+    the optional {PB-ID: raw value} map of present-but-non-numeric metric
+    entries (see load_metrics): such a row is a FAIL when Gate=fail (WARN when
+    Gate=warn) — never a silent SKIP (M-41). Only a metric truly absent this
+    run skips.
+
+    Implements: SR-006, SR-167, LLR-014
+    """
     results = []
     for row in budgets:
         pid = row["PB-ID"]
@@ -179,6 +215,11 @@ def evaluate(budgets, metrics, baselines, run_tier):
             "abs_breach": False,
             "reg_breach": False,
         }
+        if measured is None and malformed and pid in malformed:
+            res["malformed"] = malformed[pid]
+            res["status"] = "FAIL" if gate == "fail" else "WARN"
+            results.append(res)
+            continue
         if measured is None:
             res["status"] = "SKIP"
             results.append(res)
@@ -212,6 +253,11 @@ def delta_str(measured, baseline):
 
 def reason(res):
     bits = []
+    if "malformed" in res:
+        bits.append(
+            "metrics file has a non-numeric value {!r} for this row "
+            "(fix the product measurement step)".format(res["malformed"])
+        )
     if res["abs_breach"]:
         worse = "exceeds" if res["direction"] == "lower-better" else "below"
         bits.append(f"{worse} budget {fmt(res['budget'])}{res['unit']}")
@@ -270,7 +316,9 @@ def update_baseline(baseline_path, metrics):
         existing[pid] = val
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
     baseline_path.write_text(
-        json.dumps(existing, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(existing, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     return changes
 
@@ -306,7 +354,8 @@ def main():
     baseline_path = args.baseline or docs / "test" / "perf-baseline.json"
     report_path = args.report or docs / "test" / "perf-report.md"
 
-    metrics = load_metrics(Path(metrics_path))
+    malformed = {}
+    metrics = load_metrics(Path(metrics_path), malformed)
 
     if args.update_baseline:
         if not metrics:
@@ -334,15 +383,22 @@ def main():
         return
 
     baselines = load_metrics(Path(baseline_path))
-    results = evaluate(budgets, metrics, baselines, args.tier)
+    results = evaluate(budgets, metrics, baselines, args.tier, malformed)
 
     report = Path(report_path)
     report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(render_report(results, args.tier), encoding="utf-8")
+    report.write_text(render_report(results, args.tier), encoding="utf-8", newline="\n")
 
     for r in results:
         if r["status"] in ("FAIL", "WARN"):
             print(f"check_perf: {r['status']} - {r['pid']} {r['metric']}: {reason(r)}")
+        elif r["status"] == "SKIP" and r["gate"] == "fail":
+            # A hard-gated budget with no measurement this run stays a SKIP
+            # (absent-metric semantics unchanged), but never a silent one.
+            print(
+                f"check_perf: WARN - {r['pid']} {r['metric']}: Gate=fail but no "
+                "measurement this run - budget not checked (SKIP)"
+            )
     fails = [r for r in results if r["status"] == "FAIL"]
     warns = [r for r in results if r["status"] == "WARN"]
     skips = [r for r in results if r["status"] == "SKIP"]

@@ -1,0 +1,373 @@
+# stack/autoinstall/packages.list — every package the HUB image installs.
+#
+# THIS FILE IS THE ONE PLACE THE LIST EXISTS. Four things read it and none of
+# them retypes it:
+#
+#   vmtest/export-apt.sh          resolves this closure into a baked apt repo
+#   user-data late-command 3c     `apt-get install` reads THIS FILE off the
+#                                 payload at /opt/homehub/stack/autoinstall/
+#   vmtest/assert-installed.sh    asserts every name here is installed, ON the
+#                                 booted box
+#   scripts/validate_config.py    cross-checks the runtime-dependency tables
+#
+# WHY IT IS NOT `packages:` ANY MORE (2026-08-06). autoinstall's `packages:`
+# runs during curtin's install step, BEFORE any late-command — so no local apt
+# source a late-command could add is available to it, and every entry left
+# there is one more thing the install reaches for the archive to satisfy. On
+# 2026-08-06 that killed a production install on the real hub: no network when
+# apt ran, `cockpit` died with exit 100, subiquity errored, late-commands never
+# ran, and the box rebooted as a bare Ubuntu with no sshd and a locked console
+# account. Recovery took `init=/bin/bash` from GRUB.
+#
+# `packages:` is now EMPTY, deliberately and permanently, and everything below
+# is installed from the repo baked into the payload. Putting even ONE name back
+# there reintroduces the whole failure: the install would reach for the archive
+# again, and it would die there first, before any of this ran.
+#
+# FORMAT: one package per line. `#` starts a comment, to end of line. Blank
+# lines ignored. Nothing else — every reader parses it with the same three
+# rules, in awk, sed, bash and python respectively.
+#
+# REBUILD THE BAKED REPO WHEN YOU CHANGE THIS FILE. The debs are frozen at
+# export time (`bash vmtest/export-apt.sh --target hub --out .out/apt`), and a
+# name added here without a re-export is a name the offline install cannot
+# resolve. export-apt.sh proves the closure offline before it ships it, so the
+# failure is a refused build rather than a refused install.
+
+# ── the base the stack and the operator need ────────────────────────────────
+ca-certificates
+curl
+git
+dnsutils              # provides dig for the health check
+# NAMED, NOT INHERITED. The hub has had systemd-resolved all along only because
+# something heavier in this list drags it in — no line here ever asked for it.
+# The wall image, with a leaner set, therefore shipped with NO RESOLVER AT ALL
+# and nobody noticed until 2026-08-08 (see wall/packages.list for what that
+# looked like). firstboot step 6 writes a resolved drop-in and turns its stub
+# listener off so Technitium can own :53; a box where resolved is absent takes
+# that drop-in and does nothing with it, silently. An implicit dependency that
+# load-bearing should be explicit.
+systemd-resolved      # firstboot step 6 configures it; :53 belongs to Technitium
+# THE THREE BELOW ARE THE PRICE OF THE ONE ABOVE, and leaving them out cost a
+# whole lab run (2026-08-08). Every binary package built from the systemd source
+# Depends on systemd (= ${binary:Version}) — an EXACT match, not a floor. Naming
+# systemd-resolved made export-apt.sh bake systemd 255.4-1ubuntu8.16, because
+# that is what the archive had; the ISO's base system carries 8.12. apt then had
+# to reconcile an 8.16 systemd with an 8.12 udev, and its only move was to
+# REMOVE udev — taking initramfs-tools, cloud-init, netplan.io, mdadm,
+# multipath-tools, ubuntu-minimal and ubuntu-server with it.
+#
+# The box came up with no /dev/disk/by-uuid/* (that is udev's
+# 60-persistent-storage.rules), so /boot and /boot/efi never appeared,
+# local-fs.target failed, and it reached emergency.target on every boot with no
+# network at all. It looked exactly like "the hub never appeared on the network".
+#
+# So the rule this leaves behind: NAMING ONE PACKAGE OF A SOURCE PACKAGE'S
+# BINARY FAMILY DRAGS THE WHOLE FAMILY'S VERSION, and every sibling the base
+# system already has must be named beside it or apt will delete it. These three
+# are the siblings Ubuntu Server installs by default. late-command 3c now passes
+# --no-remove, so if this list ever falls short again the install FAILS with the
+# package named instead of producing a machine that boots to a rescue prompt.
+udev                  # /dev/disk/by-uuid/* — without it local-fs.target cannot resolve
+systemd-timesyncd     # base-installed sibling; strict-versioned against systemd
+libnss-systemd        # base-installed sibling; strict-versioned against systemd
+apt-transport-https
+
+# ── remote management (WI-10.12) ────────────────────────────────────────────
+# openssh-server USED TO COME FROM `ssh: install-server: true`, which is also an
+# apt install and also died on 2026-08-06 — leaving a box with a locked console
+# password and no sshd, i.e. no way in at all. install-server is now `false` and
+# this is the explicit, baked replacement. Do not put it back: install-server
+# runs at the same pre-late-command moment `packages:` does.
+openssh-server
+cockpit               # LAN web console (terminal/logs/updates/reboot)
+unattended-upgrades   # hands-off OS security patching
+fail2ban              # bans repeated Caddy 401s at the firewall (the Owner, 2026-08-29)
+
+# ── remote reimage without media (REMOTE_MANAGEMENT.md Option E) ────────────
+# SO A REIMAGE NEVER AGAIN NEEDS SOMEONE STANDING AT THE BOX. Option E loads the
+# installer's kernel and initrd straight into RAM (`kexec`) and jumps into them:
+# no reboot through firmware, nothing read from the system disk, and therefore
+# nothing reserved on it. The recovery partition Option B would have cost is not
+# needed — the disk is free to be wiped whole, because the installer is already
+# in memory by the time anything touches it.
+#
+# THE SECURE BOOT HALF IS SETTLED, and it was the half expected to kill this.
+# Measured 2026-08-28 on a lab hub, Secure Boot ON, lockdown=[integrity]: the
+# ISO's own signed /casper/vmlinuz loads (`kexec -s -l` -> exit 0), and the SAME
+# kernel with four bytes flipped is refused —
+#
+#     kexec_file_load failed: Key was rejected by service
+#
+# The tamper probe is what makes the first result mean anything: verification is
+# genuinely enforced, so the signed kernel passing is a real signature success
+# and not a check that is switched off. (kexec-tools 2.0.28 routes plain `-l`
+# through kexec_file_load too, so a bare `-l` success is NOT evidence that
+# lockdown is inactive — both were refused identically on the tampered kernel.)
+#
+# WHY BAKED, RATHER THAN apt-installed AT THE MOMENT IT IS WANTED. Option E's
+# scenario is a box too broken to fix over SSH, and that is frequently a box
+# whose package management is part of what is broken; needing an apt round-trip
+# to BEGIN the recovery makes the recovery depend on the thing being recovered.
+# Measured 2026-08-28: a freshly installed hub had no `kexec` binary at all, so
+# the first real reimage was done from a USB stick with someone at the machine —
+# the exact visit this ladder exists to avoid.
+#
+# IT ARMS NOTHING, and that is worth stating because "install kexec-tools" reads
+# like it might change how the box reboots. Measured on the hub immediately
+# after installing it, 2026-08-28: `kexec-load.service` DOES NOT EXIST on 24.04
+# (`systemctl is-enabled` -> not-found), there is no LOAD_KEXEC in
+# /etc/default/kexec, its single debconf answer is
+# `kexec-tools/use_grub_config: false`, and /sys/kernel/kexec_loaded stays 0.
+# `reboot` remains an ordinary firmware reboot. The binary is simply present,
+# and Option E stays something a person triggers deliberately.
+kexec-tools           # Option E: reimage over the LAN — no media, no reserved partition
+
+# ── power and disks ─────────────────────────────────────────────────────────
+powertop              # low-power auto-tune, applied per boot by powertune.service
+hdparm                # backup-drive spin-down (WI-10.10)
+
+# THREE ADDED 2026-08-28, each because the box could not do a job it is designed
+# to do. All three are the same shape as `cifs-utils` below: a capability the
+# scripts NAME and the image never carried.
+#
+# wakeonlan — LOAD-BEARING ON THIS HARDWARE, and measured, not assumed.
+#   common.sh's wol_send tries three methods in order and documents why:
+#     1. bash /dev/udp   - zero dependency, but bash CANNOT set SO_BROADCAST,
+#                          "so some kernels refuse a broadcast destination with
+#                          EACCES. That is precisely why 2/3 exist."
+#     2. wakeonlan       - the portable choice; sets SO_BROADCAST
+#     3. etherwake       - raw layer 2, needs root and an interface
+#   On the real hub (6.8.0-138) method 1 FAILS, to 255.255.255.255 and to the
+#   subnet-directed address alike. With 2 and 3 both absent, wol_send sends
+#   NOTHING, wake_and_wait then polls tcp/445 to its timeout, and backup.sh dies
+#   with "the source box did not wake, so this run copied NOTHING from it".
+#   The Mini-serv ingest could never have worked while Mini-serv was asleep.
+#   TC-H-M04 covers exactly this and is skipped by default (it needs Mini-serv
+#   asleep to mean anything), which is why nothing caught it.
+wakeonlan             # WoL magic packet - bash /dev/udp is refused on this kernel
+
+# exfatprogs — the backup drive is exFAT and asks for a fsck this box cannot run.
+#   Every unclean mount logs "Volume was not properly unmounted. Some data may be
+#   corrupt. Please run fsck." and fsck.exfat was not installed, so that
+#   instruction was un-actionable. BENCH_BRINGUP_HANDOFF has carried "and
+#   fsck.exfat has NOT been run" as an open note; the reason was never a decision,
+#   it was a missing package. (ntfs-3g already brings ntfsfix for the library.)
+exfatprogs            # fsck.exfat / exfatlabel for the backup drive's filesystem
+
+# acl — setfacl and getfacl. The ext4 data drives carry default ACLs on their roots
+#   (storage-map §1a), and provision-mounts.sh sets them. The hub had no setfacl when
+#   the cutover needed it, 2026-11-02.
+acl                   # setfacl for the ext4 volume roots
+
+# smartmontools — nothing on this box could read a drive's health. The design
+#   runs two drive-health timers and C3 asks whether the USB enclosures honour
+#   hdparm standby; none of that can see reallocated sectors, pending sectors or
+#   a drive's own self-assessment. It matters most exactly where the stand-ins
+#   stop and the real 8 TB spindle starts.
+smartmontools         # smartctl - drive health for the library/backup spindles
+
+# ── the household file server (A14) — shares come from storage-map §3 ───────
+samba
+samba-common-bin      # smbpasswd/pdbedit for the per-account passwords (A13)
+# smbclient IS NOT IN samba-common-bin, and that one wrong assumption meant the
+# hub's Samba surface could not be tested at all. verify-hub.sh section 7 is the
+# only thing that has ever asserted the NEGATIVES here — anonymous cannot write
+# to Media or Shared, anonymous cannot enter a Private tree — and every one of
+# those checks skipped with "smbclient is not installed" on 2026-08-07. Two
+# shares are readable with NO ACCOUNT AT ALL by ruling (Q-S5, Q-S7); the whole
+# safety of that rests on the LAN-only rule and on `nobody` being in no write
+# list, and the second is only a claim until something tries it.
+#
+# A client on a server is a fair question. The answer is that this box is the
+# sole host of every storage-map section 3 share, so it is also the only place
+# from which those shares can be probed with no other machine involved.
+smbclient             # smbclient(1): the only way to TEST the shares this box serves
+# AND cifs-utils IS NOT IN smbclient — the same shape of assumption as the one
+# above, made again, and it cost two full lab runs of misdiagnosis.
+#
+# smbclient is a USERSPACE client. Mounting is a KERNEL filesystem, and the
+# `credentials=` and name-resolution halves of it are handled by the userspace
+# helper /sbin/mount.cifs, which ships in cifs-utils and NOTHING ELSE pulls in.
+# Without it `mount -t cifs` still exists (the kernel module is in the stock
+# image), so the failure is not "command not found" — it is far worse:
+#
+#   * `credentials=<file>` is never parsed, so NO credential reaches the server
+#     and the session setup returns STATUS_ACCESS_DENIED;
+#   * kernel-side name resolution has no upcall, so a perfectly resolvable FQDN
+#     yields "Unable to determine destination address", which mount(8) prints as
+#     >>> No route to host <<<.
+#
+# That sentence is why this took so long. "No route to host" reads as a NETWORK
+# fault, and this project spent two runs and a whole handoff section concluding
+# that Mini-serv's `Snapshots` share did not exist — while smbclient, sitting
+# right here, could list the share and read its files the entire time. The share
+# was genuinely missing at first, which made the wrong diagnosis fit; when the
+# Owner created it the symptom did not move, because it had a second cause.
+#
+# The hub SERVES shares (samba) and TESTS them (smbclient); it must also MOUNT
+# them, because storage-map §4a ingest pulls //mini-serv/Snapshots into the
+# library tree and backup.sh step 1b is the only consumer of that flow.
+cifs-utils            # mount.cifs: the hub MOUNTS Mini-serv's shares (storage-map §4a ingest)
+
+# ── what backup.sh actually EXECUTES ─────────────────────────────────────────
+# THE THIRD PACKAGE OF THIS EXACT SHAPE, added 2026-08-09 before it could be the
+# third outage. `smbclient` was assumed to come with samba-common-bin (2026-08-07);
+# `cifs-utils` was assumed to come with samba (A25, above). Both were capabilities
+# taken for granted because a neighbouring package was present.
+#
+# rsync and zstd are the same assumption one layer up: they are not *near* a
+# listed package, they are simply the binaries the backup service runs, and
+# nothing had ever checked that the box has them. backup.sh calls both with no
+# `command -v` guard —
+#     rsync   every source kind and the step-1b ingest (backup.sh :317 :368
+#             :411 :427 :464). Nothing backs up without it.
+#     zstd    the compressed-archive path and its integrity test (:480 :497),
+#             and restore.sh's extract. The baked repo carries libzstd1 as a
+#             transitive dependency, which is the LIBRARY, not the CLI.
+#
+# WHY THIS WAS INVISIBLE UNTIL NOW: every backup run to date has been
+# `--dry-run`, and a dry run returns before the archive step, so `zstd` had
+# never been invoked on the hub even once. The first REAL backup — which is the
+# next thing planned — is where it would have surfaced, on a box with no route
+# to the archive to fix itself.
+rsync                 # the transport for every backup source kind, and for ingest
+zstd                  # the .tar.zst archive path, its integrity test, and restore
+
+# ── what a FileBackup RESTORE needs, on a box with no FileBackup ─────────────
+# These three are not for the backup — the container carries everything the
+# backup run uses. They are for the RECONSTRUCTION, and that is the whole point
+# of naming them here (E2 / P1.6): the standing premise of the "avoided where
+# possible" ruling is that the archive stays restorable WITHOUT its own runtime.
+# `bash/reconstruct.sh` ships inside every snapshot and runs on plain coreutils
+# plus these; if they are absent, the recovery half of the contract needs the
+# very container whose absence is the likely reason someone is reconstructing.
+#
+# GAWK IS NAMED SEPARATELY BECAUSE UBUNTU SERVER SHIPS MAWK. reconstruct.sh
+# parses MANIFEST.csv with `FPAT`, which is a GNU awk extension: under mawk the
+# field splitting is simply wrong on any quoted field containing a comma — it
+# does not error, it restores the wrong paths. An alternative that silently
+# mis-parses is worse than one that is missing.
+xxhash                # xxh128sum: the manifest's hash algorithm (verify + drill oracles)
+gawk                  # reconstruct.sh needs FPAT — Ubuntu's default awk is MAWK
+p7zip-full            # 7z: extracts the compressed data files reconstruct.sh finds
+
+# ── the Docker engine ───────────────────────────────────────────────────────
+# THESE COME FROM download.docker.com, NOT THE UBUNTU ARCHIVE, and that is the
+# one thing about this list a reader has to know. export-apt.sh notices
+# `docker-ce` here and adds Docker's apt source to its resolver container for
+# the duration of the resolve; the resulting debs are baked exactly like the
+# archive ones, so the INSTALL needs neither the archive nor Docker's CDN.
+#
+# They used to be installed by three late-commands that fetched Docker's GPG key
+# and wrote /etc/apt/sources.list.d/docker.list on the target. Those are gone.
+# The absence of /etc/apt/keyrings/docker.asc on the 2026-08-06 box is what
+# located that failure EARLIER than late-commands — a diagnosis this list makes
+# permanently unavailable, because the key is no longer part of an install.
+docker-ce
+docker-ce-cli
+containerd.io
+docker-buildx-plugin
+docker-compose-plugin
+
+# -- systemd-sysv + libpam-systemd: NAMED, or the upgrade deletes the box -----
+# THIS IS NOT A PACKAGE THE HUB NEEDS INSTALLING - the install base already has
+# it. It is named so that a MATCHING VERSION IS ALWAYS FETCHED into the baked
+# repo, and that is a subtler requirement than it looks.
+#
+# WHY. `systemd-resolved` and `systemd-timesyncd` (above) depend on
+# `systemd (= <exact version>)`, so every bake pulls the archive's CURRENT
+# systemd - today 255.4-1ubuntu8.17, while the 24.04.4 ISO base carries
+# 255.4-1ubuntu8.12. Upgrading systemd obliges apt to upgrade `systemd-sysv` in
+# lockstep, and `init` PRE-depends on `systemd-sysv`. If the repo has the new
+# systemd but not the new systemd-sysv, the offline resolve dies with:
+#
+#     init : PreDepends: systemd-sysv but it is not going to be installed
+#     E: Error, pkgProblemResolver::Resolve generated breaks
+#
+# WHAT MAKES IT WORTH A COMMENT THIS LONG: whether apt downloads systemd-sysv
+# DEPENDS ON WHAT ELSE IS IN THE CLOSURE. Measured 2026-08-27 - baking the core
+# list alone fetched it (238 debs, resolve OK); adding the 22 optional packages
+# to the same closure did NOT (430 debs, resolve BROKEN), with identical systemd
+# versions in both. Nothing about the core list changed; apt simply picked a
+# different plan once it had 195 more packages to choose from.
+#
+# So a dependency that arrives only IMPLICITLY can vanish when an unrelated
+# feature is switched on, and the failure surfaces at image-build time in a
+# message that names neither the feature nor the missing package.
+#
+# libpam-systemd IS THE SAME PROBLEM WITH TEETH. It is version-locked to systemd
+# the same way, it was NOT in the repo, and apt's answer to that is not to fail -
+# it is to REMOVE it. Measured, against the real install base:
+#
+#     Remv libpam-systemd  ->  Remv dbus-user-session, polkitd, packagekit,
+#     modemmanager, software-properties-common, snapd, ubuntu-standard,
+#     ubuntu-server, ubuntu-server-minimal
+#
+# That is defect 31 in one line: naming one package deletes the boot path. The
+# --no-remove guard in export-apt.sh is what stands between that plan and an
+# ISO, and it earned its keep here.
+#
+# THE INVARIANT, stated once so the next person can check it in one command:
+# every package the INSTALL BASE already has that carries a strict
+# `systemd (= <version>)` or `libsystemd-shared (= <version>)` dependency MUST be
+# in the baked repo. On 24.04.4 that set is exactly: libnss-systemd,
+# libpam-systemd, systemd, systemd-resolved, systemd-sysv, systemd-timesyncd.
+# Four arrive via the core list already; these two are the ones that have to be
+# said out loud.
+systemd-sysv
+libpam-systemd
+
+# ── the hub recovery capability's fast-spike backstop (C3, SR-050) ──────────
+# earlyoom 1.7 (noble/universe; depends only on libc6, lsb-base and
+# sysvinit-utils, all already in the base). It is INSTALLED on every hub but
+# CONFIGURED AND ENABLED ONLY when HUB_WATCHDOG_ENABLED=true:
+# stack/recovery/setup-recovery.sh writes /etc/default/earlyoom from the
+# HUB_OOM_* knobs and enables it, and on every other boot it DISABLES it, so
+# the feature ships off.
+#
+# IT SHIPS DISABLED. The package's postinst enables its unit, which used to
+# leave the first boot of a fresh image running earlyoom with Debian's defaults
+# through firstboot's image load and Docker pulls, until step 6g converged it
+# off - before any opt-in (review 2026-10-10). user-data now disables the unit
+# right after the baked install (validate_config.py check 6c), so earlyoom
+# first runs when setup-recovery.sh converges ON. Installed rather than kept in
+# packages.optional.list so it is not missing on the day the knob is turned on.
+# A re-export of the baked apt repo is owed with this line (see the header).
+earlyoom
+
+# ── the camera motion detector's runtime (SR-128; stack/camera-motion) ──────
+# The hub runs the panel's door motion engine (OfficeWallNaglight
+# doorstream/motion.py, pinned, its code unchanged) on the panel's own runtime: the
+# distribution's OpenCV and NumPy, the same 4.6.0 / 1.26.4 the wall image
+# installs (stack/autoinstall/wall/packages.list), so one engine on one runtime
+# decides what is motion. Installed on every hub; the detector itself ships off
+# (CAMERA_<C>_MOTION_ENABLED). 168 packages with --no-install-recommends on the
+# live hub (apt-get -s, 2026-10-27). firstboot step 6k installs it on a hub
+# whose image predates this line when a camera's motion knob is true.
+# A re-export of the baked apt repo is owed with this line (see the header).
+python3-opencv
+
+
+# ── NOTHING FOR THE DESKTOP OR ICEDRIVE LIVES HERE ──────────────────────────
+# RULED BY THE OWNER 2026-08-27: this repo ships them OFF. "Deployer I'm okay
+# with as long as it defaults IceDrive and remote desktop to off from its side,
+# and gets configured to active from the HomeHub."
+#
+# So the twenty-one names those two features need are in packages.optional.list,
+# which is BAKED ONLY WHEN ASKED (export-apt.sh, BAKE_OPTIONAL=1) and installed
+# by nothing. A hub built straight from this repo has no X, no RDP, no FUSE shim
+# and no IceDrive, and firstboot activates none of it.
+#
+# TURNING THEM ON IS HOMEHUB'S JOB, in one place: the `Extras` block in
+# scripts/deploy/config.homehub.psd1. That single declaration drives BOTH halves
+# - what the build carries onto the USB, and what firstboot activates through
+# REMOTE_UI_ENABLED / ICEDRIVE_MODE in .env. Splitting those two decisions is
+# what let the AppImage be "installed" for a month while eleven of its runtime
+# libraries were missing from every image.
+#
+# libfuse2t64 IS IN THAT OPTIONAL SET TOO, and it is the one people put back
+# here by reflex. Both IceDrive builds need libfuse.so.2 - the AppImage as its
+# own shim, the CLI for its mount - and neither is present by default, so
+# neither is it.
+

@@ -1,14 +1,16 @@
 # AWOW AK41 always-on core — the whole stack (host layout).
 #
-# Four services, all health-checked, all restart:unless-stopped so a reboot or a
-# single crash self-heals with zero manual clicks (the WI-4.7 goal):
+# The core services, all restart:unless-stopped so a reboot or a single crash
+# self-heals with zero manual clicks (the WI-4.7 goal):
 #   technitium  — split-horizon LAN DNS + recursion + blocklists + HTTP API
-#   caddy       — reverse proxy + basic_auth + automatic TLS (valid on LAN via
-#                 split-horizon)
+#   caddy       — reverse proxy + automatic TLS (valid on LAN via split-horizon)
+#   oauth2-proxy — Google sign-in for the tracker (D1/D2)
+#   admin-auth  — the ONE admin login in front of every *.admin.<domain> site
+#                 (ADMIN_PORTAL_PLAN, P1-P4; replaced per-site basic_auth)
 #   tracker     — the NagLight web container (image naglight:local, WI-10.1/10.4)
 #   actual      — Actual Budget (finances)
-#   ddns        — Cloudflare dynamic-DNS updater (apex + wildcard A records
-#                 follow the home IP; AWOW owns DDNS per WI-9 Q4)
+#   (ddns was retired 2026-10-15: the hub publishes no public record; the
+#    apex is served externally. See the note where the service used to be.)
 #
 # Every knob is in .env (copy .env.example -> .env). No secret or site-specific
 # value is baked into this file; it is safe to commit.
@@ -18,11 +20,43 @@
 #     :5380 for its HTTP API/console. Host network because a DNS server must see
 #     real client IPs for per-client rules and must own :53.
 #   - Caddy publishes :80/:443 to the host for the reverse proxy + ACME.
-#   - tracker and actual stay on the internal bridge; only Caddy reaches them.
+#   - tracker stays on the internal bridge; only Caddy reaches it.
+#   - Management UIs (Kuma, Dozzle, Homepage, Actual) publish on 127.0.0.1
+#     ONLY and are reached through Caddy's *.admin.<domain> sites; the loopback
+#     publish exists so each stays usable over `ssh -L` when Caddy is the thing
+#     that is broken (plan §4.6). The pinned `admin` network (bottom of file)
+#     is what lets admin-auth trust Caddy's address and nobody else's.
 #
 # Provisioning (Technitium zero-touch) is done by provision/provision-technitium.sh,
 # invoked by the first-boot systemd unit AFTER `docker compose up -d` — not here,
 # because it talks to Technitium's HTTP API once the container is healthy.
+
+# Sure release e336a285: one Rails environment for web and Sidekiq.
+# Implements: SR-060, SR-062, SR-064, LLR-1040, LLR-1042, LLR-1044.
+x-sure-environment: &sure-environment
+  SELF_HOSTED: "true"
+  SECRET_KEY_BASE: ${SURE_SECRET_KEY_BASE:-}
+  POSTGRES_USER: sure
+  POSTGRES_PASSWORD: ${SURE_DB_PASSWORD:-}
+  POSTGRES_DB: sure_production
+  DB_HOST: sure-postgres
+  DB_PORT: "5432"
+  REDIS_URL: redis://sure-redis:6379/1
+  APP_DOMAIN: ${SURE_SUBDOMAIN:-sure}.${DOMAIN}
+  RAILS_FORCE_SSL: "true"
+  RAILS_ASSUME_SSL: "true"
+  # Empty explicit values also override any inherited image defaults.
+  POSTHOG_FEEDBACK_ENABLED: "false"
+  POSTHOG_KEY: ""
+  SENTRY_DSN: ""
+  LANGFUSE_PUBLIC_KEY: ""
+  LANGFUSE_SECRET_KEY: ""
+  LOGTAIL_API_KEY: ""
+  LOGTAIL_INGESTING_HOST: ""
+  SKYLIGHT_AUTHENTICATION: ""
+  # AI stays off: no OPENAI_* keys. Before enabling, route OPENAI_URI_BASE
+  # to the litellm finance lane, NEVER llm-gateway (FA DEC-21 / restructure
+  # sections 3 and 6.2). Keep AI rule actions disabled until that lane answers.
 
 services:
   technitium:
@@ -54,7 +88,12 @@ services:
       start_period: 40s
 
   caddy:
-    image: caddy:${CADDY_IMAGE_TAG}
+    # NOT the stock caddy image — see stack/caddy/Dockerfile for why. Caddy's DNS
+    # providers are compiled in, and this stack needs the Cloudflare one so ACME
+    # can use dns-01 and stop depending on an inbound :80 that the router does
+    # not forward. Built by scripts/ensure-local-images.sh, baked by
+    # vmtest/export-images.sh like every other image.
+    image: caddy-cloudflare:${CADDY_IMAGE_TAG}
     container_name: caddy
     ports:
       - "80:80"
@@ -74,6 +113,11 @@ services:
       LAN_IP: ${LAN_IP}
       TRACKER_HOST: ${TRACKER_SUBDOMAIN}.${DOMAIN}
       ACTUAL_HOST: ${ACTUAL_SUBDOMAIN}.${DOMAIN}
+      SURE_HOST: ${SURE_SUBDOMAIN:-sure}.${DOMAIN}
+      # The LLM gateway site (SR-043). Joined here from a bare subdomain label,
+      # exactly as TRACKER_HOST and ACTUAL_HOST above are. LAN/tunnel only: it
+      # resolves through Technitium's split-horizon record, never publicly.
+      LLM_GATEWAY_HOST: ${LLM_GATEWAY_SUBDOMAIN}.${DOMAIN}
       # Office-wall kiosk site (SR-016). WALL_HOST is a T1 private name in the
       # real .env; PANEL_IP is the panel's DHCP-reserved address (/32 allow-list)
       # and PANEL_USER_SUB the NagLight identity this site injects.
@@ -81,28 +125,163 @@ services:
       WALL_PORT: ${WALL_PORT}
       PANEL_IP: ${PANEL_IP}
       PANEL_USER_SUB: ${PANEL_USER_SUB}
-      # basic_auth guards the SINGLE-USER services (Actual, dns console) only.
-      # The tracker host is NOT basic_auth'd — oauth2-proxy owns its auth (D2).
-      ACTUAL_BASICAUTH_USER: ${ACTUAL_BASICAUTH_USER}
-      ACTUAL_BASICAUTH_HASH: ${ACTUAL_BASICAUTH_HASH}
-      DNS_BASICAUTH_USER: ${DNS_BASICAUTH_USER}
-      DNS_BASICAUTH_HASH: ${DNS_BASICAUTH_HASH}
+      PANEL_ACCESS_ENABLED: ${PANEL_ACCESS_ENABLED:-false}
+      # ── the admin portal (ADMIN_PORTAL_PLAN §4) ─────────────────────────────
+      # The sign-in host every gated admin site redirects to. Not a knob: the
+      # cookie domain (.admin.${DOMAIN}, in admin-auth below) is derived the
+      # same way, and the two must never disagree.
+      ADMIN_HOST: admin.${DOMAIN}
+      # Where dns.admin.<domain> reaches Technitium's console: the `admin`
+      # bridge's gateway, which the HOST owns. NOT host.docker.internal: that
+      # is docker0's address, reached via Caddy's default route, so the source
+      # the host sees would be whichever network happens to own that route. Via
+      # this gateway the source is always Caddy's pinned 172.28.92.2, which is
+      # the address the DNS-console fence admits. Literal, like the network.
+      ADMIN_NET_GATEWAY: 172.28.92.1
+      # Who may reach the gated sites AT ALL — the remote_ip matcher every admin
+      # and household-app site puts in front of everything else (P2). It is
+      # this, not the router, that keeps them off the internet.
+      LAN_CIDR: ${LAN_CIDR}
       ACME_EMAIL: ${ACME_EMAIL}
+      # THE dns-01 CREDENTIAL. The Caddyfile's global `acme_dns cloudflare`
+      # reads it; without it every issuance falls back to http-01 and needs a
+      # router forward. Zone:DNS:Edit; since the ddns updater was retired
+      # (2026-10-15) Caddy is its only consumer on this box.
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
       MAIN_BOX_IP: ${MAIN_BOX_IP}
+      # ── Gun Master 3 relay (GAME_RELAY_ENABLED) ──────────────────────────
+      # GAME_HOST is a T1 private name; GAME_WS_SECRET is the PATH COMPONENT
+      # that stands in for authentication on that host, and is the only thing
+      # between the internet and the relay. See the Caddyfile's game block.
+      #
+      # THIS LINE IS THE ORACLE for the relay unit's secret check, and since
+      # round 6 it is the ONLY one. homehub-gunmaster3-relay.service reads
+      # GAME_WS_SECRET back out of THIS container's environment and has no .env
+      # fallback at all, because the Caddyfile consumes {$GAME_WS_SECRET} from
+      # here — so this is the value that actually gates the public path, and
+      # validating anything else asserts what the door SHOULD be rather than
+      # what it is. Delete this line and the relay unit fails its ExecStartPre
+      # and refuses to start, which is the correct answer: with no secret in
+      # caddy's environment there is no door.
+      #
+      # AND IT IS FIXED AT CREATE TIME. Editing GAME_WS_SECRET in .env changes
+      # nothing about a running caddy; the container must be RECREATED
+      # (`docker compose up -d --force-recreate caddy`) for a new value to reach
+      # the Caddyfile. The relay unit's failure message says so.
+      GAME_HOST: ${GAME_HOST}
+      GAME_WS_SECRET: ${GAME_WS_SECRET}
+      # The OtterTube site (SN-051): LAN-only, one name, the web build plus the
+      # catalogue and media proxied to homehub-ottertube-media, and the update
+      # channel (SR-125). A Technitium pinpoint record exists for it only while
+      # the site knob is on.
+      OTTERTUBE_HOST: ${OTTERTUBE_SUBDOMAIN:-ottertube}.${DOMAIN}
+      # THE SITE KNOB, RESOLVED HERE (SR-126): OTTERTUBE_SITE_ENABLED, and when
+      # that is empty or unset the library knob OTTERTUBE_ENABLED - the reading
+      # provision-technitium.sh makes too. A hub whose .env predates the split
+      # has only OTTERTUBE_ENABLED, so it keeps the site exactly as before.
+      # The Caddyfile accepts exactly `true`. Fixed at create time: recreate
+      # caddy after changing either knob.
+      OTTERTUBE_SITE_ENABLED: ${OTTERTUBE_SITE_ENABLED:-${OTTERTUBE_ENABLED:-false}}
+      # The macgames site (SR-179, SR-180): three Mac games as OtterTube home
+      # add-ons, LAN-only, at the FIXED name macgames.<domain> (no host variable:
+      # OtterTube binds the add-ons' saves to that origin). Exactly `true` = on;
+      # anything else, and unset, = off (Caddy answers 404, no DNS record).
+      # Fixed at create time: recreate caddy after changing it.
+      MACGAMES_SITE_ENABLED: ${MACGAMES_SITE_ENABLED:-false}
+      # ── the camera page (SN-057, SR-171; stack/camera-remote) ────────────
+      # cameras.<domain>: LAN and tailnet only (LAN_CIDR above), every camera
+      # behind Caddy's basic_auth with ONE shared login (the Owner,
+      # 2026-11-12); the door alone also open, with no login, to
+      # CAMERA_VIEW_DOOR_OPEN_CIDR (the LAN alone, for the wall panel). The
+      # switch is read at REQUEST time (exactly `true`, else the site answers
+      # 404). The user, the hash and the open range are read at PARSE time, so
+      # each MUST be non-empty or Caddy refuses the whole file: hence the
+      # defaults (0.0.0.0/32: no packet comes from it, so nobody is let in). LOCKED (base64 of "locked") is no
+      # bcrypt hash, so with no login set every attempt is a 401. The real
+      # hash arrives in .env with each `$` doubled (camera_remote.py
+      # import-login; Materialize-Deploy does the same); NEVER hand-edit it.
+      # All fixed at create time: recreate caddy after changing any of them.
+      CAMERA_VIEW_HOST: ${CAMERA_VIEW_SUBDOMAIN:-cameras}.${DOMAIN}
+      CAMERA_VIEW_ENABLED: ${CAMERA_VIEW_ENABLED:-false}
+      CAMERA_VIEW_AUTH_USER: ${CAMERA_VIEW_AUTH_USER:-viewer}
+      CAMERA_VIEW_AUTH_HASH: ${CAMERA_VIEW_AUTH_HASH:-bG9ja2Vk}
+      CAMERA_VIEW_DOOR_OPEN_CIDR: ${CAMERA_VIEW_DOOR_OPEN_CIDR:-0.0.0.0/32}
+    # THREE NETWORKS, and ALL must be named explicitly. Naming any network at
+    # all opts a service OUT of the implicit `default`, so omitting `default`
+    # here would cut Caddy off from tracker, actual and oauth2-proxy in one edit
+    # — a failure that presents as every site 502ing at once.
+    networks:
+      default:
+      game:
+      admin:
+        # STATIC, and outside the network's ip_range so nothing dynamic can
+        # take it first. admin-auth's --trusted-proxy-ip names this exact
+        # address (only Caddy may assert X-Forwarded-*), and it is the source
+        # the DNS-console fence sees for dns.admin.<domain>.
+        # tests/test_admin_portal.py asserts the pieces agree.
+        ipv4_address: 172.28.92.2
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # The wall shell's static build (SR-016 / IF-005). Read-only: Caddy serves
       # it, nothing writes it — the IMAGE populates the directory. Ships empty
       # (README only) until the OfficeWallNaglight artifact contract lands.
       - ./wall-shell:/srv/wall-shell:ro
+      # OtterTube's web build (npm run build -> dist/web), read-only. Ships with
+      # a README only; the coordinator fills it with `rsync --delete` INTO the
+      # directory (replacing the directory itself would detach this mount).
+      - ./ottertube/web:/srv/ottertube/web:ro
+      # The metrics log's chart page and the files it reads (SR-124), all
+      # read-only, served at metrics.admin.<domain> behind the admin login. The
+      # two state directories belong to their writers' StateDirectory= (root for
+      # the metrics units, homehub-weight for the raw watch samples); a bind
+      # mount made before the unit first ran creates the directory, and systemd
+      # corrects its owner and mode the first time the writer starts.
+      - ./monitoring/metrics-site:/srv/metrics/site:ro
+      - /var/lib/homehub-metrics:/srv/metrics/data:ro
+      - /var/lib/homehub-health-raw:/srv/metrics/raw:ro
+      # OtterTube's update channel (SR-125): update.json, update.json.sig and
+      # the OtterTube-<commit7>.exe they name, read-only. A folder of its own
+      # because web/ is replaced by `rsync --delete` on every web-build
+      # delivery. Ships with a README only; HomeHub's
+      # Publish-OtterTubeUpdate.ps1 writes INTO it (never replace the folder:
+      # that detaches this mount). Not backed up: re-send the last release
+      # after a rebuild.
+      - ./ottertube/updates:/srv/ottertube/updates:ro
+      # Its landing page at the site's root (SR-125): static and tracked in this
+      # repository, so it arrives with the stack and no web-build delivery
+      # touches it.
+      - ./ottertube/landing:/srv/ottertube/landing:ro
+      # The macgames site's bundle (SR-179), read-only: the payload is extracted
+      # INTO the folder (never replace the folder: that detaches this mount and
+      # Caddy goes on serving a deleted directory with no error). Ships with a
+      # README only; the Owner's disk images inside the bundle are never in git,
+      # never in the image and not backed up (stack/macgames/site/README.md).
+      - ./macgames/site:/srv/macgames:ro
+      # The camera page's viewer API socket (SR-170, SR-171): the directory,
+      # not the socket, so a viewer restart (go2rtc unlinks and recreates the
+      # socket) is seen at once. A fixed path under /var/lib, NOT /run: this
+      # container outlives the viewer's unit, and a bind of a directory the
+      # unit's stop removes would go stale. Short syntax on purpose: docker
+      # creates the directory if caddy starts first (root 0755; the unit's
+      # StateDirectoryMode tightens it to 0700 when it runs).
+      - /var/lib/homehub-camera-view:/srv/camera-view:ro
+      # The camera page's landing page (SR-171): one file served behind the
+      # login at /; the directory, so a delivered index.html is seen at once.
+      - ./camera-remote/www:/srv/camera-page:ro
+      # THE ACCESS LOG fail2ban READS, and it is a BIND MOUNT rather than a
+      # named volume on purpose: fail2ban runs on the HOST and has to be able to
+      # tail the file. Only the admin sign-in host and the LLM gateway log here
+      # (Caddyfile's (access_log) snippet), so this stays small and the 401s are
+      # not buried under every kiosk asset request.
+      - /var/log/caddy:/var/log/caddy
       - caddy_data:/data       # certs + ACME account — persist so re-issue isn't needed on reboot
       - caddy_config:/config
     extra_hosts:
       # host.docker.internal is a Docker DESKTOP name — plain docker-ce (what the
       # AWOW runs) does not provide it unless mapped to the host gateway here.
-      # Without this the dns.<domain> site (reverse_proxy host.docker.internal:5380)
-      # 502s on the real box. The homehub-sim could not catch it: Caddyfile.sim
-      # deliberately proxies the bridge container name instead (review 2026-07-10).
+      # NO LIVE SITE USES IT ANY MORE: dns.<domain> used to proxy through it, and
+      # dns.admin.<domain> deliberately does not (see ADMIN_NET_GATEWAY above for
+      # why). Kept for the commented home.* stub in the Caddyfile.
       - "host.docker.internal:host-gateway"
     depends_on:
       oauth2-proxy:
@@ -110,6 +289,10 @@ services:
         # no container healthcheck (see its block). It waits for the tracker to be
         # healthy before starting, so start-order is still correct; Caddy tolerates
         # a brief 502 if it races ahead.
+        condition: service_started
+      admin-auth:
+        # Same reasoning: distroless, no healthcheck. If it is down, every gated
+        # admin site answers 502 — it fails closed, never open (harness T10).
         condition: service_started
     restart: unless-stopped
     healthcheck:
@@ -169,7 +352,36 @@ services:
       OAUTH2_PROXY_COOKIE_SECURE: "true"
       # Behind Caddy's TLS termination — trust the X-Forwarded-* Caddy sets.
       OAUTH2_PROXY_REVERSE_PROXY: "true"
-      OAUTH2_PROXY_EMAIL_DOMAINS: "*"              # gate on the allow-list file, not the domain
+      # OAUTH2_PROXY_EMAIL_DOMAINS IS DELIBERATELY UNSET — do not restore it.
+      #
+      # It read `"*"` with the comment "gate on the allow-list file, not the
+      # domain". That comment stated the INTENT correctly and the setting defeated
+      # it. In oauth2-proxy's validator the two checks are OR'd, and a `*` domain
+      # sets allowAll=true and RETURNS BEFORE the authenticated-emails file is ever
+      # consulted — so the allow-list was inert and ANY Google account would have
+      # been admitted to the tracker, which in multi-user provisions a per-user data
+      # dir on first request. Verified against the v7.15.2 source 2026-09-08; it is
+      # also oauth2-proxy issue #73.
+      #
+      # WHAT WAS ACTUALLY PROTECTING THE HOST: nothing in this file. The Google
+      # OAuth app sat in "Testing" publishing status, so only developer-approved
+      # test users could complete consent. That is an accident of the Google console,
+      # not a control in this stack, and PUBLISHING THE APP REMOVES IT. The hub is
+      # also not WAN-reachable today, so the exposure was LAN-scoped — but neither
+      # of those is the gate this file claims to have.
+      #
+      # With no domains configured, allowAll stays false and
+      # OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE above becomes the SOLE gate — which is
+      # what the original comment wanted. To grant access, add the address to that
+      # file (oauth2-proxy watches it; no restart needed) AND to
+      # OAUTH2_PROXY_ALLOWED_EMAILS in .env, or a reimage silently drops them.
+      # On a running box EDIT THE FILE IN PLACE (`cat new > file`): it is a
+      # single-file bind mount, so replacing the inode leaves the container reading
+      # the old one.
+      #
+      # NOTE the allow-list is evaluated AT SIGN-IN, not per request. Removing an
+      # address does not end a session already issued (cookie expiry 168h). To revoke
+      # immediately, rotate OAUTH2_PROXY_COOKIE_SECRET — that signs EVERYONE out.
     volumes:
       # The allow-list file materialized from OAUTH2_PROXY_ALLOWED_EMAILS by the
       # first-boot flow (real accounts kept out of git; see .env.example + README).
@@ -187,6 +399,94 @@ services:
     # rather than via a container healthcheck. Caddy therefore waits only for this
     # service to START (below), and oauth2-proxy itself waits for the tracker to
     # be healthy before it starts, so ordering is still correct.
+
+  # ── admin-auth — ONE login for every *.admin.<domain> site (ADMIN_PORTAL_PLAN) ─
+  # The same pinned image as oauth2-proxy above, run as a second instance in
+  # password mode and in auth-only mode: Caddy asks it `/oauth2/auth` for each
+  # request to a gated admin site (forward_auth) and it proxies nothing itself.
+  #
+  # WHY A SECOND INSTANCE AND NOT THE ONE ABOVE: that one is the tracker's
+  # identity source (D3), and in multi-user mode the tracker provisions a data
+  # directory for any identity it is handed. A password login there would put a
+  # second kind of identity inside the tracker's trust boundary.
+  #
+  # WHY A COOKIE AT ALL: basic_auth is scoped per origin by the browser, so five
+  # sites meant five prompts. The cookie is scoped to .admin.<domain> and NOT the
+  # bare domain, so the tracker and the public game relay never receive it and
+  # cannot replay it (harness T6). What it is worth: for Kuma, Technitium and
+  # Actual it is defence in depth in front of their own logins; for Dozzle and
+  # Homepage it is the ONLY credential (P4).
+  #
+  # EVERY SETTING IS A FLAG, NOT AN OAUTH2_PROXY_* VARIABLE, and that is the
+  # point. oauth2-proxy silently ignores an environment variable it does not
+  # know, so a misspelt --trusted-proxy-ip would quietly restore "trust
+  # X-Forwarded-* from anyone"; a misspelt FLAG refuses to start. The one
+  # exception is the cookie secret, which stays out of argv (and the
+  # container's process list) — and a wrong name for THAT one fails loudly too,
+  # because oauth2-proxy will not start without a secret.
+  #
+  # The flags are exactly the set scripts/verify/admin-portal-harness/run.sh
+  # (HomeHub) proved against real Kuma, Dozzle and Technitium, with production
+  # values. Do not "tidy" any of them without re-reading why each is there:
+  #   --provider=oidc … --oidc-jwks-url   v7.15.2 refuses to start without a
+  #       provider, even for htpasswd-only use. A dummy OIDC provider that can
+  #       never be reached satisfies it.
+  #   --custom-templates-dir   the stock page shows "Sign in with OpenID Connect",
+  #       which leads to that dead provider. The template drops the button.
+  #       --skip-provider-button is NOT the fix: it skips straight to the dead
+  #       provider and the password form is never shown.
+  #   --trusted-proxy-ip   without it oauth2-proxy trusts X-Forwarded-* from
+  #       every address. It names Caddy's pinned address on the `admin` network.
+  #   --email-domain is DELIBERATELY UNSET: `*` would make any allow-list inert
+  #       (oauth2-proxy issue #73, the same trap recorded on the block above).
+  #   --upstream=static://202   auth-only: a signed-in request that somehow
+  #       reached this service directly gets an empty 202, never a backend.
+  admin-auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:${OAUTH2_PROXY_IMAGE_TAG}
+    container_name: admin-auth
+    command:
+      - --provider=oidc
+      - --client-id=unused
+      - --client-secret=unused
+      - --skip-oidc-discovery
+      - --oidc-issuer-url=https://unused.invalid
+      - --login-url=https://unused.invalid/a
+      - --redeem-url=https://unused.invalid/t
+      - --oidc-jwks-url=https://unused.invalid/k
+      - --htpasswd-file=/etc/admin-auth/htpasswd
+      - --display-htpasswd-form=true
+      - --custom-templates-dir=/etc/admin-auth/templates
+      - --cookie-name=__Secure-homehub_admin
+      - --cookie-secure=true
+      - --cookie-domain=.admin.${DOMAIN}
+      - --whitelist-domain=.admin.${DOMAIN}
+      - --reverse-proxy=true
+      - --trusted-proxy-ip=172.28.92.2/32
+      - --upstream=static://202
+      - --http-address=0.0.0.0:4180
+    environment:
+      # 32 random bytes, base64url (HomeHub store AdminAuthCookieSecret). Rotating
+      # it signs every admin session out at once — the revocation lever, as it is
+      # for the tracker's. Session length is oauth2-proxy's default, 168h (D-A4).
+      OAUTH2_PROXY_COOKIE_SECRET: ${ADMIN_AUTH_COOKIE_SECRET}
+    volumes:
+      # user:bcrypt, materialised by firstboot.sh from ADMIN_AUTH_USER and
+      # ADMIN_AUTH_HASH (gitignored; see admin-auth/htpasswd.example). A
+      # SINGLE-FILE bind mount, so on a running box EDIT IT IN PLACE — the same
+      # inode rule as authenticated-emails.txt above.
+      - ./admin-auth/htpasswd:/etc/admin-auth/htpasswd:ro
+      # The tracked sign-in template (no provider button).
+      - ./admin-auth/templates:/etc/admin-auth/templates:ro
+    # The admin network ONLY. Caddy is the one thing that talks to it, and it
+    # has no business on the bridge the tracker and the finance data share.
+    networks:
+      - admin
+    expose:
+      - "4180"
+    restart: unless-stopped
+    # NO container healthcheck, for the same reason as oauth2-proxy above: the
+    # image is distroless. Caddy waits only for it to START. If it is down, the
+    # gated sites answer 502 (fail closed) and admin.<domain>/oauth2/* does too.
 
   tracker:
     # NagLight is the canonical build now (its repo owns the Dockerfile, WI-10.4).
@@ -208,6 +508,15 @@ services:
       # profile, SR-012) not to look it up; every other image is watchable.
       - "diun.enable=false"
     environment:
+      # NagLight's `time.Now()` IS the day boundary for every item in the
+      # tracker — habits, todos, rollovers, streaks, catch-ups — and for the
+      # legacy `ok` check-off lane, which cannot back-date. Without this the
+      # container ran in UTC, so the day rolled at 19:00 local. Owner-approved
+      # 2026-09-10; see stack/weight/README.md and docs/status.md. Spelled
+      # ${TIMEZONE} rather than a literal zone so it cannot drift from the
+      # other services that already share that one value. NagLight's Dockerfile
+      # installs tzdata for exactly this.
+      TZ: ${TIMEZONE}
       DATA_DIR: /data
       # If set, the entrypoint clones this remote into /data on first boot and
       # `git pull --rebase` on subsequent boots (the "clone of the data repo").
@@ -224,20 +533,112 @@ services:
       TRACKER_MULTI_USER: ${TRACKER_MULTI_USER}
       # Multi-user only: seed a brand-new user's definitions/ from this path.
       # BLANK in production (the entrypoint then passes no --seed at all) — see
-      # .env.example. Set by the A19 gate so the two drive lanes the panel is
-      # asserted on exist before the panel ever asks for them.
+      # .env.example. Set by the A19 gate so the single combined file-share /
+      # backup lane exists before the panel ever asks for it.
       TRACKER_SEED_DIR: ${TRACKER_SEED_DIR}
+      # ── Bearer token on every /api/* POST (NagLight SR-030; SR-097) ─────────
+      # Without it the tracker logs `auth=false` and the trusted header is the
+      # ONLY check: anything on stack_default that knows the (public, stable)
+      # Google sub could post as that user. The value is the hub's ONE minted
+      # feed token, the same value every poster already sends (FINANCE_ /
+      # SLEEP_ / AI_USAGE_ / WEIGHT_FEED_TOKEN in this file, NAGLIGHT_TOKEN in
+      # backup.env, WALL_SHELL_FEED_TOKEN on the panel), so setting it turns an
+      # ignored header into a checked one without minting anything new.
+      #
+      # BLANK = OFF (the tracker's dev mode), which is what a bare template
+      # ships; HomeHub's materialiser fills it from the store. A POST without
+      # the bearer is then 401, before any handler runs. NOTE the one caller
+      # that cannot carry it: NagLight's own browser drill view (its app.js
+      # posts check-offs with no Authorization header), so with this set a
+      # check-off made in a browser on the tracker site is refused 401. The
+      # panel is unaffected: it sends the bearer itself.
+      TRACKER_API_TOKEN: ${TRACKER_API_TOKEN:-}
+      # ── One-way traceability mirror (NagLight SN-024, the Owner 2026-08-09) ──
+      # Commits ONE identity's data dir hourly and pushes it to a private repo,
+      # so there is a record of how items changed. It is one-way BY
+      # CONSTRUCTION: the remote's history is fetched once, its CONTENT never
+      # is, and a diverged remote is reported rather than force-pushed or
+      # pulled. The upstream service stays the source of truth.
+      #
+      # NOT THE SAME KNOB AS TRACKER_DATA_REMOTE ABOVE, and the two point in
+      # OPPOSITE directions: that one clones/pulls the remote INTO /data
+      # (single-user only). Setting both would be incoherent.
+      #
+      # BLANK = OFF, which is what ships. TRACKER_MIRROR_USER is REQUIRED
+      # alongside the remote in multi-user mode: with no id the mirror refuses
+      # to start rather than defaulting to the data root, because that default
+      # would push every household member's private data into one repo.
+      TRACKER_MIRROR_REMOTE: ${TRACKER_MIRROR_REMOTE}
+      TRACKER_MIRROR_USER: ${TRACKER_MIRROR_USER}
+      TRACKER_MIRROR_BRANCH: ${TRACKER_MIRROR_BRANCH}
+      TRACKER_MIRROR_INTERVAL: ${TRACKER_MIRROR_INTERVAL}
+      # The repo token. NagLight also reads TRACKER_MIRROR_TOKEN_FILE, which is
+      # the stronger form (a 0400 mount is not in `docker inspect`) — the env
+      # var is used here because it is what every other secret on this box
+      # already does, so the file would add a mechanism without changing the
+      # box's actual exposure. Revisit together with the others, not alone.
+      TRACKER_MIRROR_TOKEN: ${TRACKER_MIRROR_TOKEN}
+      # ── Drive/Sheet config sync (optional; OFF unless fully configured) ──────
+      # Deployed and connected 2026-09-08. Lived only on the running box until
+      # this block landed here, which meant a reimage would have silently
+      # dropped the whole integration — /opt/homehub is not the source of truth.
+      #
+      # THE SAME GOOGLE CLIENT oauth2-proxy uses, referenced through the SAME
+      # keys rather than copied: a second copy of the secret would be a second
+      # thing to rotate and the two would drift silently. The console must list
+      # https://<TRACKER_SUBDOMAIN>.<DOMAIN>/api/drive/callback as a redirect URI
+      # ALONGSIDE the existing /oauth2/callback — adding it must not replace it,
+      # or Google sign-in breaks for everyone.
+      TRACKER_DRIVE_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID}
+      TRACKER_DRIVE_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET}
+      TRACKER_PUBLIC_URL: https://${TRACKER_SUBDOMAIN}.${DOMAIN}
+      # MUST NOT BE INSIDE DATA_DIR, and its own volume is the enforcement: the
+      # traceability mirror above runs `git add -A` over /data and pushes hourly,
+      # so a refresh token under /data would be committed and pushed off the box.
+      # NagLight refuses such a path, symlinks included.
+      TRACKER_DRIVE_TOKEN_DIR: /drive-tokens
+      # multi-user: the ONE identity the sync runs for. WITHOUT IT the sync stays
+      # OFF and only connect/callback work — the tracker refuses to guess, because
+      # syncing the wrong person's sheet would overwrite someone else's
+      # definitions. Same shape and reasoning as TRACKER_MIRROR_USER above.
+      TRACKER_DRIVE_USER: ${TRACKER_DRIVE_USER}
+      # The sheet `tracker seed-sheet` created. Blank until seeded.
+      TRACKER_DRIVE_SHEET_ID: ${TRACKER_DRIVE_SHEET_ID}
+      # A folder source INSTEAD of a sheet. Normally blank. `root` is accepted
+      # only as a bootstrap parent and is REFUSED as a sync source by NagLight:
+      # applyFolder would promote every *.md it can see at the top of the Drive
+      # as the household's complete definition set.
+      TRACKER_DRIVE_FOLDER_ID: ${TRACKER_DRIVE_FOLDER_ID}
     volumes:
       - tracker_data:/data
+      # Drive refresh token — a SEPARATE volume so it cannot land under /data.
+      - tracker_drive_tokens:/drive-tokens
       # Read-only, and inert unless TRACKER_SEED_DIR names it. The default
       # source (./tracker-seed) ships with no definitions/ subdirectory, so
       # mounting it can seed nothing even if the env var is set by mistake.
       - ${TRACKER_SEED_SRC:-./tracker-seed}:/seed:ro
     # expose (bridge-only), NOT ports: the tracker must never be reachable except
     # via oauth2-proxy (D2/WI-10.5 — trusted headers are forgeable if the port is
-    # open). No host publish.
+    # open). No LAN publish: the only host binding is the loopback one below.
     expose:
       - "8787"
+    # LOOPBACK ONLY, AND THE HOST BINDING IS THE POINT. The hub-side gauge
+    # feeders (stack/ai-usage, stack/weight) are plain systemd units on the
+    # HOST, not containers, so they have to reach the tracker across the docker
+    # boundary. Without this the only address they could use is the container's
+    # own bridge IP, which compose reassigns on any recreate -- a value that
+    # cannot be written into stack/.env.example, cannot be baked into an image,
+    # and turns into permanently "unavailable" gauges the first time the stack
+    # comes up in a different order.
+    #
+    # `127.0.0.1:` is not decoration. A bare "8787:8787" publishes on every
+    # interface, which would put an identity-header-trusting API on the LAN --
+    # the tracker believes `X-Forwarded-User` because oauth2-proxy in front of
+    # it is what sets it, so anyone who could reach this port directly could
+    # name themselves anybody. Loopback keeps that trust where it was earned.
+    # Caddy is unaffected; it reaches the tracker over the bridge as before.
+    ports:
+      - "127.0.0.1:8787:8787"
     restart: unless-stopped
     healthcheck:
       # /healthz is the identity-free liveness surface in BOTH single- and
@@ -256,11 +657,24 @@ services:
     image: actualbudget/actual-server:${ACTUAL_IMAGE_TAG}
     container_name: actual
     environment:
+      # The port INSIDE the container. Not the .env knob of the same name, which
+      # is the loopback HOST port below.
       ACTUAL_PORT: "5006"
     volumes:
       - actual_data:/data
     expose:
       - "5006"
+    # LOOPBACK ONLY, and it exists for one reason: the SSH fallback (plan §4.6).
+    # Actual had no host port at all, so with Caddy broken there was no way to
+    # reach it; `ssh -L 5006:127.0.0.1:5006 hub@homehub` now works. It is not a
+    # LAN door — 127.0.0.1 is not reachable from any other machine.
+    ports:
+      - "127.0.0.1:${ACTUAL_PORT}:5006"
+    # `default` stays: finance-auditor reaches http://actual:5006 over it (FA
+    # IF-002). `admin` is how Caddy's actual.admin.<domain> site gets here.
+    networks:
+      - default
+      - admin
     restart: unless-stopped
     healthcheck:
       # The actual-server image ships bash but NO wget/curl (verified in the
@@ -293,66 +707,398 @@ services:
     environment:
       TZ: ${TIMEZONE}                  # RUN_AT is read as BOX-LOCAL time (FA SR-001)
       RUN_AT: ${FINANCE_RUN_AT}
-      # Actual over the compose-internal bridge ONLY (FA IF-002/SR-003) — never
-      # the public actual.<domain> route.
+      # ROLLBACK ONLY since the 2026-10-22 cutover (SR-099, LLR-1205): FA reads
+      # these three only with DATA_SOURCE=actual, or as an image older than the
+      # Sure bridge. They stay passed so a rollback is one knob and a recreate,
+      # never a compose edit. Actual over the compose-internal bridge ONLY (FA
+      # IF-002/SR-003) — never the actual.admin.<domain> route, which sits
+      # behind a browser login.
       ACTUAL_URL: http://actual:5006
-      ACTUAL_SYNC_ID: ${FINANCE_ACTUAL_SYNC_ID}
-      ACTUAL_PASSWORD: ${FINANCE_ACTUAL_PASSWORD}
-      # Tracker feed (FA IF-001) — bridge-internal, bearer-token'd. NOTE: in
-      # multi-user tracker mode (D3) direct /api/* posts also need an
-      # X-Forwarded-User header, which FA's feed client does not send yet —
-      # fine single-user; recorded as an FA gap for multi-user boxes.
+      ACTUAL_SYNC_ID: ${FINANCE_ACTUAL_SYNC_ID}        # ROLLBACK only
+      ACTUAL_PASSWORD: ${FINANCE_ACTUAL_PASSWORD}      # ROLLBACK only
+      # actual | sure. The template default stays actual (SR-099, LLR-1206):
+      # it is the one source a bare template satisfies unattended (firstboot's
+      # provision-actual.sh sets Actual's password), while sure also needs
+      # FINANCE_SURE_API_KEY, minted by hand in Sure, and fails FA's startup
+      # config check without it. The hub's own config selects sure (the
+      # Owner's cutover ruling, 2026-10-22). Actual stays installed.
+      DATA_SOURCE: ${FINANCE_DATA_SOURCE:-actual}
+      SURE_URL: ${FINANCE_SURE_URL:-http://sure-web:3000}
+      SURE_API_KEY: ${FINANCE_SURE_API_KEY:-}
+      # X-Forwarded-User for the feed post (the tracker runs multi-user, so a
+      # post without it is 403). The non-secret Google sub, kept separate
+      # from the shared feed token; blank = FA omits the header.
+      TRACKER_FEED_USER: ${FINANCE_TRACKER_FEED_USER:-}
       TRACKER_FEED_URL: http://tracker:8787/api/feed
       TRACKER_FEED_TOKEN: ${FINANCE_TRACKER_FEED_TOKEN}
+      # ── The accrual gauge's inputs (FA SR-035/SR-051; SR-098) ──────────────
+      # The container path of the read-only periods directory mounted below.
+      # FA's own default is the same /config; it is stated so the mount and
+      # the path it is read from are visible in one place.
+      PERIODS_CONFIG_DIR: /config
+      # Expected weekly net in integer cents: the white line of the gauge.
+      # 10000 is the Owner's starting $100/week (FA design note 2026-10-10).
+      EXPECTED_WEEKLY_NET_CENTS: ${FINANCE_EXPECTED_WEEKLY_NET_CENTS:-10000}
+    networks:
+      - default
+      - sure
     volumes:
       - finance_snapshots:/snapshots          # LAN-only audit artifacts (FA SR-005/006)
-      - finance_actual_data:/data/actual      # @actual-app/api cache — persist across restarts
+      - finance_actual_data:/data/actual      # ROLLBACK only: the @actual-app/api cache (DATA_SOURCE=actual)
+      # The serving-periods DIRECTORY (holds serving-periods.json), read-only.
+      # A DIRECTORY, never the file: replacing a bind-mounted file swaps its
+      # inode and detaches the mount, so the container would keep reading the
+      # old copy (FA SR-051). The file names the household's own categories and
+      # merchants, so it is never in this repo: it comes from the Owner's
+      # private repo and is placed on the box by hand. Absent file = FA posts
+      # no finance gauge (it says so in its log), never a made-up table.
+      - ${FINANCE_PERIODS_CONFIG_DIR:-/etc/homehub-finance}:/config:ro
+    # WHAT THE AUDITOR WAITS FOR AT START (SR-099, LLR-1204). Both ledgers are
+    # OPTIONAL `service_healthy` dependencies; the tracker, which every source
+    # posts to, stays required. Compose cannot key a dependency on DATA_SOURCE,
+    # and `required: false` (Compose >= 2.20; the hub runs v5.5.1) behaves the
+    # way each source needs. Measured on a toy project, Compose v5.3.0, with
+    # the hub's v5.5.1 parsing it the same way (2026-10-22):
+    #  - a ledger STARTING in the same `up` is waited for until it is healthy.
+    #    sure-web is the one Sure dependency: it is what answers the API, and it
+    #    already needs its postgres and redis healthy first. The worker only
+    #    runs syncs, which FA reads afterwards;
+    #  - a ledger that goes UNHEALTHY is a warning and the auditor starts.
+    #    Required, an unhealthy Actual left the auditor Created-never-started
+    #    and the whole `up -d` exiting 1, in sure mode too (the 2026-10-22
+    #    defect); firstboot treats a failed bulk `up -d` as fatal;
+    #  - a ledger whose PROFILE IS OFF drops out of the project. Required,
+    #    sure-web makes the project invalid ("depends on undefined service")
+    #    whenever `sure` is not in COMPOSE_PROFILES, which is the hub's case by
+    #    design (HomeHub config: Sure is started explicitly with `--profile
+    #    sure up -d`).
+    # THE COST, NOT SOLVED HERE: with the profile off (the hub), and after any
+    # daemon restart (a reboot: the daemon restarts containers without reading
+    # depends_on at all), nothing waits for sure-web. In sure mode FA starts
+    # without asking Sure anything and first calls it at RUN_AT, so this is
+    # harmless only while Sure answers by then. If RUN_AT arrives before Sure
+    # answers (say, a reboot a minute before 05:00), that one run fails
+    # ("Sure request failed"; FA retries HTTP 429 only), the auditor stays up,
+    # so its restart policy never fires, and the next fire (the next day's
+    # RUN_AT) tries again: that day's finance gauge is lost. Compose cannot
+    # close this; a bounded retry of connection failures belongs in
+    # Finance-Auditor. In actual mode FA connects at
+    # start; if Actual is down it exits and its restart policy retries, rather
+    # than sitting Created until the next `up`. A changed depends_on does not
+    # change the container's config hash, so this edit recreates nothing.
+    # `up -d --no-deps finance-auditor` ignores all of it, as always.
     depends_on:
       actual:
         condition: service_healthy
+        required: false
+      sure-web:
+        condition: service_healthy
+        required: false
       tracker:
         condition: service_healthy
     restart: unless-stopped
 
-  # ── ddns — keep the public A records pointed at the home connection ──────────
-  # Gap the Owner caught 2026-07-04: DDNS previously ran on Mini-serv as the legacy
-  # DDNS-Cloudflare-PowerShell scripts; per WI-9 Q4 the AWOW owns it now, and the
-  # stack had no updater at all. Without this, a home-IP change strands the whole
-  # external path (Caddy/ACME included).
-  # Updates the apex AND the wildcard record so every subdomain follows along.
-  # Healthcheck: inherited from the image (distroless; it ships its own
-  # HEALTHCHECK binary — do not add a CMD-SHELL probe, there is no shell).
-  # Web UI is deliberately NOT published; logs via `docker logs ddns` / Dozzle.
-  ddns:
-    image: qmcgaw/ddns-updater:${DDNS_IMAGE_TAG}
-    container_name: ddns
-    environment:
-      PERIOD: ${DDNS_PERIOD}
-      UPDATE_COOLDOWN_PERIOD: 5m
-      PUBLICIP_FETCHERS: all
-      LISTENING_ADDRESS: ":8000"
-      CONFIG: >-
-        {"settings":[
-        {"provider":"cloudflare","zone_identifier":"${CLOUDFLARE_ZONE_ID}","domain":"${DOMAIN}","ttl":300,"token":"${CLOUDFLARE_API_TOKEN}","ip_version":"ipv4"},
-        {"provider":"cloudflare","zone_identifier":"${CLOUDFLARE_ZONE_ID}","domain":"*.${DOMAIN}","ttl":300,"token":"${CLOUDFLARE_API_TOKEN}","ip_version":"ipv4"}
-        ]}
+  # Sure household ledger: opt-in preparation beside unchanged Actual.
+  # Implements: SR-060, SR-061, SR-062, LLR-1040..LLR-1042.
+  # All raw ledger/storage/dumps are NEVER-OFFSITE, like finance_snapshots.
+  # IMAGE: the Owner's FORK of Sure, built locally (scripts/build-sure-image.sh),
+  # NOT ghcr.io/we-promise/sure. Same shape as naglight:local - no registry home,
+  # so export-images.sh re-saves it every bake and firstboot ID-checks the load.
+  sure-web:
+    image: ${SURE_IMAGE:-sure-auroleap:local}
+    # Never pull: the name has no registry home, and a missing image (for example one
+    # firstboot removed after an id mismatch) must fail here, not be fetched from
+    # docker.io under a namespace-less name.
+    pull_policy: never
+    container_name: sure-web
+    profiles: ["sure"]
+    environment: *sure-environment
+    # The release-notes provider has no env off switch at this release.
+    # Fail its API connection locally; legitimate bank/price hosts stay usable.
+    extra_hosts: ["api.github.com:127.0.0.1"]
     volumes:
-      - ddns_data:/updater/data
+      - sure_storage:/rails/storage
+    networks: [default, sure]
+    depends_on:
+      sure-postgres:
+        condition: service_healthy
+      sure-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/up"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    # Locally built fork: no registry home to watch (same as naglight:local).
+    labels: ["diun.enable=false"]
     restart: unless-stopped
 
-  # ── Auxiliary LAN-only observability (WI-10.11) ───────────────────────────────
-  # These management UIs are published bound to the box's LAN_IP only (not to
-  # 0.0.0.0), so they are reachable on the LAN but NOT proxied to the public
-  # internet and NOT forwarded by the router. Do NOT add Caddy sites for them.
+  sure-worker:
+    image: ${SURE_IMAGE:-sure-auroleap:local}
+    # Never pull: the name has no registry home, and a missing image (for example one
+    # firstboot removed after an id mismatch) must fail here, not be fetched from
+    # docker.io under a namespace-less name.
+    pull_policy: never
+    container_name: sure-worker
+    profiles: ["sure"]
+    command: bundle exec sidekiq
+    environment: *sure-environment
+    extra_hosts: ["api.github.com:127.0.0.1"]
+    volumes:
+      - sure_storage:/rails/storage
+    networks: [default, sure]
+    depends_on:
+      sure-postgres:
+        condition: service_healthy
+      sure-redis:
+        condition: service_healthy
+    # Ruby and sidekiq/api ship in Sure; match THIS worker's live heartbeat,
+    # so Redis answering or a different worker cannot make this one healthy.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bundle exec ruby -rsidekiq/api -rsocket -e
+          'exit(Sidekiq::ProcessSet.new.any? { |p| p["hostname"] == Socket.gethostname && Time.now.to_f - p["beat"].to_f < 120 } ? 0 : 1)'
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+    labels: ["diun.enable=false"]
+    restart: unless-stopped
+
+  sure-postgres:
+    image: postgres:${SURE_POSTGRES_IMAGE_TAG}
+    container_name: sure-postgres
+    profiles: ["sure"]
+    environment:
+      POSTGRES_USER: sure
+      POSTGRES_PASSWORD: ${SURE_DB_PASSWORD:-}
+      POSTGRES_DB: sure_production
+    volumes:
+      - sure_postgres_data:/var/lib/postgresql/data
+    networks: [sure]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    labels: ["diun.enable=true"]
+    restart: unless-stopped
+
+  sure-redis:
+    image: redis:${SURE_REDIS_IMAGE_TAG}
+    container_name: sure-redis
+    profiles: ["sure"]
+    volumes:
+      - sure_redis_data:/data
+    networks: [sure]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    labels: ["diun.enable=true"]
+    restart: unless-stopped
+
+  # ── filebackup — the LIBRARY backup, as a ONE-SHOT container (E2 / P1.1) ─────
+  # The bash service in stack/backup/ keeps cifs ingest, the volume: sets, the
+  # Mini-serv set, WoL and drive power. THIS takes the nine library `path:` sets
+  # — the 4 TB tree that is not archived at all today — with per-file dedup and
+  # Snapshot_<date> history instead of eight full copies. A merge, not a swap.
+  #
+  # IT IS NEVER STARTED BY `docker compose up -d`, AND THAT IS THE POINT. The
+  # `filebackup` profile is deliberately absent from COMPOSE_PROFILES in
+  # .env.example and must stay absent from every materialised .env: firstboot
+  # runs a plain `up -d`, and a profiled-in backup service would launch a
+  # multi-day library backup on a box that was imaged ten minutes ago. The only
+  # thing that ever starts it is stack/backup/library-backup.sh:
+  #     docker compose --profile filebackup run --rm -T filebackup backup
+  # (`-T` because a systemd oneshot has no TTY). The image still reaches the ISO
+  # payload — vmtest/export-images.sh enables this profile unconditionally for
+  # the bake, exactly as it already does for ntfy.
+  #
+  # NO `container_name:` and NO `restart:`, both deliberate. `compose run` mints
+  # its own throwaway container name, and a fixed one would collide with it; a
+  # restart policy on a one-shot would re-run the backup forever.
+  #
+  # HARDENING IS FileBackup's OWN (compose.example.yaml at its HEAD): non-root
+  # 65532 (the uid Q-FB5 grants the backup drive via the fstab's uid=/gid=), a
+  # read-only rootfs with a tmpfs /tmp, no network at all, and no capabilities.
+  # `network_mode: none` is why reporting cannot live inside this container —
+  # the wrapper posts to NagLight after it exits.
+  #
+  # EVERY HOST PATH CARRIES ITS DEFAULT INLINE, unlike MEDIA_ROOT above. An
+  # unset knob would interpolate to empty and leave `:/source:ro`, which is not
+  # a legal bind — and that does not merely break this service, it makes the
+  # WHOLE FILE unparseable, taking `docker compose config` down with it. Two
+  # things depend on that command succeeding: firstboot's bind-source
+  # pre-creation (step 4a-pre-2) and export-images.sh's image resolution. So a
+  # materialised .env that predates these knobs degrades to the documented
+  # defaults instead of bricking bring-up. The knobs are still declared in
+  # .env.example (and in HomeHub's FieldSchema) — the defaults are the floor,
+  # not the interface.
+  filebackup:
+    image: filebackup:${FILEBACKUP_IMAGE_TAG}
+    profiles: ["filebackup"]
+    user: "65532:65532"
+    # ITS OWN CGROUP, SO ITS PEAK IS MEASURED EXACTLY (hub recovery C4, SR-049).
+    # Under Docker's systemd driver every `compose run --rm` container of this
+    # service lands in homehub.slice/homehub-filebackup.slice, a static slice
+    # unit firstboot enables. The slice outlives each throwaway container, so
+    # library-backup.sh reads its memory.peak after the run - the peak since
+    # boot across runs, an UPPER bound for any one run. The recovery supervisor
+    # scans this slice as well as system.slice, so the move does not take the
+    # backup out of its victim set.
+    cgroup_parent: homehub-filebackup.slice
+    # A memory ceiling, OFF by default (0 = no limit, the behaviour before this
+    # knob existed). memswap_limit is set EQUAL on purpose: a limit that let the
+    # container spill the rest into swap would turn an OOM kill of this one
+    # container into the whole-box thrash the limit exists to prevent. Sized
+    # from the slice's measured peak (P2), never guessed.
+    mem_limit: ${FILEBACKUP_MEM_LIMIT:-0}
+    memswap_limit: ${FILEBACKUP_MEM_LIMIT:-0}
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Both are already ENV in the image; naming them here keeps the contract
+      # visible at the seam rather than one `docker image inspect` away.
+      FILEBACKUP_CONFIG_PATH: /config/FileBackup.json
+      FILEBACKUP_LOG_PATH: /logs/Backup_Global.log
+      # The 7-Zip effort level (-mx 0..9) for files FileBackup compresses. The
+      # image deliberately ships NO default of its own and falls back to 9
+      # (Ultra); the Owner ruled 5 (Normal) on 2026-09-01. Defaulted inline for
+      # the same reason as the host paths below: a materialised .env written
+      # before this knob existed must not silently hand the library to -mx=9.
+      FILEBACKUP_7Z_LEVEL: ${FILEBACKUP_7Z_LEVEL:-5}
+    volumes:
+      # The set definition — container-internal paths only, no secret and no
+      # site identity, so it is a TRACKED template (stack/backup/filebackup.json)
+      # installed to /etc by autoinstall late-command 5c, not a site artifact.
+      - /etc/homehub-backup/filebackup.json:/config/FileBackup.json:ro
+      # The library, READ-ONLY. FileBackup reads the source in place — there is
+      # no staging copy for these sets, which is the NVMe staging bomb that this
+      # service's arrival dissolves.
+      - ${FILEBACKUP_SOURCE:-/srv/library}:/source:ro
+      # Manifest/hash cache. On the SYSTEM disk on purpose: it is small, and it
+      # must survive a backup drive being unplugged.
+      - ${FILEBACKUP_STATE:-/var/lib/homehub-filebackup/state}:/state
+      # The mirror (Q-FB1: PreserveFolderTree) and the snapshot history, both on
+      # the backup drive.
+      - ${FILEBACKUP_BACKUP:-/mnt/backup-drive/library}:/backup
+      - ${FILEBACKUP_CHANGES:-/mnt/backup-drive/library-changes}:/changes
+      - ${FILEBACKUP_LOGS:-/var/log/homehub-filebackup}:/logs
+    tmpfs:
+      # read_only: true leaves the process no writable scratch at all; pwsh
+      # needs one. noexec/nosuid/nodev so it cannot become a foothold.
+      - /tmp:rw,noexec,nosuid,nodev
+
+  # ── filebackup-store — the SAME library backup, one-mount layout (SR-133) ────
+  # FileBackup BoundedRebuild with single-store call C44 with L9-L11 (88640a0): ONE writable
+  # /store mount holding CurrentBackup/ and BackupHistory/. Chosen by
+  # FILEBACKUP_LAYOUT=single and run only by library-backup.sh in that mode;
+  # the `filebackup` service above is the three-mount layout the deployed
+  # kit-12 image needs, and the knob's default. Two services, not one with
+  # interpolated mounts, because a layout is a different SET of mounts and
+  # compose cannot drop a volume by variable. Both carry the `filebackup`
+  # profile, so neither starts on `up -d`, and a plain `docker compose config`
+  # (firstboot's bind-source pre-creation, step 4a-pre-2) sees neither, so
+  # nothing here creates a folder on the backup drive at boot.
+  #
+  # EVERYTHING BUT `volumes` IS THE `filebackup` SERVICE'S, KEY FOR KEY; the
+  # comments above it hold for both. tests/test_filebackup_layouts.py asserts
+  # the equality, so a hardening change made to one cannot miss the other.
+  # When the legacy layout is retired this service takes the `filebackup`
+  # name back (README "The layout knob").
+  filebackup-store:
+    image: filebackup:${FILEBACKUP_IMAGE_TAG}
+    profiles: ["filebackup"]
+    user: "65532:65532"
+    cgroup_parent: homehub-filebackup.slice
+    mem_limit: ${FILEBACKUP_MEM_LIMIT:-0}
+    memswap_limit: ${FILEBACKUP_MEM_LIMIT:-0}
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      FILEBACKUP_CONFIG_PATH: /config/FileBackup.json
+      FILEBACKUP_LOG_PATH: /logs/Backup_Global.log
+      FILEBACKUP_7Z_LEVEL: ${FILEBACKUP_7Z_LEVEL:-5}
+    volumes:
+      # The one-mount set definition: ConfigVersion 3, StorePath=/store. A file
+      # of its own
+      # (stack/backup/filebackup-store.json, installed by late-command 5c beside
+      # filebackup.json), because the legacy one names /state, /backup and
+      # /changes, which this service does not mount.
+      - /etc/homehub-backup/filebackup-store.json:/config/FileBackup.json:ro
+      # The library, READ-ONLY. Nothing is ever written into it.
+      - ${FILEBACKUP_SOURCE:-/srv/library}:/source:ro
+      # THE STORE: ONE writable mount on the backup drive holding CurrentBackup/ (the
+      # latest state), the Snapshot_<date> history and the run files. ONE mount,
+      # and that is FileBackup's contract, not a style choice: it moves objects
+      # between them by rename only and refuses (exit 2) a store a rename
+      # cannot cross - and Linux cannot rename across
+      # two bind mounts even on one filesystem. There is no /state mount: the
+      # latest manifest is FileBackup's only record.
+      - ${FILEBACKUP_STORE:-/mnt/backup-drive/library-store}:/store
+      - ${FILEBACKUP_LOGS:-/var/log/homehub-filebackup}:/logs
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+
+  # ── ddns — RETIRED 2026-10-15 (the Owner) ─────────────────────────────────────
+  # The hub is LAN/tunnel-only now: the ISP port forward is gone and the apex
+  # is served by an EXTERNAL host, so this box must NOT publish any public
+  # record. The updater it replaced kept the apex AND a `*.<domain>` wildcard
+  # pointed at the home IP; left running, it overwrote the external host's apex
+  # and re-created the wildcard within one period of its deletion (measured
+  # 2026-10-15). A wildcard to a home IP that later changes hands is a dangling
+  # record: whoever inherits the address can obtain a valid http-01 cert for
+  # every hub name. Do not reinstate a DDNS updater without revisiting that.
+  # Certificates are unaffected - Caddy's dns-01 needs no public A record.
+
+  # ── Management UIs: the admin portal (WI-10.11; ADMIN_PORTAL_PLAN P1-P4) ─────
+  # THE RULE (P1, 2026-09-25): a browser-only management UI publishes on
+  # 127.0.0.1 ONLY and is reached through a Caddy site under *.admin.<domain>,
+  # behind the one admin login (admin-auth). Every such site keeps the
+  # `@lan remote_ip {$LAN_CIDR}` gate with a 403 default (P2) — that gate, not
+  # the router, is what keeps them off the internet.
+  #
+  # IT REPLACES "bind LAN_IP, do NOT add Caddy sites for them", which predated
+  # the @lan gates. That rule's goal — keep these off the internet — is now met
+  # THROUGH Caddy, and the raw LAN ports it left were the weaker door: each was a
+  # separate surface a port scan finds, and Dozzle's had no login at all, so it
+  # served every container's logs to anything on the LAN.
+  #
+  # THE LOOPBACK PUBLISH IS NOT DECORATION (P3): it is the way in when Caddy is
+  # the thing that is broken — `ssh -L <port>:127.0.0.1:<port> hub@homehub`.
+  # 127.0.0.1 is unreachable from any other machine, so it adds no LAN door.
 
   # Uptime-Kuma — generic up-checks (can also POST to NagLight /api/feed).
+  # Reached at kuma.admin.<domain>. Keeps its OWN login behind the admin one
+  # (D-A2). Its push endpoint (GET /api/push/<token>) is the one path the
+  # Caddyfile exempts from the admin login, because the wall panel's heartbeat
+  # cannot sign in.
   uptime-kuma:
     image: louislam/uptime-kuma:${UPTIMEKUMA_IMAGE_TAG}
     container_name: uptime-kuma
     volumes:
       - uptimekuma_data:/app/data
     ports:
-      - "${LAN_IP}:${UPTIMEKUMA_PORT}:3001"   # LAN-only: bound to the box's LAN IP
+      - "127.0.0.1:${UPTIMEKUMA_PORT}:3001"   # loopback only — see the banner above
+    # `default` so its monitors can reach the stack by container name (build
+    # them that way, not against the LAN IP — plan §4.7); `admin` so Caddy and
+    # Homepage reach it.
+    networks:
+      - default
+      - admin
     restart: unless-stopped
     healthcheck:
       # The uptime-kuma image ships NO wget (it has curl + bash; verified against
@@ -370,6 +1116,8 @@ services:
       start_period: 30s
 
   # Dozzle — live container log viewer (reads the docker socket read-only).
+  # Reached at logs.admin.<domain>. It has NO login of its own, so the admin
+  # login is its only credential (P4).
   dozzle:
     image: amir20/dozzle:${DOZZLE_IMAGE_TAG}
     container_name: dozzle
@@ -378,7 +1126,11 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     ports:
-      - "${LAN_IP}:${DOZZLE_PORT}:8080"       # LAN-only: bound to the box's LAN IP
+      - "127.0.0.1:${DOZZLE_PORT}:8080"       # loopback only — see the banner above
+    # The admin network ONLY: it needs the socket, not the network, and nothing
+    # on the default bridge has reason to reach a log viewer.
+    networks:
+      - admin
     restart: unless-stopped
     healthcheck:
       # The dozzle image is DISTROLESS — no /bin/sh, no wget (verified against the
@@ -396,22 +1148,75 @@ services:
       retries: 5
       start_period: 10s
 
-  # ntfy — OPTIONAL self-hosted push notifications (currently external). Opt-in:
-  # starts only with `docker compose --profile ntfy up -d`. LAN-only like the rest.
+  # Homepage — the admin portal's landing page, at admin.<domain> behind the
+  # admin login. It has no login of its own: the admin login is its only
+  # credential (P4). Still profile-gated (`homepage` in COMPOSE_PROFILES); with
+  # the profile off, admin.<domain> signs you in and then answers 502.
+  homepage:
+    image: ghcr.io/gethomepage/homepage:${HOMEPAGE_IMAGE_TAG}
+    container_name: homepage
+    profiles: ["homepage"]
+    environment:
+      # The Host names Homepage will answer: the Caddy site, and the two a
+      # browser sends through `ssh -L ${HOMEPAGE_PORT}:127.0.0.1:${HOMEPAGE_PORT}`.
+      # MEASURED 2026-09-25: the pinned v0.10.9 has NO host check at all — this
+      # variable is inert at that tag, and pages and /api/* answer any Host.
+      # Later Homepage releases refuse a Host that is not listed here, so the
+      # value is set now, so that a pin bump cannot lock out the portal and the
+      # tunnel. The gate in front of Homepage is Caddy's, not this.
+      HOMEPAGE_ALLOWED_HOSTS: admin.${DOMAIN},localhost:${HOMEPAGE_PORT},127.0.0.1:${HOMEPAGE_PORT}
+      # Hostnames in the config are written {{HOMEPAGE_VAR_DOMAIN}}, so the
+      # tracked YAML names no site.
+      HOMEPAGE_VAR_DOMAIN: ${DOMAIN}
+      # The config mount is read-only, and Homepage otherwise writes its log
+      # under /app/config/logs.
+      LOG_TARGETS: stdout
+    volumes:
+      # THE CONFIG IS THE REPO'S NOW (stack/homepage/), read-only, so a reimage
+      # restores it. It used to live only in the `homepage_config` volume, which
+      # stays declared at the bottom — unused — until the repo copy is verified
+      # on the hub (rollback). Every file in that directory is required: Homepage
+      # copies a skeleton file in at start for any that is missing, and on a
+      # read-only mount that copy fails and the page answers 500 (measured).
+      # No docker.sock, on purpose: socket access would put the host behind a
+      # page whose only credential is the admin login.
+      - ./homepage:/app/config:ro
+    ports:
+      - "127.0.0.1:${HOMEPAGE_PORT}:3000"     # loopback only — see the banner above
+    # The admin network ONLY. Its status dots (siteMonitor) probe Kuma, Dozzle
+    # and Actual by container name there, and Technitium via the admin gateway.
+    networks:
+      - admin
+    restart: unless-stopped
+
+  # ntfy — OPTIONAL self-hosted push notifications. Opt-in: starts only with the
+  # `ntfy` profile. A household app, NOT an admin tool: it gets ntfy.<domain>
+  # outside the admin namespace with no admin login (its phone app cannot do a
+  # web sign-in) — ADMIN_PORTAL_PLAN §5.
   ntfy:
     image: binwiederhier/ntfy:${NTFY_IMAGE_TAG}
     container_name: ntfy
     profiles: ["ntfy"]
     command: serve
     environment:
-      NTFY_BASE_URL: http://${LAN_IP}:${NTFY_PORT}
+      # The public face is the Caddy site now. Links ntfy generates (the web
+      # app, attachments) point there; subscriptions made against the old LAN
+      # URL must be re-created on the day the LAN port closes (Phase B).
+      NTFY_BASE_URL: https://ntfy.${DOMAIN}
       NTFY_LISTEN_HTTP: ":80"
-      NTFY_BEHIND_PROXY: "false"
+      # Behind Caddy: without this every client looks like Caddy's address and
+      # the whole house shares one rate-limit bucket.
+      NTFY_BEHIND_PROXY: "true"
     volumes:
       - ntfy_data:/var/lib/ntfy
       - ntfy_cache:/var/cache/ntfy
     ports:
-      - "${LAN_IP}:${NTFY_PORT}:80"           # LAN-only: bound to the box's LAN IP
+      # PHASE B BIND: empty NTFY_BIND_IP = LAN_IP, today's LAN port. The Owner
+      # sets it to 127.0.0.1 once every subscriber is re-pointed at
+      # https://ntfy.<domain> (plan §5, "one app at a time"). The host-side
+      # alert helpers post to ${NTFY_BIND_IP:-LAN_IP}:${NTFY_PORT}, so they
+      # follow the flip without an edit.
+      - "${NTFY_BIND_IP:-${LAN_IP}}:${NTFY_PORT}:80"
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/v1/health || exit 1"]
@@ -427,9 +1232,17 @@ services:
   # its profile is enabled (COMPOSE_PROFILES in .env, or `--profile NAME up -d`).
   #
   # Ground rules for this tier:
-  #   - LAN-only UIs bind ${LAN_IP} (the WI-10.11 pattern); public exposure is a
-  #     deliberate second step: uncomment the matching Caddyfile site AND add the
-  #     label to EXTRA_SUBDOMAINS in .env (split-horizon record).
+  #   - UIs bind ${LAN_IP}; a Caddy site is a deliberate second step AND a label
+  #     in EXTRA_SUBDOMAINS (split-horizon record). Write the site in the gated
+  #     shape of the Caddyfile's photos./jellyfin./music. sites (@lan, 403
+  #     default), NOT by uncommenting a stub: the stubs are the older public
+  #     shape. A management UI goes under *.admin.<domain> instead (P1, above).
+  #   - IMMICH / JELLYFIN / NAVIDROME carry a *_BIND_IP knob (ADMIN_PORTAL_PLAN
+  #     §5, Phase B). Empty = LAN_IP, today's LAN port. Once that app's clients
+  #     are re-pointed at its Caddy site, set the knob to 127.0.0.1 — one app at
+  #     a time. The port line nests the default (the knob, else LAN_IP), so a
+  #     materialised .env that predates the knob keeps today's bind rather than
+  #     breaking.
   #   - Image pins are best-effort as of 2026-07 authoring and are NOT part of
   #     the sim-validated set — VERIFY the tag at enable time; the diun profile
   #     watches them afterwards.
@@ -471,8 +1284,19 @@ services:
       IMMICH_MACHINE_LEARNING_ENABLED: ${IMMICH_ML_ENABLED}
     volumes:
       - ${MEDIA_ROOT}/immich:/data
+      # The photo tree Immich reads as an External Library, READ-ONLY: Immich
+      # views the library, it does not own it, so it can neither delete an
+      # original nor write a sidecar into it (HomeHub A17(i)). Register the
+      # container path /external/library in Immich's UI (Administration ->
+      # External Libraries); the mount alone imports nothing. The default is
+      # the public layout's photo folder (PhotoPrism's originals below), never
+      # ${MEDIA_ROOT}/immich: that is Immich's own store, and an empty knob must
+      # not offer Immich its own thumbnails as a library.
+      - ${IMMICH_EXTERNAL_LIBRARY_DIR:-${MEDIA_ROOT}/photos}:/external/library:ro
     ports:
-      - "${LAN_IP}:${IMMICH_PORT}:2283"   # LAN UI/API; public = Caddyfile photos.* site
+      # LAN UI/API until IMMICH_BIND_IP=127.0.0.1 (Phase B); then photos.<domain>
+      # only — re-point the mobile app's server URL (auto-backup) first.
+      - "${IMMICH_BIND_IP:-${LAN_IP}}:${IMMICH_PORT}:2283"
     depends_on:
       - immich-redis
       - immich-db
@@ -580,8 +1404,115 @@ services:
     # (Hyper-V VMs). Compose auto-loads that file, so nothing else changes.
     # Prefer direct-play regardless; this is no 4K transcoding box.
     ports:
-      - "${LAN_IP}:${JELLYFIN_PORT}:8096"
+      # LAN until JELLYFIN_BIND_IP=127.0.0.1 (Phase B); then jellyfin.<domain>
+      # only — set its published URL and re-point the TV/phone apps first.
+      - "${JELLYFIN_BIND_IP:-${LAN_IP}}:${JELLYFIN_PORT}:8096"
     restart: unless-stopped
+
+  # The systemd unit owns this profile so every managed start checks the drive
+  # and hard quota. Keep it out of COMPOSE_PROFILES.
+  #
+  # `restart: unless-stopped` ON BOTH, AND THE UNIT STILL OWNS EVERY BOOT START.
+  # homehub-media-arr.service is a RemainAfterExit oneshot, so with `restart:
+  # "no"` an OOM kill, a crash or a `systemctl restart docker` left HolyArrs and
+  # SABnzbd down under a unit that still read active, until someone noticed.
+  # Docker now restarts those; it never restarts a container that was stopped
+  # deliberately. The unit's ExecStop at shutdown, its BindsTo stop when the drive
+  # goes, and the backup's quiesce are all `docker stop`, so none of them is
+  # undone, and after a clean reboot only the unit, behind its mount and quota
+  # checks, starts them. The one case Docker can start them first is an unclean
+  # shutdown; create_host_path: false then fails the start if /srv/media is not
+  # mounted rather than creating the path on /.
+  holyarrs:
+    image: holyarrs/holyarrs:${HOLYARRS_IMAGE_TAG}
+    container_name: holyarrs
+    profiles: ["media-arr"]
+    networks: [admin]
+    ports: ["127.0.0.1:${HOLYARRS_PORT}:6262"]
+    environment:
+      PUID: ${MEDIA_ARR_PUID}
+      PGID: ${MEDIA_ARR_PGID}
+      TZ: ${TIMEZONE}
+    volumes:
+      - holyarrs_config:/config
+      - type: bind
+        source: ${MEDIA_ARR_DIR:-/srv/media/MediaArr}
+        target: /data
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "1.5"
+    mem_limit: 512m
+    restart: unless-stopped
+
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:${SABNZBD_IMAGE_TAG}
+    container_name: sabnzbd
+    profiles: ["media-arr"]
+    networks: [admin]
+    ports: ["127.0.0.1:${SABNZBD_PORT}:8080"]
+    environment:
+      PUID: ${MEDIA_ARR_PUID}
+      PGID: ${MEDIA_ARR_PGID}
+      TZ: ${TIMEZONE}
+    volumes:
+      - sabnzbd_config:/config
+      - type: bind
+        source: ${MEDIA_ARR_DIR:-/srv/media/MediaArr}
+        target: /data
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "2.0"
+    mem_limit: 1g
+    restart: unless-stopped
+
+  # Bounded Frigate NVR trial: systemd owns lifecycle (homehub-frigate.service),
+  # renders runtime config into /run/homehub-frigate, enforces ext4 project 7108
+  # (root:root 0750), and pipes logs through redact-run. Keep frigate out of
+  # COMPOSE_PROFILES; /dev/dri/renderD128 is added via docker-compose.override.yml
+  # only when present as a character device.
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:${FRIGATE_IMAGE_TAG}
+    container_name: frigate
+    profiles: ["frigate"]
+    networks: [admin]
+    ports: ["127.0.0.1:${FRIGATE_PORT}:5000"]
+    environment:
+      TZ: ${TIMEZONE}
+      CONFIG_FILE: /run/homehub-frigate/config.yml
+      LIBVA_DRIVER_NAME: iHD
+    volumes:
+      - frigate_config:/config
+      - type: bind
+        source: /run/homehub-frigate
+        target: /run/homehub-frigate
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FRIGATE_MEDIA_DIR:-/srv/media/Frigate}
+        target: /media/frigate
+        bind:
+          create_host_path: false
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 268435456
+    shm_size: 128m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, KILL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "1.5"
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 256
+    restart: "no"
+    logging:
+      driver: none
 
   # ── music: Navidrome (Subsonic API — pick any client app) ────────────────────
   navidrome:
@@ -592,9 +1523,24 @@ services:
       ND_MUSICFOLDER: /music
     volumes:
       - navidrome_data:/data
-      - ${MEDIA_ROOT}/music:/music:ro
+      # CAPITAL M, AND IT IS LOAD-BEARING — fixed 2026-08-30 (open-items C38).
+      # The library folder is `Music`. This line said `music`, which cost nothing
+      # while the stand-in drives were exFAT (case-insensitive) and broke the
+      # moment the real NTFS library went in: docker CREATES a missing bind
+      # source, so it made an empty `Media/music` beside the real `Media/Music`
+      # and navidrome indexed the empty one — 0 tracks, container healthy, no
+      # error anywhere. Two directories, two inodes, one of them a decoy.
+      # storage-map §3 row 2, BACKUP_SOURCES and the panel's sync-music all say
+      # `Music`; this was the only line that disagreed.
+      # Mounted at /music/Library (not /music) so provision-compose-overrides.sh
+      # can independently bind /srv/media/MediaArr/Music at /music/Downloads:ro
+      # inside the container's own /music root without creating a mountpoint
+      # inside read-only /srv/library/NonDocs/Media/Music.
+      - ${MEDIA_ROOT}/Music:/music/Library:ro
     ports:
-      - "${LAN_IP}:${NAVIDROME_PORT}:4533"
+      # LAN until NAVIDROME_BIND_IP=127.0.0.1 (Phase B); then music.<domain>
+      # only — re-point the Subsonic clients first.
+      - "${NAVIDROME_BIND_IP:-${LAN_IP}}:${NAVIDROME_PORT}:4533"
     restart: unless-stopped
 
   # ── podcasts + audiobooks: Audiobookshelf (subscribe/auto-download/track) ─────
@@ -679,7 +1625,9 @@ services:
       - "${LAN_IP}:21027:21027/udp"                # local discovery
     restart: unless-stopped
 
-  # ── quality-of-life: RSS, recipes, LAN dashboard ─────────────────────────────
+  # ── quality-of-life: RSS, recipes ────────────────────────────────────────────
+  # (Homepage, the old LAN dashboard, is now the admin portal's landing page —
+  # see the management-UI section above.)
   freshrss:
     image: freshrss/freshrss:${FRESHRSS_IMAGE_TAG}
     container_name: freshrss
@@ -707,21 +1655,6 @@ services:
       - "${LAN_IP}:${MEALIE_PORT}:9000"
     restart: unless-stopped
 
-  homepage:
-    image: ghcr.io/gethomepage/homepage:${HOMEPAGE_IMAGE_TAG}
-    container_name: homepage
-    profiles: ["homepage"]
-    environment:
-      # Required since v0.9.2 — requests with any other Host are rejected.
-      HOMEPAGE_ALLOWED_HOSTS: ${LAN_IP}:${HOMEPAGE_PORT}
-    volumes:
-      # Config lives in the volume (YAML, edited in place); no docker.sock on
-      # purpose — the discovery widgets aren't worth socket access here.
-      - homepage_config:/app/config
-    ports:
-      - "${LAN_IP}:${HOMEPAGE_PORT}:3000"
-    restart: unless-stopped
-
   # ── ops: diun — pinned-image update NOTIFIER (closes the stale-pin gap) ───────
   # The Q10.9 B+ flip side: pins never drift, but security patches never arrive
   # unless someone looks (the oauth2-proxy v7.6.0 lesson, review 2026-07-10).
@@ -744,13 +1677,962 @@ services:
       - diun_data:/data
     restart: unless-stopped
 
+  # ── gunmaster3-relay — the family crossplay relay ────────────────────────────
+  #
+  # ── HOW IT IS TURNED ON, AND IT IS NOT `COMPOSE_PROFILES` ────────────────────
+  # CHANGED 2026-08-29 (CROSSPLAY_HANDOFF.md §7). The enable knob is
+  # **GAME_RELAY_ENABLED=true** in .env, the same convention as
+  # REMOTE_UI_ENABLED and IMMICH_ML_ENABLED. The `profiles: ["gunmaster3"]` line
+  # below STAYS, and its job is now the opposite of an enable switch: it is what
+  # keeps this service OUT of firstboot's bulk `docker compose up -d`. The only
+  # thing that ever passes `--profile gunmaster3` is
+  # homehub-gunmaster3-relay.service, which `Requires=` the host fence.
+  #
+  # PUTTING `gunmaster3` INTO COMPOSE_PROFILES IS A DEFECT, not an alternative
+  # spelling. It would let the bulk `up -d` start this container outside the
+  # unit — no fence ordering, no secret validation, no artifact check — which is
+  # precisely the failure the refresh exists to make unreachable. It is refused
+  # by verify-hub.sh (TC-H-T07), scripts/ensure-local-images.sh and
+  # vmtest/export-images.sh, each of which dies rather than warns.
+  # WHAT IT IS: a ~300-line WebSocket relay from C:\Projects\FinnsGame\server. It
+  # forwards presence and positions between two browsers so the Owner and his son
+  # can see each other in Gun Master 3. It is not a game server: the world,
+  # physics and rendering all stay client-side. It stores nothing, writes nothing
+  # and makes no outbound calls — all three are properties of the code, and the
+  # hardening below turns them into properties of the container.
+  #
+  # ── THIS IS THE ONLY SERVICE ON THE BOX THAT FACES THE INTERNET WITH NO ──────
+  # ── IDENTITY CHECK IN FRONT OF IT, AND THAT IS A RULING, NOT AN OVERSIGHT ────
+  #
+  # The Owner, 2026-08-29: he wants to play with his son while away from home and
+  # NOT on the VPN. That rules out the remote_ip gate that took actual.<domain>
+  # and dns.<domain> off the internet the same day. The door is instead a SECRET
+  # PATH — see the Caddyfile's game block, which carries the full reasoning and
+  # the honest account of what a bearer token in a URL does and does not buy.
+  #
+  # WHY IT IS NOT basic_auth, which was this box's convention for single-user
+  # services when the relay landed: the browser WebSocket constructor CANNOT SET REQUEST HEADERS, so
+  # there is nowhere to put Authorization. The only browser route is credentials
+  # embedded in the URL, which no spec requires and which would put the password
+  # in the same text box the child types into.
+  #
+  # ── ITS OWN NETWORK, AND THAT NETWORK IS `internal: true` ────────────────────
+  # The single most important line in this block. Every other container here
+  # shares the default bridge, which is where the tracker, Actual and the finance
+  # snapshots live. A public unauthenticated service does not belong on it: a
+  # code-execution bug in this process would otherwise start life next to budget
+  # data. The relay makes no outbound calls, so an internal network costs it
+  # nothing at all — it cannot reach the internet, the LAN, or its neighbours.
+  # Caddy joins both networks (see its `networks:` block) and is the only route
+  # in.
+  #
+  # BUILD: locally, like naglight:local (Q10.2 — no registry yet). From a sibling
+  # FinnsGame checkout:
+  #     docker build -t gunmaster3-relay:local ../../FinnsGame/server
+  gunmaster3-relay:
+    image: gunmaster3-relay:${GAME_RELAY_IMAGE_TAG}
+    container_name: gunmaster3-relay
+    # NOT AN ENABLE SWITCH — see the banner above. This keeps the relay out of
+    # the bulk `docker compose up -d`; homehub-gunmaster3-relay.service is the
+    # only caller that ever passes `--profile gunmaster3`.
+    profiles: ["gunmaster3"]
+    labels:
+      # Locally built, no registry home to watch — same reason as naglight:local.
+      - "diun.enable=false"
+    environment:
+      PORT: "8367"
+      MAX_PLAYERS: ${GAME_MAX_PLAYERS}
+      NAME: ${GAME_RELAY_NAME}
+      # A29 (2026-08-30): the relay's OWN door, on top of Caddy's secret path.
+      # Ships blank and blank is safe - the relay reads empty as "no key" and
+      # stays open, i.e. exactly today's behaviour. Declared here so the hub
+      # KNOWS the knob: the relay grew it upstream and nothing on this side
+      # would otherwise have noticed (open-items A28).
+      GAME_CONNECT_KEY: ${GAME_CONNECT_KEY}
+    networks:
+      - game
+    # expose, NOT ports: nothing publishes this to the host. Caddy reaches it
+    # across the `game` network by container name and is the only thing that can.
+    expose:
+      - "8367"
+    # ── hardening: every line below is free, because the relay already does none
+    # of the things they forbid. That is the point — it makes "it stores nothing"
+    # structural instead of behavioural, so a bug cannot leave a payload behind.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Bounds the ONE real DoS vector in the relay: sockets that connect and never
+    # say hello are held for HELLO_TIMEOUT_MS (5s) and are NOT counted against
+    # MAX_PLAYERS, because capacity is checked in handleHello. A flood therefore
+    # grows file descriptors regardless of the player cap. Caddy's rate_limit
+    # (120 upgrades/min/IP) is the first line; these are the backstop.
+    pids_limit: 128
+    mem_limit: 192m
+    # ── `no`, AND IT MUST BE `no` RATHER THAN `on-failure` ────────────────────
+    # CHANGED 2026-08-29 from `unless-stopped` (CROSSPLAY_HANDOFF §7). SYSTEMD
+    # OWNS THIS CONTAINER'S LIFECYCLE NOW — homehub-gunmaster3-relay.service,
+    # which `Requires=` the host fence — and two owners is the same as none.
+    #
+    # `unless-stopped` was the defect: it made DOCKER start the relay on every
+    # boot, before and independently of the fence, so the fence unit failing
+    # could not stop the relay coming back. `Before=docker.service` on the fence
+    # orders the starts but cannot propagate the failure; `Requires=` on the
+    # relay unit can, and only if Docker is not also starting it behind systemd's
+    # back.
+    #
+    # AND NOT `on-failure`, which looks like the cautious choice and is not.
+    # Docker restarts on-failure containers at DAEMON START when their last exit
+    # was non-zero, and a SIGTERM'd node process exits 143 — so the ordinary
+    # `systemctl stop` of this unit would arm a resurrection at the next boot,
+    # performed by dockerd, outside the unit, with no fence check between. `no`
+    # is the whole point: nothing but the unit ever starts this container.
+    restart: "no"
+    healthcheck:
+      # The image's own HEALTHCHECK hits /health on 127.0.0.1 — restated here so
+      # the interval matches the rest of this file. /health is deliberately NOT
+      # routed by Caddy: it answers access-control-allow-origin:* and would
+      # confirm to any scanner that a relay lives at that name. Nothing is lost —
+      # this probe runs inside the container.
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8367/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+
+  # ── door-relay — the doorbell's one RTSP session, re-served (SR-105) ─────────
+  #
+  # The RemoBell S accepts ONE video connection. go2rtc takes it and re-serves
+  # it on the hub's LAN address, so the panel's door view and the recorder
+  # (stack/door/) watch at once while the camera still sees one client.
+  #
+  # LIFECYCLE: homehub-door-relay.service, the gunmaster3 pattern. The profile
+  # is NOT an enable switch - it keeps this service out of firstboot's bulk
+  # `up -d`; the unit is the only caller of `--profile door-relay`, and its
+  # knob is DOOR_RELAY_ENABLED. `restart: "no"` because two owners is none.
+  # NEVER add `door-relay` to COMPOSE_PROFILES.
+  #
+  # EVERY LISTENER IS NAMED in the config the unit renders at each start
+  # (stack/door/door_relay.py relay_config): RTSP on ${LAN_IP} with the
+  # doorbell's own credential, the API on 127.0.0.1 behind the same credential,
+  # WebRTC/SRTP/RTMP off. Host networking so those binds ARE the host's binds -
+  # no published port, no docker-proxy, nothing on 0.0.0.0. No Caddy route, no
+  # DNS name: LAN-only, reached by address.
+  #
+  # PINNED BY VERSION AND DIGEST (stack/door/door-relay-image.pin).
+  door-relay:
+    image: ${DOOR_RELAY_IMAGE}
+    container_name: homehub-door-relay
+    profiles: ["door-relay"]
+    network_mode: host
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      # Long syntax with create_host_path: false - a missing config (the unit's
+      # render did not run) fails the start instead of docker creating an empty
+      # directory in its place.
+      - type: bind
+        source: /run/homehub-door-relay/go2rtc.yaml
+        target: /config/go2rtc.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    # NO LOG DRIVER. go2rtc's producer warns with the whole camera URL,
+    # credential included, whenever the camera drops; a driver would keep a
+    # second, unredacted copy under /var/lib/docker/containers. The unit's
+    # attached `up` still receives the output (attach does not need a driver)
+    # and passes it through `door_relay.py redact-run` into the journal.
+    logging:
+      driver: none
+    labels:
+      # Pinned by digest; a digest pin has nothing for diun to watch.
+      - "diun.enable=false"
+
+  # ── camera-relay-livingroom — the living-room camera's own relay (SR-155) ────
+  #
+  # The door relay's pattern for a second camera, as a SEPARATE go2rtc process:
+  # go2rtc's RTSP listener has one consumer credential, and each relay serves
+  # its camera with that camera's own login (stack/camera-relay/README.md).
+  # Sub stream; audio passed through to a consumer that asks for it, never kept
+  # on the hub.
+  #
+  # LIFECYCLE: homehub-camera-relay@livingroom.service. The profile is NOT an
+  # enable switch; the unit is its only caller and its knob is
+  # CAMERA_LIVINGROOM_RELAY_ENABLED. NEVER add it to COMPOSE_PROFILES.
+  # Same image (DOOR_RELAY_IMAGE, pinned by digest), same hardening, no log
+  # driver (the producer's warnings carry the credentialed URL; the unit's
+  # redact-run is the only way out).
+  camera-relay-livingroom:
+    image: ${DOOR_RELAY_IMAGE}
+    container_name: homehub-camera-relay-livingroom
+    profiles: ["camera-relay-livingroom"]
+    network_mode: host
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - type: bind
+        source: /run/homehub-camera-relay-livingroom/go2rtc.yaml
+        target: /config/go2rtc.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # ── camera-relay-corner — the corner camera's own relay (SR-155, SR-170) ────
+  #
+  # The living room's relay, line for line, for the corner camera (the
+  # operator, 2026-11-13: the camera page shows all four views). Its camera's
+  # one RTSP session, re-served on the LAN with that camera's own login; sub
+  # and main streams, never its sound (CAMERA_CORNER_RELAY_AUDIO=false).
+  # LIFECYCLE: homehub-camera-relay@corner.service; knob
+  # CAMERA_CORNER_RELAY_ENABLED. NEVER add the profile to COMPOSE_PROFILES.
+  camera-relay-corner:
+    image: ${DOOR_RELAY_IMAGE}
+    container_name: homehub-camera-relay-corner
+    profiles: ["camera-relay-corner"]
+    network_mode: host
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - type: bind
+        source: /run/homehub-camera-relay-corner/go2rtc.yaml
+        target: /config/go2rtc.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # ── camera-view — the camera page's viewer go2rtc (SN-057, SR-170) ──────────
+  #
+  # The Owner's rulings of 2026-11-12 (HomeHub A89, plan 8.1, 8.2, 8.9): the
+  # hub's relays re-served to cameras.<domain> behind Caddy's shared login
+  # (the door also open to the LAN alone), MSE only, video only, plus ONE
+  # straightened door picture made here (door_flat: FFmpeg's v360 on the
+  # processor, H.264 on the graphics), kept running when
+  # CAMERA_VIEW_DOOR_FLAT_MODE is `always` (the default;
+  # homehub-camera-view-warm.service). stack/camera-remote/.
+  #
+  # NO LISTENER: host networking only so the process can reach the relay on
+  # LAN_IP; the API is a unix socket in /var/lib/homehub-camera-view, which
+  # caddy binds read-only. RTSP, WebRTC, SRTP, RTMP and the API's TCP port are
+  # all off in the rendered config, and only five go2rtc modules load.
+  #
+  # LIFECYCLE: homehub-camera-view.service, its knob CAMERA_VIEW_ENABLED. The
+  # profile is NOT an enable switch; NEVER add it to COMPOSE_PROFILES. Same
+  # image (DOOR_RELAY_IMAGE, pinned by digest) and hardening as the relays, no
+  # log driver (a dropped source is logged with its credentialed URL; the
+  # unit's redact-run is the only way out).
+  #
+  # THE GRAPHICS: the render node for door_flat's h264_vaapi encode (plan 1.3:
+  # present on the host since 2026-11-04; a container sees it only when given
+  # it). root in the container is the node's owner on the host, so no
+  # capability is needed. The node is a HARD prerequisite: without it docker
+  # will not create the container, so not even the raw door plays (plan 1.3:
+  # present on the hub). cpus 1.0: the straightening measured 30 % of one core
+  # on the real stream (plan 1.5); every viewer of door_flat, and the warm
+  # unit, share one FFmpeg. mem 384m, not the relays' 256m: this one runs a
+  # 1536x1536 decode continuously in `always` (NOT measured; the trial reads
+  # `docker stats`).
+  camera-view:
+    image: ${DOOR_RELAY_IMAGE}
+    container_name: homehub-camera-view
+    profiles: ["camera-view"]
+    network_mode: host
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 384m
+    cpus: 1.0
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    volumes:
+      - type: bind
+        source: /run/homehub-camera-view/go2rtc.yaml
+        target: /config/go2rtc.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      # door_flat's input: the relay's URL in an ffconcat document, so
+      # FFmpeg's argv names only this path (camera_remote.py).
+      - type: bind
+        source: /run/homehub-camera-view/door.ffconcat
+        target: /config/door.ffconcat
+        read_only: true
+        bind:
+          create_host_path: false
+      # Where go2rtc creates its API socket (the unit's StateDirectory, 0700
+      # root). Caddy reaches it only because caddy also runs as root: a `user:`
+      # on caddy or a userns-remap would make the page 502 while caddy still
+      # reports healthy (the same class as the wall-shell config.json note).
+      - type: bind
+        source: /var/lib/homehub-camera-view
+        target: /run/camera-view
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # ── OtterTube: the curated kids' video downloader, catalogue and media (SN-051) ──
+  #
+  # Three services, ONE profile, and the profile is NOT an enable switch: it keeps
+  # them out of firstboot's bulk `up -d`. Their units own them (stack/ottertube/):
+  #   * homehub-ottertube-download.service (a daily timer) runs ottertube.py,
+  #     which starts ottertube-ytdl-sub ONCE PER ITEM and then ottertube-indexer,
+  #     each with `docker compose run --rm`, after the scratch guard;
+  #   * homehub-ottertube-media.service holds ottertube-media up, read-only.
+  # The knob is OTTERTUBE_ENABLED. NEVER add `ottertube` to COMPOSE_PROFILES.
+  #
+  # THE SCRATCH WRITER RULES (SR-103, IF-071) for every one of them:
+  # `restart: "no"` (a docker restart or a reboot cannot start one ahead of the
+  # mount; its unit does, behind RequiresMountsFor=/BindsTo=), long-syntax binds
+  # with create_host_path: false (a missing /srv/scratch fails the start instead
+  # of docker creating the path on /), no CAP_SYS_RESOURCE (cap_drop: ALL - the
+  # quota is only a wall without it), and nothing written outside
+  # /srv/scratch/ottertube: read-only root filesystems, tmpfs /tmp, no log driver
+  # (the attached `run` hands the output to ottertube.py and the journal).
+  #
+  # PINNED BY VERSION AND DIGEST (stack/ottertube/ottertube-images.pin; the media
+  # server is the hub's own caddy-cloudflare image, built locally).
+  ottertube-ytdl-sub:
+    image: ${OTTERTUBE_YTDL_SUB_IMAGE}
+    profiles: ["ottertube"]
+    # ytdl-sub itself, not the image's s6 init: no cron, no PUID/PGID chown of
+    # /config, no default files written into it. ottertube.py passes the verb.
+    entrypoint: ["ytdl-sub"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.0
+    # Its own network: egress for the download, no route to the stack's other
+    # containers by name.
+    networks: [ottertube]
+    volumes:
+      - type: bind
+        source: ./ottertube/ytdl-sub
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/lib/video
+        target: /library/video
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/lib/music
+        target: /library/music
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/work
+        target: /work
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # OtterTube's own indexer (tools/catalog/build-catalog.mjs, from the OtterTube
+  # commit the served build came from; stack/ottertube/README.md "Indexer").
+  # No network at all. Downloads and publication share ONE bind (/library) so
+  # the publication can be hard links (--require-hardlink): no second copy
+  # against the quota. NOT /lib: that would shadow the image's own /lib (musl's
+  # loader lives there) and nothing in the container could start - measured.
+  ottertube-indexer:
+    image: ${OTTERTUBE_INDEXER_IMAGE}
+    profiles: ["ottertube"]
+    entrypoint: []
+    working_dir: /ottertube
+    restart: "no"
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    volumes:
+      - type: bind
+        source: ./ottertube/indexer
+        target: /ottertube
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/lib
+        target: /library
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/catalog
+        target: /catalog
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/work
+        target: /work
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # The publication and the catalogue, read-only, for Caddy's OtterTube site
+  # (reverse_proxy homehub-ottertube-media:8080). A separate server so the main
+  # Caddy never binds the scratch volume: a missing volume stops THIS container
+  # (its unit is BindsTo=srv-scratch.mount), never every site, and the door's
+  # recordings are never inside the internet-facing proxy's view.
+  ottertube-media:
+    image: caddy-cloudflare:${CADDY_IMAGE_TAG}
+    container_name: homehub-ottertube-media
+    profiles: ["ottertube"]
+    command: ["caddy", "file-server", "--root", "/srv/ottertube", "--listen", ":8080"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /config
+      - /data
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # ...and back the ONE capability the image's caddy binary carries as a file
+    # capability (cap_net_bind_service=ep): without it in the bounding set the
+    # kernel refuses to exec the binary at all (measured: exit 255, no output).
+    # It listens on 8080 and never uses it.
+    cap_add:
+      - NET_BIND_SERVICE
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    networks: [default]
+    volumes:
+      - type: bind
+        source: /srv/scratch/ottertube/lib/publish
+        target: /srv/ottertube/media
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/scratch/ottertube/catalog
+        target: /srv/ottertube/catalog
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: none
+    labels:
+      - "diun.enable=false"
+
+  # ── centralised LLM gateway: FreeLLMAPI (SR-043, SN-043) ─────────────────────
+  #
+  # ONE endpoint every LLM consumer points at — hub services, the Owner over the
+  # tunnel, and coding agents on the dev PC — so provider keys are held once and
+  # a provider swap is invisible to every consumer.
+  #
+  # THIS IS NOT `ai-cli` AND MUST NOT BE FOLDED INTO IT (LLR-965). `ai-cli` backs
+  # onto the household SUBSCRIPTION CLIs, runs as a dedicated unprivileged
+  # account, and is bound to loopback or a docker bridge address and never the
+  # LAN — a posture that survived a cross-review which rejected the block with 16
+  # findings. This service's callers are deliberately wider. That is a departure
+  # for THIS service only; `ai-cli`'s bind is not relaxed to make room for it,
+  # and a test asserts so.
+  #
+  # NO HOST PORT, ON PURPOSE — the vaultwarden pattern above, for a different
+  # reason. This origin fronts every provider credential the household holds, so
+  # it stays on the docker bridge and is reached only through Caddy, which
+  # already terminates TLS and already carries the LAN_CIDR remote_ip gate that
+  # admits the LAN and the tunnel and 403s everything else BEFORE any handler
+  # runs. Publishing a LAN port here would create a second ingress with none of
+  # that and no way to notice.
+  #
+  # PINNED BY DIGEST, NEVER A TAG (LLR-963). A credential concentrator that
+  # auto-updates is the failure the pin exists to prevent. The digest, its
+  # version and its date live in stack/llm-gateway/gateway-image.pin; changing it
+  # is a reviewable commit.
+  #
+  # THE UPSTREAM INSTALL SCRIPT IS DELIBERATELY NOT USED. Upstream's quickstart
+  # is a piped curl-to-shell installer. It is unpinned, runs remote code at
+  # deploy time, and produces a deployment no commit describes — the opposite of
+  # every property this stack is built on. This compose file IS the install.
+  llm-gateway:
+    image: ghcr.io/tashfeenahmed/freellmapi@${LLM_GATEWAY_IMAGE_DIGEST}
+    container_name: llm-gateway
+    profiles: ["llm-gateway"]
+    environment:
+      # NO HOST_BIND HERE, and its absence is the correction of a real mistake.
+      # HOST_BIND is not this application's listen address: upstream uses it
+      # solely to choose which host interface THEIR compose publishes the port
+      # on, and we publish no port, so setting it here bound nothing and read as
+      # if it did. The listen interface is HOST, whose default `::` is dual-stack
+      # inside the container and is what Caddy needs to reach across the bridge.
+      # Verified against the pinned image's own config, not inferred.
+      PORT: 3001
+      TZ: ${TIMEZONE}
+      # ONE reverse-proxy hop, and it must be declared or two things silently
+      # misbehave. Upstream defaults to NOT trusting X-Forwarded-For, which is
+      # the right default for a directly-reachable server; here Caddy is the
+      # ONLY thing that can reach this container at all — there is no host port
+      # and no second ingress — so without this every request appears to come
+      # from Caddy's bridge address. That would put every caller in the house
+      # into ONE shared 120-requests-per-minute bucket (a coding agent could
+      # then rate-limit the phone) and would log one address for all of them.
+      # `1` means exactly one hop, not `true`, which would trust any hop.
+      TRUST_PROXY: "1"
+    env_file:
+      # Provider keys and the at-rest encryption key. Materialised by the deploy
+      # tooling, gitignored, never baked into this file (which is committed).
+      - ./llm-gateway/llm-gateway.env
+    volumes:
+      # SQLite + the AES-256-GCM-encrypted provider keys. NOT reproducible from
+      # the repo, so it joins the LOCAL backup set; it holds credentials, so it
+      # never joins the offsite set.
+      #
+      # /app/server/data — NOT /app/data, which is what this line said until the
+      # path was checked against the image instead of assumed. This service has
+      # never been started, so what follows is what WOULD have happened, not a
+      # recovery that did: the image declares VOLUME /app/server/data, so the
+      # wrong path would not have failed loudly. Docker would have created an
+      # ANONYMOUS volume at the real path, put the database there, and left
+      # `llm_gateway_data` empty at a path nothing writes — and the backup set
+      # would have faithfully captured that empty volume. A mount that silently
+      # works is worse than one that fails, which is why the runbook verifies
+      # the destination after the first start rather than trusting this line.
+      - llm_gateway_data:/app/server/data
+    networks:
+      # `default` MUST be listed explicitly. Naming any network on a service
+      # that previously had none REPLACES the implicit default membership, and
+      # dropping it here would cut this container off from Caddy — the only
+      # thing that can reach it — so the gateway would go dark while looking
+      # like a routing change to an unrelated service.
+      - default
+      # Joined so the gateway's CUSTOM ENDPOINT can reach the private lane by
+      # name (http://litellm:4000/v1) instead of pointing at the dev PC
+      # directly, which would bypass both the hold and the fence. Membership
+      # here does NOT put this container behind the egress fence: that rule
+      # matches the litellm container's pinned address alone, and this one
+      # keeps its own unrestricted egress, which is correct — reaching twelve
+      # cloud providers is its job.
+      - llmprivate
+    restart: unless-stopped
+    # NO healthcheck override. The image ships a correct one — `node -e fetch`
+    # against /api/ping — and the override that used to sit here probed /health,
+    # which is not a route this application serves, using `wget`, which is not
+    # in this node image. It would have reported the gateway permanently
+    # unhealthy while the gateway was fine. Inheriting the image's probe is both
+    # correct and one fewer thing to drift from upstream.
+
+
+  # ── litellm — the PINNED route to the dev PC, and nothing else (SR-047) ──────
+  #
+  # ONE DEPLOYMENT, NO CLOUD CREDENTIAL, NO SECOND WAY OUT. This container
+  # exists so that "a request sent here cannot reach a cloud provider" is a
+  # property of the topology and not a policy anyone has to enforce. It is the
+  # lane the finance audit will use, and it is the lane that holds a request
+  # while the dev PC wakes (SR-044's shim, as stack/litellm/devpc_hold_hook.py).
+  #
+  # WHY NOT JUST RESTRICT A KEY ON llm-gateway. Because that would make the
+  # guarantee a check running inside a process that still holds twelve
+  # platforms' credentials, and llm-gateway cannot express it anyway: its
+  # fallback chain is GLOBAL (its router selects `FROM fallback_config WHERE
+  # enabled = 1` with no caller column), so "finance may not fall back" and
+  # "agents may" are not both sayable there. Read from the running container
+  # 2026-09-19, not inferred.
+  #
+  # HOW THE TWO LANES COMPOSE, because it looks like duplication and is not:
+  #
+  #     finance ──────────────────► litellm ──► dev PC     (no fallbacks)
+  #     agents / phone ──► llm-gateway ─┤
+  #                             └───────► 12 free cloud tiers
+  #
+  # llm-gateway's CUSTOM ENDPOINT points at this container rather than at the
+  # dev PC directly, so this is the SOLE path to the dev PC and the hold logic
+  # is written once. When the box is cold: litellm refuses (correct for
+  # finance), llm-gateway sees that refusal as retryable and walks to a cloud
+  # tier (correct for agents). Each component makes the decision that is its
+  # job, and finance never traverses the one that substitutes.
+  #
+  # THAT HANDOFF IS A STRING MATCH AND IT IS FRAGILE. llm-gateway decides
+  # retryability by substring-matching the error text. devpc_hold_hook.py's
+  # expiry message therefore contains "503" and "unavailable" deliberately, and
+  # TC-1025 asserts it against the gateway's vendored matcher list. Changing
+  # that message breaks the agents lane silently.
+  #
+  # NO HOST PORT AND NO CADDY SITE — a stronger posture than llm-gateway's, not
+  # a weaker one. llm-gateway needs an ingress because a human uses its
+  # dashboard. This has no dashboard worth reaching, no admin UI in use, and no
+  # human operand: its whole configuration is stack/litellm/config.yaml in git.
+  # Its only ingress is the compose bridge. Do not add a site "for debugging".
+  #
+  # NO VOLUME, AND THAT IS THE POINT OF store_model_in_db: false. With the DB
+  # off, upstream documents the config file as fully authoritative, so nothing
+  # can add a deployment at runtime that git would not record. It also means
+  # this container is fully reproducible from this repo and joins NO backup set
+  # — unlike llm_gateway_data, which holds credentials and cannot be.
+  #
+  # ── THE CONFIG FILE IS NOT THE BOUNDARY. THE FIREWALL IS. ───────────────────
+  #
+  # An earlier version of this banner claimed the one-deployment `model_list`
+  # made cloud egress impossible. THAT WAS FALSE, and an adversarial review
+  # (codex gpt-5.6-terra, 2026-09-19) caught it. Measured against the pinned
+  # digest: the proxy registers THIRTY-TWO provider pass-through routes —
+  # /vertex_ai/{endpoint}, /gemini/, /anthropic/, /bedrock/, /cohere/,
+  # /mistral/, /openai/, /azure/, /vllm/ … — entirely independently of
+  # `model_list`, and the vertex handler FORWARDS CALLER-SUPPLIED credentials
+  # when the proxy holds none ("default_vertex_config not set, forwarding
+  # caller-provided headers", its own log line). A test request with an
+  # `x-goog-api-key` header opened a connection to
+  # aiplatform.l.rep.googleapis.com:443. `model_list` constrained none of it.
+  #
+  # "Holds no credential" is therefore NOT a boundary, because the credential
+  # can arrive in the request. The boundary is below the application:
+  #
+  #   1. a dedicated network with a PINNED subnet and a STATIC address, so a
+  #      firewall rule can name exactly this container and nothing else;
+  #   2. stack/llm-isolation/ programs DOCKER-USER to allow this address to
+  #      reach the dev PC's inference port and REJECT everything else;
+  #   3. `restart: "no"` plus homehub-litellm.service, so the runtime never
+  #      starts this container outside that fence.
+  #
+  # `allowed_routes` in config.yaml removes the pass-through routes as defence
+  # in depth. It is IN-PROCESS POLICY and is explicitly not the guarantee — if
+  # it were, we would be back to trusting the thing being constrained.
+  litellm:
+    image: ghcr.io/berriai/litellm@${LITELLM_IMAGE_DIGEST}
+    container_name: litellm
+    # NEVER add `litellm` to COMPOSE_PROFILES. firstboot runs a bulk
+    # `docker compose up -d`, and a profiled-in service would start OUTSIDE the
+    # fence on every boot. homehub-litellm.service passes `--profile litellm`
+    # itself, which is what makes naming it here unnecessary and unsafe.
+    profiles: ["litellm"]
+    command: ["--config", "/app/litellm/config.yaml", "--port", "4000"]
+    networks:
+      llmprivate:
+        # PINNED, so llm-isolation.sh can write `-s <this address>` rather than
+        # a subnet match that would silently cover any future neighbour.
+        ipv4_address: ${LITELLM_CONTAINER_IP}
+    # NO `extra_hosts`, AND ITS ABSENCE IS THE SECOND CORRECTION TO THIS LINE.
+    #
+    # First this service told operators to use `host.docker.internal`, which
+    # Docker Desktop provides and Docker Engine on Ubuntu does NOT — so the
+    # readiness probe failed name resolution and the hold silently never woke
+    # anything. The fix was `extra_hosts: host.docker.internal:host-gateway`.
+    #
+    # THAT FIX WAS ALSO WRONG, and a third review round caught it.
+    # `host-gateway` resolves to the DEFAULT bridge's gateway — `docker0`,
+    # measured as 172.17.0.1 on this hub — NOT to this network's .1. The
+    # readiness probe would have gone to 172.17.0.1:8799 while the INPUT fence
+    # permits only 172.28.91.1:8799, so it would have been rejected by our own
+    # fence and reported as "no oracle". A mapping-only test cannot see that
+    # mismatch, because both halves are individually correct.
+    #
+    # So DEVPC_WAKE_URL names the pinned bridge gateway literally. That address
+    # is the .1 of the subnet pinned below, is what llm-isolation.sh derives
+    # for its allow rule, and TC-1034 asserts all three agree.
+    #
+    # `restart: "no"` IS LOAD-BEARING, exactly as it is on the rustdesk pair.
+    # The fence is installed by a systemd unit this container is started by; a
+    # restart policy would let the runtime bring it up at boot, after a daemon
+    # restart or after a crash, with the fence not yet programmed.
+    restart: "no"
+    environment:
+      TZ: ${TIMEZONE}
+      # Where config.yaml's `model:` comes from. THE `openai/` PREFIX IS
+      # APPLIED HERE, not in the YAML: LiteLLM substitutes os.environ/ only for
+      # a value that BEGINS with it, so `openai/os.environ/X` would be passed
+      # through as a literal model name. Composing it here keeps ONE source of
+      # truth for the model id — the same DEVPC_TARGET_MODEL that devpc-wake
+      # looks for in the dev PC's /v1/models listing to decide `ready`.
+      DEVPC_LITELLM_MODEL: "openai/${DEVPC_TARGET_MODEL}"
+      DEVPC_TARGET_MODEL: ${DEVPC_TARGET_MODEL}
+      # The only destination this proxy has. Points at the dev PC's
+      # OpenAI-compatible inference server, which MUST be running as a Windows
+      # service — after a cold wake there is no user session for it to live in.
+      DEVPC_OPENAI_BASE_URL: http://${DEVPC_HOST}:${DEVPC_INFERENCE_PORT}/v1
+      # The readiness oracle the hold hook asks. EMPTY DISABLES THE HOLD, which
+      # is the correct setting while the wake path is unverified: requests then
+      # fail fast against a cold box instead of waiting out the full cap. The
+      # hook says so once at startup rather than leaving it to be discovered.
+      DEVPC_WAKE_URL: ${DEVPC_WAKE_URL:-}
+      DEVPC_HOLD_CAP_SECONDS: ${DEVPC_HOLD_CAP_SECONDS:-120}
+      # THESE TWO WERE DECLARED IN .env.example, READ BY HoldPolicy, AND NEVER
+      # PASSED IN. The container silently used the Python defaults (3 and 5),
+      # so turning either knob in stack/.env changed nothing on the box while
+      # reading as though it did - the same shape as the HOST_BIND line the
+      # gateway's banner above records. Found by review, not by anything
+      # failing.
+      DEVPC_HOLD_POLL_SECONDS: ${DEVPC_HOLD_POLL_SECONDS:-3}
+      DEVPC_HOLD_PROBE_TIMEOUT_SECONDS: ${DEVPC_HOLD_PROBE_TIMEOUT_SECONDS:-5}
+      # Our own bearer key, NOT a provider credential. Its job is that a request
+      # misdirected between the two lanes 401s instead of quietly succeeding
+      # against the wrong one.
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      # Upstream phones home with anonymous usage unless told not to. This
+      # container's whole reason for existing is that it is the private lane.
+      LITELLM_DONT_SHOW_FEEDBACK_BOX: "true"
+      LITELLM_MODE: PRODUCTION
+      # THE HOOK IS IMPORTED BY NAME, so its directory has to be on the import
+      # path. This replaces a `working_dir: /app/litellm` override that made
+      # the hook importable and broke the container - see the note where
+      # working_dir used to be, below the volumes.
+      PYTHONPATH: /app/litellm
+    volumes:
+      # TWO FILE MOUNTS, NOT A DIRECTORY MOUNT, and that is deliberate.
+      # Replacing a bind-mounted DIRECTORY's inode detaches the mount — the
+      # container keeps serving the old contents while the deploy reports
+      # success. Two explicit files make the update surface obvious and match
+      # the Caddyfile pattern above. Both are read-only: nothing in this
+      # container may rewrite its own routing table.
+      - ./litellm/config.yaml:/app/litellm/config.yaml:ro
+      - ./litellm/devpc_hold_hook.py:/app/litellm/devpc_hold_hook.py:ro
+    # NO `working_dir` OVERRIDE, AND THAT IS LOAD-BEARING.
+    #
+    # This was `working_dir: /app/litellm`, so that
+    # `callbacks: devpc_hold_hook.proxy_handler_instance` in config.yaml would
+    # resolve - cwd is on sys.path, so moving cwd made the hook importable. It
+    # also KILLED THE CONTAINER OUTRIGHT, and only on a real box.
+    #
+    # The image's ENTRYPOINT is the RELATIVE path `docker/prod_entrypoint.sh`,
+    # resolved against the working directory. Overriding cwd sent it looking
+    # for `/app/litellm/docker/prod_entrypoint.sh`, and it died with
+    #     exec: "docker/prod_entrypoint.sh": no such file or directory
+    # naming a file that is present, executable and correct at /app/docker.
+    # No config-level check could have caught this: each half is reasonable and
+    # the defect is the INTERACTION between our override and the image's own
+    # metadata. It took starting the container to find it.
+    #
+    # PYTHONPATH (in `environment:` above) says what was actually meant - make
+    # that directory importable - without moving the process's feet. Verified
+    # inside the pinned image: cwd /app plus PYTHONPATH yields the
+    # DevPcHoldHook instance from `import devpc_hold_hook`.
+    healthcheck:
+      # /health/liveliness is unauthenticated and answers without touching the
+      # dev PC. Probing anything that reaches the dev PC would make this
+      # container unhealthy every night the box is asleep, which is the normal
+      # case — the same mistake devpc-wake's /health deliberately avoids.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness',timeout=5).status==200 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+
+  # ── self-hosted remote desktop: RustDesk server (SR-045, SN-045) ─────────────
+  #
+  # TWO PROCESSES, ONE KEY PAIR, ONE VOLUME. `hbbs` is ID/rendezvous, `hbbr` is
+  # the relay, and they MUST share a single data volume because the key pair
+  # lives in it. Two volumes silently produce two key pairs and a client that
+  # reaches the rendezvous but never the relay - which presents as an
+  # intermittent connection rather than as a misconfiguration, so it is worth
+  # more care than it looks.
+  #
+  # `restart: "no"` ON BOTH, AND IT IS LOAD-BEARING (LLR-977). The container
+  # runtime must never start these on its own - not at boot, not after a daemon
+  # restart, not after a crash - because the INPUT-chain fence that limits them
+  # to the LAN and the tunnel is installed by a systemd unit. They are started
+  # ONLY by homehub-rustdesk.service, which `Requires=` that unit, so a failure
+  # to program the fence stops the listeners existing rather than losing a race
+  # to them. This is the arrangement the crossplay relay next door already uses
+  # after its first version got exactly this wrong.
+  #
+  # HOST NETWORKING, so these are HOST sockets - which is precisely why the fence
+  # is in INPUT and NOT in DOCKER-USER. DOCKER-USER is consulted for traffic
+  # ROUTED to a published container port; a rule there would be visibly present,
+  # would read correctly to a reviewer, and would filter nothing. See
+  # stack/rustdesk/rustdesk-isolation.sh for the long version.
+  #
+  # NEVER PORT-FORWARDED AT THE ROUTER. The remote path is the mesh tunnel, which
+  # is what makes the no-forward rule affordable rather than a limitation.
+  hbbs:
+    image: rustdesk/rustdesk-server:${RUSTDESK_IMAGE_TAG}
+    container_name: hbbs
+    profiles: ["rustdesk"]
+    # `-r` names the relay this rendezvous hands clients. Without it a client
+    # that cannot connect directly is told nothing to fall back to.
+    command: hbbs -r ${RUSTDESK_RELAY_HOST}
+    network_mode: host
+    volumes:
+      - rustdesk_data:/root
+    restart: "no"
+
+  hbbr:
+    image: rustdesk/rustdesk-server:${RUSTDESK_IMAGE_TAG}
+    container_name: hbbr
+    profiles: ["rustdesk"]
+    command: hbbr
+    network_mode: host
+    volumes:
+      # THE SAME VOLUME AS hbbs. Not a copy, not a second one. See the banner.
+      - rustdesk_data:/root
+    restart: "no"
+
+# ── networks ─────────────────────────────────────────────────────────────────
+# `default` is implicit and unchanged: every service that names no network still
+# lands on it. A service that names ANY network must list `default` too if it
+# needs it — naming one replaces the implicit membership.
+networks:
+  # The ledger database/cache have no external route. Rails keeps default
+  # egress for legitimate bank/price providers; FA uses only internal HTTP.
+  sure:
+    internal: true
+  default:
+  # The relay's isolation boundary. Caddy is dual-homed and is the only path in.
+  # Do NOT add a second service here without re-reading the gunmaster3-relay
+  # banner: the value of this network is that exactly one untrusted thing sits
+  # on it.
+  #
+  # ── READ THIS BEFORE TRUSTING `internal: true` ───────────────────────────────
+  # It does LESS than its name suggests, and the first version of this file
+  # claimed more than it delivers. `internal: true` removes the default route,
+  # so there is genuinely no path to the internet, the LAN, or the other
+  # compose networks — all measured. **It does NOT stop the container reaching
+  # the HOST**, which still owns the bridge address, and Docker documents that
+  # exception. Measured 2026-08-29 from inside the relay: 172.x.0.1:22 (SSH),
+  # :53 and :5380 (Technitium — HOST-networked, so its admin console was
+  # reachable straight past Caddy's LAN gate AND its basic_auth) and :9090 all
+  # answered. Found by an adversarial review (gpt-5.6-sol), then confirmed by
+  # connecting, not by reading.
+  #
+  # THE SUBNET IS PINNED so a firewall rule can name it. A dynamically-allocated
+  # subnet moves, and a host rule naming last week's range is a rule that
+  # silently protects nothing. The host-side REJECT lives in
+  # stack/game-isolation/ and is what actually closes the hole; this pin is the
+  # half that makes it addressable.
+  game:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.90.0/24
+
+  # The private LLM lane's own network (SR-047).
+  #
+  # NOT `internal: true`, AND THAT IS THE POINT. This container legitimately
+  # needs to reach the dev PC, which is on the LAN — `internal` would remove
+  # the default route and kill the one destination the lane exists for. The
+  # restriction is therefore selective, not total, and selective restriction
+  # cannot be expressed by a docker network flag at all. It lives in
+  # stack/llm-isolation/, which programs DOCKER-USER.
+  #
+  # THE SUBNET IS PINNED so that a firewall rule can name an address inside it.
+  # A dynamically-allocated subnet moves, and a rule naming last week's range
+  # is a rule that silently protects nothing — the same reasoning the `game`
+  # network's pin carries, reached independently for a different chain.
+  #
+  # Callers reach this lane by joining this network: llm-gateway does so to
+  # serve its custom endpoint, and the future finance consumer will. They are
+  # unaffected by the fence, which matches on the litellm container's address
+  # alone and not on the subnet.
+  llmprivate:
+    ipam:
+      config:
+        - subnet: 172.28.91.0/24
+
+  # The admin portal's network (ADMIN_PORTAL_PLAN §4.4). Members: caddy (at a
+  # STATIC address), admin-auth and dozzle and homepage (this network only),
+  # uptime-kuma and actual (this and `default`).
+  #
+  # PINNED, and for the same reason as the two above: something outside Docker
+  # has to name an address on it. admin-auth's --trusted-proxy-ip names Caddy's
+  # 172.28.92.2, and the host's DNS-console fence admits this subnet to tcp/5380.
+  # `default` has no ipam block, so its subnet is whatever Docker picks and may
+  # differ after a reimage — a trusted-proxy value written against it would one
+  # day trust the wrong thing.
+  #
+  # ip_range KEEPS DYNAMIC ALLOCATION IN THE UPPER HALF, so the static .2 below
+  # it can never be handed to a container that happened to start first.
+  #
+  # The gateway (.1) is the HOST's address on this bridge, which is how Caddy
+  # reaches the host-networked Technitium console (ADMIN_NET_GATEWAY).
+  #
+  # NOT `internal: true`, and not an isolation boundary like `game`: everything
+  # on it is already inside the admin trust zone (P4). What guards these UIs is
+  # Caddy's @lan gate plus the admin login, and the loopback-only publishes.
+  admin:
+    ipam:
+      config:
+        - subnet: 172.28.92.0/24
+          gateway: 172.28.92.1
+          ip_range: 172.28.92.128/25
+
+  # The OtterTube downloader's network (SN-051): egress for ytdl-sub and nothing
+  # else on it, so the downloader cannot reach the stack's containers by name.
+  # Not `internal`: it must reach the reviewed hosts. Not a LAN fence either (a
+  # bridge still NATs to the LAN); the sources are reviewed hosts, not hostile.
+  ottertube:
+
 volumes:
-  ddns_data:
+  # Sure ledger and attachments: private, LAN backup drive only.
+  sure_storage:
+  sure_postgres_data:
+  sure_redis_data:
+  # rustdesk (SR-045): the hbbs/hbbr KEY PAIR. Not reproducible from the repo -
+  # regenerating it invalidates every installed client - so it joins the LOCAL
+  # backup set. Never offsite.
+  rustdesk_data:
+  # llm-gateway (SR-043): SQLite + encrypted provider keys. LOCAL backup only,
+  # never offsite - it holds credentials and is not reproducible from the repo.
+  llm_gateway_data:
   technitium_config:
   caddy_data:
   caddy_config:
   tracker_data:
+  tracker_drive_tokens:
   actual_data:
+  # UI-configured provider/indexer credentials. Local backup only.
+  holyarrs_config:
+  sabnzbd_config:
+  # Bounded Frigate NVR trial DB and model cache (not backed up during trial).
+  frigate_config:
   uptimekuma_data:
   ntfy_data:
   ntfy_cache:
@@ -774,5 +2656,8 @@ volumes:
   syncthing_data:
   freshrss_data:
   mealie_data:
+  # UNUSED since 2026-09-25 — Homepage reads ./homepage from the repo. Kept
+  # declared, and so not pruned, until that copy is verified on the hub: it is
+  # the rollback (ADMIN_PORTAL_PLAN §8).
   homepage_config:
   diun_data:

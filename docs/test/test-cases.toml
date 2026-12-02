@@ -9448,3 +9448,13 @@ parameters = """Door picture template settings"""
 expected = """Exactly one source defaults to broker and exactly one hostname defaults to empty."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2302]
+verifies = ["SR-026", "LLR-1791"]
+level = "Integration"
+method = "Run tests/test_wall_amp_trigger.py -k tc2302 under pytest with a temporary runtime directory and a simulated detector loop."
+tier = "Smoke"
+parameters = "decision={quiet,loud,in-hold-off,stale}; relay={on,off,unknown}; write={success,partial,replace-fails,recovery}"
+expected = """Status records levels and source-specific thresholds, freshness, the actual verdicts, elapsed decision clocks and the relay state. A failed write or replace leaves the previous JSON and no temporary file. After repeated failures and recovery the detector still switches at the expected times and status is attempted on the same ticks as bus telemetry, with one warning for each failure streak."""
+automated = "Yes"
+status = "Drafted"

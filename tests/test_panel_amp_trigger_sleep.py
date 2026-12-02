@@ -611,9 +611,13 @@ class LoopActuator:
 
 class LoopLevel:
     loud = True
+    alive = True
+    stale = False
+    dbfs = -20.0
 
     def __init__(self, pcm, offset):
         self.pcm = pcm
+        self.offset_db = offset
 
     def start(self):
         pass
@@ -669,6 +673,7 @@ def daemon(monkeypatch):
     monkeypatch.setattr(module, "current_mode", lambda: "bus")
     monkeypatch.setattr(module, "record_safe_state", lambda verified: None)
     monkeypatch.setattr(module, "publish_bus_telemetry", lambda *a, **k: None)
+    monkeypatch.setattr(module, "publish_amp_status", lambda *a, **k: False)
     monkeypatch.setattr(module, "read_sleep_policy",
                         lambda *a: (facts["output"] == "speaker", facts["sleeps"]))
     monkeypatch.setattr(module, "screen_lit", lambda *a: facts["lit"])

@@ -1,10 +1,12 @@
 """The amplifier detector can command the jack or the measured LCUS-2 relay."""
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
 import types
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -244,9 +246,13 @@ class _RestartLevel:
 
     loud = False
     pcm = "speaker_tap"
+    alive = True
+    stale = False
+    dbfs = -20.0
 
-    def __init__(self, pcm, _offset):
+    def __init__(self, pcm, offset):
         self.pcm = pcm
+        self.offset_db = offset
 
     def start(self):
         pass
@@ -336,6 +342,7 @@ def restart_module(monkeypatch, tmp_path):
                         ("BLOCK_SECONDS", 0.02), ("RELAY_WAIT_SECONDS", 0.0)):
         monkeypatch.setattr(module, name, value)
     monkeypatch.setattr(module, "SAFE_STATE_FILE", str(tmp_path / "off-verified"))
+    monkeypatch.setattr(module, "AMP_STATUS_FILE", str(tmp_path / "status.json"))
     return module
 
 
@@ -443,6 +450,10 @@ def _sigterm_run(module, monkeypatch, actuator):
 
     class Level:
         pcm = "speaker_tap"
+        dbfs = -120.0
+        alive = False
+        stale = True
+        offset_db = 0.0
 
         def __init__(self, *_args):
             pass
@@ -478,6 +489,7 @@ def _sigterm_run(module, monkeypatch, actuator):
     monkeypatch.setattr(module, "sources_for", lambda _mode: (("speaker_tap", 0.0),))
     monkeypatch.setattr(module, "Level", Level)
     monkeypatch.setattr(module, "publish_bus_telemetry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(module, "publish_amp_status", lambda *_a, **_kw: False)
     monkeypatch.setattr(module.threading, "Event", StopOnTerm)
     monkeypatch.setattr(module.signal, "signal",
                         lambda signum, handler: handlers.setdefault(signum, handler))
@@ -826,6 +838,171 @@ def test_telemetry_can_never_take_the_detector_down_llr015():
 
     # No exception, whatever the path does.
     module.publish_bus_telemetry(FakeLevel(), True, path="/nonexistent/dir/x.json")
+
+
+@pytest.mark.parametrize(
+    "dbfs,alive,stale,loud,quiet,above,below,on,safe,seconds_above,seconds_below,relay",
+    [
+        (-90, True, False, False, True, None, None, False, True, None, None, "off"),
+        (-20, True, False, True, False, 99.75, None, False, True, 0.25, None, "off"),
+        (-90, True, False, False, True, None, 95.0, True, False, None, 5.0, "on"),
+        (-20, True, True, False, True, None, 100.0, True, False, None, 0.0, "on"),
+        (-120, False, True, False, True, None, None, False, False, None, None, "unknown"),
+    ],
+    ids=["quiet", "loud", "hold-off", "stale", "unknown-relay"],
+)
+def test_amp_status_reports_decision_inputs_and_clocks_tc2302(
+        dbfs, alive, stale, loud, quiet, above, below, on, safe,
+        seconds_above, seconds_below, relay):
+    module = load_module()
+    observed_at = "2026-01-01T00:00:00.125Z"
+    document = module.amp_status_document(
+        {"linein_shared": (dbfs, alive, stale, -13.0),
+         "kiosk_monitor": (-100, True, False, 0.0)},
+        loud=loud, quiet=quiet, now=100.0, above_since=above, below_since=below,
+        on_dbfs=-57.0, off_dbfs=-65.0, hold_off_seconds=12.0,
+        on=on, safe=safe, observed_at=observed_at,
+    )
+    assert document == {
+        "observedAt": observed_at,
+        "sources": {
+            "linein_shared": {"dbfs": dbfs, "alive": alive, "stale": stale,
+                              "onDbfs": -70.0, "offDbfs": -78.0},
+            "kiosk_monitor": {"dbfs": -100, "alive": True, "stale": False,
+                              "onDbfs": -57.0, "offDbfs": -65.0},
+        },
+        "loud": loud,
+        "quiet": quiet,
+        "aboveSeconds": seconds_above,
+        "belowSeconds": seconds_below,
+        "holdOffSeconds": 12.0,
+        "relayState": relay,
+    }
+
+
+def test_amp_status_replaces_complete_json_atomically_tc2302(monkeypatch, tmp_path):
+    module = load_module()
+    path = tmp_path / "status.json"
+    previous = {"loud": True}
+    current = {"loud": False}
+    path.write_text(json.dumps(previous), encoding="utf-8")
+    replace = module.os.replace
+    replacements = []
+
+    def check_replace(source, target):
+        assert Path(target) == path
+        assert Path(source).parent == path.parent
+        assert Path(source) != path
+        assert json.loads(path.read_text(encoding="utf-8")) == previous
+        assert json.loads(Path(source).read_text(encoding="utf-8")) == current
+        replace(source, target)
+        replacements.append(target)
+
+    monkeypatch.setattr(module.os, "replace", check_replace)
+    assert module.publish_amp_status(current, False, path=str(path)) is False
+    assert replacements
+    assert json.loads(path.read_text(encoding="utf-8")) == current
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_partial_amp_status_write_preserves_previous_document_tc2302(monkeypatch, tmp_path):
+    module = load_module()
+    path = tmp_path / "status.json"
+    previous = '{"loud": true}\n'
+    path.write_text(previous, encoding="utf-8")
+
+    def short_write(_document, stream, **_kwargs):
+        stream.write('{"loud": ')
+        raise OSError("short write")
+
+    monkeypatch.setattr(module.json, "dump", short_write)
+    assert module.publish_amp_status({"loud": False}, False, path=str(path)) is True
+    assert path.read_text(encoding="utf-8") == previous
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_amp_status_failures_do_not_interrupt_the_detector_loop_tc2302(monkeypatch, tmp_path):
+    module = load_module()
+    now = 100.0
+    path = tmp_path / "status.json"
+    attempts, bus_ticks, relay_events, messages, snapshots = [], [], [], [], []
+    levels = []
+
+    class Relay(_RestartRelay):
+        def _set(self, on):
+            if on != self.on:
+                relay_events.append((now, on))
+            self.on = on
+            return True
+
+    def start_capture(level):
+        level.alive = True
+        level.updated = now
+        level.dbfs = -20.0
+        levels.append(level)
+
+    class LoopClock:
+        """Advance one detector block on each wait."""
+
+        def is_set(self):
+            return now > 101.0
+
+        def wait(self, _seconds):
+            nonlocal now
+            now += 0.125
+            for level in levels:
+                level.updated = now
+                if now >= 100.25:
+                    level.dbfs = -100.0
+
+    replace = module.os.replace
+
+    def flaky_replace(source, target):
+        assert Path(target) == path
+        attempts.append(now)
+        snapshots.append(json.loads(Path(source).read_text(encoding="utf-8")))
+        if now in (100.0, 100.25, 101.0):
+            raise OSError("cannot replace status")
+        replace(source, target)
+
+    monkeypatch.setattr(module, "AMP_STATUS_FILE", str(path))
+    monkeypatch.setattr(module, "SAFE_STATE_FILE", str(tmp_path / "off-verified"))
+    monkeypatch.setattr(module, "record_safe_state", lambda _verified: None)
+    monkeypatch.setattr(module, "build_actuator", lambda *a, **kw: Relay())
+    monkeypatch.setattr(module, "required_tools", lambda _method: ())
+    monkeypatch.setattr(module, "current_mode", lambda: "trigger")
+    monkeypatch.setattr(module.Level, "start", start_capture)
+    monkeypatch.setattr(module.Level, "stop", lambda _level: None)
+    monkeypatch.setattr(module, "publish_bus_telemetry", lambda *_args: bus_ticks.append(now))
+    monkeypatch.setattr(module, "log", lambda message: messages.append((now, message)))
+    monkeypatch.setattr(module.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(module, "threading",
+                        types.SimpleNamespace(Event=LoopClock, Thread=module.threading.Thread))
+    monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(module.os, "replace", flaky_replace)
+    monkeypatch.setenv("WALL_AMP_ENABLED", "true")
+    for name, value in (("ATTACK_SECONDS", 0.0), ("MIN_OFF_SECONDS", 0.0),
+                        ("MIN_ON_SECONDS", 0.0), ("HOLD_OFF_SECONDS", 0.5)):
+        monkeypatch.setattr(module, name, value)
+
+    assert module.main() == 0
+    assert relay_events == [(100.0, True), (100.75, False)]
+    assert attempts == bus_ticks == [100.0, 100.25, 100.5, 100.75, 101.0]
+    assert snapshots[0]["loud"] and snapshots[0]["relayState"] == "on"
+    assert snapshots[0]["sources"]["linein_shared"]["dbfs"] == -20.0
+    timestamp = snapshots[0]["observedAt"]
+    assert len(timestamp) == 24
+    datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+    assert snapshots[2]["quiet"] and snapshots[2]["relayState"] == "on"
+    assert snapshots[2]["belowSeconds"] == 0.25
+    assert snapshots[2]["holdOffSeconds"] == 0.5
+    assert snapshots[3]["quiet"] and snapshots[3]["relayState"] == "off"
+    assert snapshots[3]["belowSeconds"] == 0.5
+    assert json.loads(path.read_text(encoding="utf-8")) == snapshots[3]
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["status.json"]
+    assert [tick for tick, msg in messages if msg.startswith("amp status:")] == [
+        100.0, 101.0,
+    ]
 
 
 def test_an_out_of_band_tone_does_not_light_a_displayed_band_llr015():

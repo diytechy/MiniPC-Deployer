@@ -502,6 +502,39 @@ verified OFF since it was last possibly energized is kept beside the S3 proof in
 /run/wall-amp-trigger, and a new process starts its dwell from it. MIN_ON needs
 no such record, because a stop always opens the relay whatever its age.
 
+### Amplifier decision diagnostics (SR-026, LLR-1791)
+
+```mermaid
+sequenceDiagram
+    %% SR-026 / LLR-1791
+    participant L as Detector loop
+    participant C as Capture threads
+    participant R as Relay actuator
+    participant F as Runtime files
+    loop Each detector tick
+        opt Bus telemetry due
+            L->>F: Publish bus-telemetry.json
+        end
+        L->>R: Reconcile unknown OFF state on its retry beat
+        L->>C: Evaluate loud and quiet
+        opt Bus telemetry due
+            L->>C: Sample latest levels and freshness
+        end
+        L->>R: Apply relay policy and update decision clocks
+        opt Bus telemetry due
+            L->>F: Write temporary status and replace status.json
+            alt Publication succeeded
+                L->>L: Clear the publication failure streak
+            else Publication failed
+                L->>L: Log once per failure streak and continue
+            end
+        end
+    end
+```
+
+The runtime file carries the detector's relay state and the clocks it used.
+Capture threads may advance between the verdict and the level sample.
+
 ### The merged bus becomes the visualizer, and ProjectM's bounded exception (SR-041, LLR-950..958, IF-020)
 
 Two things are easy to misread from the rows. First, WHERE the signal is tapped

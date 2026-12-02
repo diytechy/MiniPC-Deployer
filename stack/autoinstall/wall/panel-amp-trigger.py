@@ -60,6 +60,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 
 # The capture helper is installed BESIDE this script by wall-firstboot.sh, as
 # wall_audio_state.py is beside the switch applier: stdlib only, one directory.
@@ -328,6 +329,7 @@ def current_mode():
 # can read /run, and a file is the only channel that crosses this privilege
 # boundary without opening a new one.
 BUS_TELEMETRY_FILE = "/run/wall-amp-trigger/bus-telemetry.json"
+AMP_STATUS_FILE = "/run/wall-amp-trigger/status.json"
 # 5 Hz. The visualizer is a wall decoration and the renderer polls at 4 Hz
 # anyway (js/main.js), so publishing faster would be work nobody reads. It is
 # also HALF the block rate, which is what keeps the band analysis below off
@@ -493,6 +495,74 @@ def publish_bus_telemetry(level, active, path=BUS_TELEMETRY_FILE):
         # NEVER FATAL. A full /run or a missing directory must not stop the
         # amplifier detector, whose job is the relay and not the decoration.
         log("bus telemetry: %s" % exc)
+
+
+def amp_status_document(sources, *, loud, quiet, now, above_since, below_since,
+                        on_dbfs, off_dbfs, hold_off_seconds, on, safe, observed_at):
+    """Build the diagnostic snapshot from values already sampled by the loop.
+
+    Contract:
+      Inputs:  sources: PCM name -> (dBFS, alive, stale, offset in dB)
+               loud, quiet: the loop's verdicts
+               now, above_since, below_since: monotonic seconds (None if unset)
+               on_dbfs, off_dbfs, hold_off_seconds: effective detector config
+               on, safe: loop's relay flags, observed_at: UTC timestamp string
+      Outputs: JSON-ready dict with elapsed seconds or None for an unset clock
+      Config:  none read here
+      Raises:  none for valid samples
+    Implements: SR-026, LLR-1791
+    """
+    # The relay flags reflect the detector's belief. Reading the device here
+    # would add serial traffic and could interfere with control of the channel.
+    relay_state = "on" if on else ("off" if safe else "unknown")
+    return {
+        "observedAt": observed_at,
+        "sources": {
+            pcm: {"dbfs": dbfs, "alive": alive, "stale": stale,
+                  "onDbfs": on_dbfs + offset, "offDbfs": off_dbfs + offset}
+            for pcm, (dbfs, alive, stale, offset) in sources.items()
+        },
+        "loud": loud,
+        "quiet": quiet,
+        "aboveSeconds": now - above_since if above_since is not None else None,
+        "belowSeconds": now - below_since if below_since is not None else None,
+        "holdOffSeconds": hold_off_seconds,
+        "relayState": relay_state,
+    }
+
+
+def publish_amp_status(document, previous_failure, *, path):
+    """Replace the diagnostic JSON without letting file errors stop the loop.
+
+    Contract:
+      Inputs:  document: JSON-ready snapshot; previous_failure: bool;
+               path: destination string in the service's runtime directory
+      Outputs: True on failure, False on success, for the next publication
+      Config:  none
+      Raises:  no I/O or serialization value errors
+    Implements: SR-026, LLR-1791
+    """
+    # There is one service writer. The same-directory rename makes the file
+    # atomic, and this disposable /run snapshot needs no durability barrier.
+    temporary = path + ".new"
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, allow_nan=False)
+            handle.write("\n")
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except (OSError, ValueError) as exc:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass  # The sidecar can be absent or inaccessible after an I/O failure.
+        if not previous_failure:
+            try:
+                log("amp status: %s" % exc)
+            except (OSError, ValueError):
+                pass  # An unavailable journal stream must not stop the loop either.
+        return True
+    return False
 
 
 class Level:
@@ -1642,6 +1712,7 @@ def main():
         log("bus telemetry: no speaker_tap in this mode; the shell will read it "
             "as unavailable rather than as silence")
     last_telemetry = 0.0
+    status_write_failed = False
 
     # ── speaker sleeps with the screen (SR-140): the relay as the machine sees it
     def sleep_relay_off(at):
@@ -1705,7 +1776,8 @@ def main():
 
         # Item L. Outside the decision entirely: it reads what the detector has
         # already measured and writes a file. Nothing below may depend on it.
-        if now - last_telemetry >= BUS_TELEMETRY_INTERVAL:
+        telemetry_due = now - last_telemetry >= BUS_TELEMETRY_INTERVAL
+        if telemetry_due:
             last_telemetry = now
             publish_bus_telemetry(bus_level, on)
 
@@ -1734,6 +1806,14 @@ def main():
 
         loud = any(lv.above(ON_DBFS) for lv in levels)
         quiet = all(not lv.above(OFF_DBFS) for lv in levels)
+        if telemetry_due:
+            # Capture threads can deliver a new block independently. Sample
+            # beside the verdicts, before applying the policy they govern.
+            status_sources = {
+                lv.pcm: (lv.dbfs, lv.alive, lv.stale, lv.offset_db) for lv in levels
+            }
+            observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            observed_at = observed_at.replace("+00:00", "Z")
 
         # The three facts the sleep machine needs, re-read every half second (or
         # every ramp step while one is running). Any unreadable one reads as
@@ -1800,6 +1880,18 @@ def main():
             else:
                 below_since = None
             maintain_relay(now, beat)
+
+        if telemetry_due:
+            status_write_failed = publish_amp_status(
+                amp_status_document(
+                    status_sources, loud=loud, quiet=quiet, now=now,
+                    above_since=above_since, below_since=below_since,
+                    on_dbfs=ON_DBFS, off_dbfs=OFF_DBFS,
+                    hold_off_seconds=HOLD_OFF_SECONDS, on=on, safe=safe,
+                    observed_at=observed_at,
+                ),
+                status_write_failed, path=AMP_STATUS_FILE,
+            )
 
         stopping.wait(FADE_STEP_SECONDS if sleeper.ramping else BLOCK_SECONDS)
 

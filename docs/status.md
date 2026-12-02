@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-01 — WI-180 (panel F4) on `codex_online`. Stage `DevStg-Reqs`, LLR-1791 and TC-2302 Drafted.**
+- The running amplifier detector publishes `/run/wall-amp-trigger/status.json` atomically on the bus telemetry tick. The status contains the sampled source levels, effective thresholds and freshness, the detector verdicts and clocks, the hold-off, and the tracked relay state. A publication failure leaves relay control running and logs once per streak.
+- The two requested suites passed 62 tests under an ordinary Ubuntu user. The adjacent sleep suite passed 92 with one skip. Config validation and trace integrity passed. Strict trace still reports the two baseline SR-033 references to WSN-062/063.
+- Pending Owner review and paired panel release. Live service cadence, physical relay behavior and F8 timing diagnosis await panel evidence.
+
 **2026-12-01 — Door video configuration on `door-mse-2026-12-01`. Stage `DevStg-Reqs`, LLR-1790 and TC-2300..2301 Drafted.**
 - **Built:** firstboot validates the two Door picture settings and renders them into `kiosk.env`. The shipped source is `broker`. The paired site inventory includes the new OfficeWallNaglight video player (WSN-134). HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md` records the plan.
 - **Verified:** full Python 3.12 suite on Windows passed 7,778, failed 8 and skipped 303. The Door settings and paired inventory passed. The eight failures cover the unchanged camera Caddy rules (two), hub monitoring's `HOMEHUB_AI_LEDGER` example, Codex gauge parity, Windows metrics path separators, MyAir retry counting and the MediaArr and Frigate permissions doubles (two). Firstboot syntax and configuration validation passed.
@@ -3238,3 +3243,13 @@ of both streams decode clean (h264 1920x1080 and 768x432, 15 fps, no audio);
 two upstream connections; ~0.5% CPU per container. Not proven: a daytime
 rate, a reboot or relay restart inside the window, a drive drop. The hub's
 other stack files changed since f4d7e8c (25) all already match HEAD.
+
+## 2026-12-01 — Decision diagnostics for panel follow-up F4
+
+All eight TC-2302 cases failed before implementation. The simulated detector
+then switched on and off on schedule through consecutive failed publications,
+two successful writes and a new failure streak. The existing
+`publish_bus_telemetry` function matched the base branch byte for byte. The
+flow check reports the same pre-existing unreferenced diagram as the base.
+The relay field exposes the loop's tracked state. Capture threads can deliver
+a new block between the verdict and the source sample.

@@ -4610,3 +4610,10 @@ title = "Validate and render the wall kiosk's Door picture source"
 detail = """wall.env.example defaults WALL_DOOR_VIEW_SOURCE to broker and leaves WALL_DOOR_VIEW_HOST empty. wall-firstboot.sh accepts exactly broker or hub and a bare DNS name of up to 253 characters with labels up to 63 characters. Empty host is valid with broker. Numeric final labels that the WebSocket URL parser treats as an IPv4 address or alias are refused. An invalid value fails the step and renders broker. An invalid hostname is discarded. Firstboot renders both applied values into kiosk.env (0644). The existing kiosk reader exports them literally. OfficeWallNaglight WSN-134 owns playback and JPEG fallback."""
 test_refs = "TC-2300;TC-2301"
 status = "Drafted"
+
+[design.LLR-1791]
+sr_refs = ["SR-026"]
+title = "Publish a snapshot of the amplifier detector's decision"
+detail = """On the existing bus telemetry tick in bus and trigger modes, publish /run/wall-amp-trigger/status.json alongside the existing bus document. The sources object maps monitored PCM names to their latest dbfs, alive, stale and effective onDbfs and offDbfs thresholds including the source offset. observedAt is the UTC sample time with milliseconds. The loud and quiet flags are the loop's verdicts. aboveSeconds and belowSeconds are elapsed monotonic seconds or null for an unset clock, holdOffSeconds is HOLD_OFF_SECONDS, and relayState reflects the loop's tracked state (on, off, or unknown). The clocks and relay state reflect the completed decision on that tick. Replace the file atomically using a temporary file beside it. On failure, preserve the last complete snapshot and continue relay control. Log the first failure in a streak and clear the streak after a successful publication. Preserve the existing bus telemetry format and timing."""
+test_refs = "TC-2302"
+status = "Drafted"

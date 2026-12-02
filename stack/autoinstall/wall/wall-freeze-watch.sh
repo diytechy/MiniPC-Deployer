@@ -14,6 +14,8 @@
 #      freeze marker rather than something you have to infer.
 #   2. On detection, captures the forensic bundle that had to be gathered by
 #      hand -- BEFORE anybody restarts the session and destroys it.
+# The kiosk's compositor animation warning is diagnostic evidence (SR-090,
+# LLR-1792). Probe failures and RECOVER govern the freeze response.
 #
 # Deliberately does NOT recover by default: a restart wipes the evidence, and
 # these freezes are still unexplained. Set RECOVER=1 in the env file once you
@@ -50,11 +52,14 @@ install -d -o root -g root -m 0755 "$STATUS_DIR" 2>/dev/null || true
 log() { printf '[freeze-watch] %s\n' "$*"; }
 
 # write_status RESULT DRAW_S -> $STATUS_DIR/status.json, replaced atomically.
+# Uses the current cycle's probe counters and compositor warning roll-up.
+# Implements: SR-090, LLR-1792
 # A failure to write it never touches the watchdog itself.
 write_status() {
     local tmp="$STATUS_DIR/.status.$$"
-    if printf '{"ts":%s,"result":"%s","draw_s":%s,"fails":%d,"threshold":%d,"captured":%d,"recover":%d}\n' \
+    if printf '{"ts":%s,"result":"%s","draw_s":%s,"fails":%d,"threshold":%d,"captured":%d,"recover":%d,"compositor_warning_count":%d,"compositor_warning_last_seen":%s}\n' \
             "$(date +%s)" "$1" "${2:-null}" "${fails:-0}" "${FAIL_THRESHOLD:-0}" "${captured:-0}" "${RECOVER:-0}" \
+            "$compositor_warning_count" "$compositor_warning_last_seen" \
             > "$tmp" 2>/dev/null && chmod 0644 "$tmp" 2>/dev/null; then
         mv -f "$tmp" "$STATUS_DIR/status.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     else
@@ -96,6 +101,8 @@ probe() {
     return 1
 }
 
+# Capture the evidence for the triggering probe before any recovery.
+# Uses the current cycle's failure count and warning roll-up (SR-090, LLR-1792).
 capture() {
     local dir="$OUT_ROOT/$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$dir"
@@ -107,6 +114,7 @@ capture() {
         echo "cage pid: ${cage_pid:-none}"
         echo "wayland socket: $(wayland_socket)"
         echo "probe timeout: ${PROBE_TIMEOUT}s, consecutive failures: $fails"
+        echo "$warning_rollup"
     } > "$dir/summary.txt"
 
     # The discriminator. ep_poll => compositor idle waiting for a client frame
@@ -144,15 +152,29 @@ capture() {
 
 fails=0
 captured=0
+compositor_warning_last_seen=null
 last_check=$(date -Is)
 log "started: interval=${INTERVAL}s probe_timeout=${PROBE_TIMEOUT}s threshold=$FAIL_THRESHOLD recover=$RECOVER"
 
 while true; do
-    # Roll the compositor's chronic EBUSY noise up into one number per cycle, so
-    # the journal stays readable AND a missing line is itself a freeze marker.
-    ebusy=$(journalctl -b -t wall-kiosk --no-pager --since "$last_check" 2>/dev/null \
-            | grep -c "Atomic commit failed")
+    # Read both signals from the same kiosk journal window. short-unix gives
+    # the warning's journal time and lets a quiet cycle retain the last sighting.
+    read -r ebusy compositor_warning_count compositor_warning_last_seen < <(
+        journalctl -b -t wall-kiosk --no-pager --since "$last_check" --output=short-unix 2>/dev/null \
+            | awk -v last_seen="$compositor_warning_last_seen" '
+                index($0, "Atomic commit failed") { ebusy++ }
+                index($0, "CompositorAnimationObserver is active for too long") {
+                    warnings++
+                    if ($1 ~ /^[0-9]+[.][0-9]+$/) {
+                        last_seen = $1
+                        sub(/[.].*$/, "", last_seen)
+                    }
+                }
+                END { printf "%d %d %s\n", ebusy, warnings, last_seen }
+            '
+    )
     last_check=$(date -Is)
+    warning_rollup="compositor_warning_count=$compositor_warning_count compositor_warning_last_seen=$compositor_warning_last_seen"
 
     if elapsed=$(probe); then
         if (( fails >= FAIL_THRESHOLD )); then
@@ -160,11 +182,11 @@ while true; do
         fi
         fails=0
         captured=0
-        log "ok draw=${elapsed}s ebusy=${ebusy}"
+        log "ok draw=${elapsed}s ebusy=${ebusy} $warning_rollup"
         write_status ok "$elapsed"
     else
         fails=$(( fails + 1 ))
-        log "NO FRAME (${fails}/${FAIL_THRESHOLD}) probe>${PROBE_TIMEOUT}s ebusy=${ebusy}${PROBE_ERR:+ err=\"$PROBE_ERR\"}"
+        log "NO FRAME (${fails}/${FAIL_THRESHOLD}) probe>${PROBE_TIMEOUT}s ebusy=${ebusy} $warning_rollup${PROBE_ERR:+ err=\"$PROBE_ERR\"}"
         if (( fails >= FAIL_THRESHOLD && captured == 0 )); then
             log "FROZEN - compositor produced no frame for $(( fails * (INTERVAL + PROBE_TIMEOUT) ))s"
             capture

@@ -3574,7 +3574,7 @@ level = "Unit"
 method = "Run tests/test_wall_freeze_watch.py -k tc1305."
 tier = "Smoke"
 parameters = "file={script; unit; env}"
-expected = """sha256 equal the panel's live copies read 2026-10-22; RECOVER=1; the script is 100755 in git; WALL_FREEZE_WATCH_ENABLED=true is declared."""
+expected = """SHA-256 digests match the pinned watchdog payload; RECOVER=1; the script is 100755 in git; WALL_FREEZE_WATCH_ENABLED=true is declared."""
 automated = "Yes"
 status = "Drafted"
 
@@ -9456,5 +9456,15 @@ method = "Run tests/test_wall_amp_trigger.py -k tc2302 under pytest with a tempo
 tier = "Smoke"
 parameters = "decision={quiet,loud,in-hold-off,stale}; relay={on,off,unknown}; write={success,partial,replace-fails,recovery}"
 expected = """Status records levels and source-specific thresholds, freshness, the actual verdicts, elapsed decision clocks and the relay state. A failed write or replace leaves the previous JSON and no temporary file. After repeated failures and recovery the detector still switches at the expected times and status is attempted on the same ticks as bus telemetry, with one warning for each failure streak."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2303]
+verifies = ["SR-090", "LLR-1792"]
+level = "Integration"
+method = "Run tests/test_wall_freeze_watch.py -k tc2303 under pytest with Bash, a simulated kiosk journal and recording recovery stubs."
+tier = "Smoke"
+parameters = "warnings={none; three; quiet after three}; frame={received; missing}; recover={default; enabled}"
+expected = """Each probe log line and status JSON reports the window's warning count and latest seen time. A fresh quiet window yields zero and null. A three-warning window yields three and the final journal timestamp, which persists when the next window is quiet. A freeze bundle carries the same sample as the triggering probe. Both warning counts yield the same frame verdict, capture and restart behavior for a given probe and recovery setting."""
 automated = "Yes"
 status = "Drafted"

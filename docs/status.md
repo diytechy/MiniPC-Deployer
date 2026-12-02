@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-01 — WI-182 (panel F6) on `codex_online`. Stage `DevStg-Reqs`, LLR-1792 and TC-2303 Drafted.**
+- The freeze watchdog publishes a compositor animation warning count for each EBUSY window and the latest observed journal time in its cycle log, status JSON and freeze bundle summary. Frame probe failures and the existing `RECOVER` setting govern the freeze response.
+- The watchdog pytest file passed all 17 tests under an ordinary Ubuntu user. Bash syntax and trace integrity passed. Strict trace retains the two baseline SR-033 orphan references.
+- Pending Owner review and paired panel release. Live warning and bundle observations, and any causal link between warnings and freezes, await panel evidence.
+
 **2026-12-01 — WI-180 (panel F4) on `codex_online`. Stage `DevStg-Reqs`, LLR-1791 and TC-2302 Drafted.**
 - The running amplifier detector publishes `/run/wall-amp-trigger/status.json` atomically on the bus telemetry tick. The status contains the sampled source levels, effective thresholds and freshness, the detector verdicts and clocks, the hold-off, and the tracked relay state. A publication failure leaves relay control running and logs once per streak.
 - The two requested suites passed 62 tests under an ordinary Ubuntu user. The adjacent sleep suite passed 92 with one skip. Config validation and trace integrity passed. Strict trace still reports the two baseline SR-033 references to WSN-062/063.
@@ -3253,3 +3258,18 @@ two successful writes and a new failure streak. The existing
 flow check reports the same pre-existing unreferenced diagram as the base.
 The relay field exposes the loop's tracked state. Capture threads can deliver
 a new block between the verdict and the source sample.
+
+## 2026-12-01 — Compositor warning telemetry for panel follow-up F6
+
+The five TC-2303 cases failed on the original payload and passed after
+implementation. The full watchdog file returned `17 passed in 0.78s` as an
+ordinary Ubuntu user. `bash -n` exited 0 with no output. Trace integrity
+exited 0 with `LLR=661 TC=947 orphans=2 integrity=0`. Strict trace exited 1
+on the existing SR-033 references to WSN-062 and WSN-063. The flow check
+reported the same missing citation in diagram 5 as the base commit.
+
+**Assumptions.** The count covers the current journal window and the last
+warning time is an integer Unix timestamp retained for the watchdog process
+lifetime. It starts at JSON null until a warning is seen.
+
+**Review.** agy Gemini 4 Neon at low effort reported no actionable findings.

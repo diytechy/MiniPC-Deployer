@@ -1645,8 +1645,15 @@ status = "Drafted"
 [design.LLR-1166]
 sr_refs = ["SR-090"]
 title = "Freeze watchdog payload and its firstboot block"
-detail = """Payload files byte-identical to the panel's live copies (sha256 4e4e7080..., cf070193..., b2a6ae4c...). wall-firstboot.sh step 8g (between BEGIN/END freeze-watch markers): WALL_FREEZE_WATCH_ENABLED defaults true and anything but true/false is a failed step (treated as true); cmp detects a change in any of the three; installs the script 0755 to /usr/local/sbin/wall-freeze-watch.sh, the unit 0644 to /etc/systemd/system and the env 0644 to /etc/wall-panel/freeze-watch.env with freeze_failed guards; daemon-reload; when enabled enable_unit_now wall-freeze-watch.service and, only when a file changed, systemctl restart; when disabled systemctl disable --now (files stay)."""
+detail = """Payload files match the pinned SHA-256 digests in tests/test_wall_freeze_watch.py. wall-firstboot.sh step 8g (between BEGIN/END freeze-watch markers): WALL_FREEZE_WATCH_ENABLED defaults true and anything but true/false is a failed step (treated as true); cmp detects a change in any of the three; installs the script 0755 to /usr/local/sbin/wall-freeze-watch.sh, the unit 0644 to /etc/systemd/system and the env 0644 to /etc/wall-panel/freeze-watch.env with freeze_failed guards; daemon-reload; when enabled enable_unit_now wall-freeze-watch.service and, only when a file changed, systemctl restart; when disabled systemctl disable --now (files stay)."""
 test_refs = "TC-1305;TC-1311"
+status = "Drafted"
+
+[design.LLR-1792]
+sr_refs = ["SR-090"]
+title = "Report kiosk compositor animation warnings with the freeze verdict"
+detail = """Count occurrences of 'CompositorAnimationObserver is active for too long' in the current-boot wall-kiosk journal window used for the EBUSY roll-up. compositor_warning_count is an integer for that window. compositor_warning_last_seen is the newest observed warning's journal timestamp in Unix seconds, null until the process observes a warning and retained across quiet windows. Publish both fields in the probe log line, the atomic status JSON, and summary.txt when the existing freeze path captures a bundle. Only the frame probe result, its consecutive failure threshold and RECOVER govern capture and restart."""
+test_refs = "TC-2303"
 status = "Drafted"
 
 [design.LLR-1167]

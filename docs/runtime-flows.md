@@ -535,6 +535,33 @@ sequenceDiagram
 The runtime file carries the detector's relay state and the clocks it used.
 Capture threads may advance between the verdict and the level sample.
 
+### Compositor warning diagnostics (SR-090, LLR-1792)
+
+```mermaid
+sequenceDiagram
+    %% SR-090 / LLR-1792
+    participant W as Freeze watchdog
+    participant J as Kiosk journal
+    participant P as Frame probe
+    participant F as Evidence files
+    participant S as systemd
+    loop Each watchdog cycle
+        W->>J: Read the wall-kiosk entries in the EBUSY window
+        J-->>W: Entries with journal timestamps
+        W->>W: Count both signals and update the last warning time
+        W->>P: Request a frame
+        P-->>W: Frame or failure
+        W->>W: Log the probe result and warning roll-up
+        opt First capture at the consecutive probe failure threshold
+            W->>F: Capture evidence with the current warning roll-up
+            opt RECOVER is enabled
+                W->>S: Restart getty@tty1.service
+            end
+        end
+        W->>F: Publish the probe status and warning roll-up atomically
+    end
+```
+
 ### The merged bus becomes the visualizer, and ProjectM's bounded exception (SR-041, LLR-950..958, IF-020)
 
 Two things are easy to misread from the rows. First, WHERE the signal is tapped

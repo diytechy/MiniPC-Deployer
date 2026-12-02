@@ -1,15 +1,15 @@
 """The compositor freeze watchdog, taken from the panel into the wall image.
 
-Verifies: SR-090 / LLR-1166
-Cases:    TC-1305, TC-1311
+Verifies: SR-090 / LLR-1166, LLR-1792
+Cases:    TC-1305, TC-1311, TC-2303
 
-The panel's watchdog was hand-installed on 2026-09-15 and lived in no repo. The
-payload carries the live copies byte for byte; these tests pin those bytes to
-the hashes read off the panel on 2026-10-22 (so a later edit is a deliberate
-change of this test, not drift), and run the firstboot block that installs them.
+The panel's watchdog was hand-installed on 2026-09-15. These tests pin the
+payload bytes using the hashes read off the panel on 2026-10-22 and record
+deliberate changes below. They also run the firstboot block and watchdog loop.
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -31,18 +31,23 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")
 # also writes its last verdict to /run/wall-freeze-state/status.json for the hub's
 # metrics log. The live copy read 4e4e70803616bb7113c53b3200bb148ded5302e14b9b943653a253698dd0f39f
 # before that; this is the payload's new hash, live once the paired release ships it.
+#
+# wall-freeze-watch.sh CHANGED DELIBERATELY on 2026-12-01 (SR-090, LLR-1792): it
+# reports the compositor warning count and last-seen time. The prior payload
+# read 11e2e1e509c2cebf810a0a55995a67e5eea44eff082fa592bf817fbcb2923e60.
+# This is the payload's new hash, live once the paired release ships it.
 LIVE_SHA256 = {
-    "wall-freeze-watch.sh": "11e2e1e509c2cebf810a0a55995a67e5eea44eff082fa592bf817fbcb2923e60",
+    "wall-freeze-watch.sh": "b34e1cc0f25e2e6f6ba1f5b756b6714849099e1fa5f719db4a15d08d6c1302ac",
     "wall-freeze-watch.service": "cf070193ebf4735815039b20b27904176a11a1862f8ca8cd6d6379df113746b6",
     "wall-freeze-watch.env": "b2a6ae4c2c5cf822bba292fe25e04541bf764659b3570e367f2603b4e9f243f3",
 }
 
 
-# ── TC-1305: the payload is the live watchdog ───────────────────────────────
+# ── TC-1305: the pinned watchdog payload ───────────────────────────────────
 
 
 @pytest.mark.parametrize("name", sorted(LIVE_SHA256))
-def test_payload_files_are_the_panels_live_copies_tc1305(name):
+def test_watchdog_payload_files_match_the_pinned_hashes_tc1305(name):
     assert hashlib.sha256((WALL / name).read_bytes()).hexdigest() == LIVE_SHA256[name]
 
 
@@ -165,3 +170,134 @@ def test_install_lines_have_the_form_the_release_manifest_reads_tc1311():
         )
         assert "fail_step" not in line
     assert os.path.basename(__file__) == "test_wall_freeze_watch.py"
+
+
+# ── TC-2303: exercise the watchdog loop with a fake kiosk journal ────────────
+
+WARNING = "CompositorAnimationObserver is active for too long"
+LAST_WARNING = 1700000004
+
+
+def run_watchdog(tmp_path, warning_counts, probe_exit=0, recover=None):
+    """Run the payload for one cycle per journal fixture and save each verdict."""
+    for cycle, count in enumerate(warning_counts):
+        entries = ["1700000000.100000 fixture wall-kiosk[42]: Atomic commit failed\n"]
+        entries += [
+            f"{LAST_WARNING - count + index + 1}.200000 fixture wall-kiosk[42]: {WARNING}\n"
+            for index in range(count)
+        ]
+        entries += [f"{LAST_WARNING + 1}.300000 fixture wall-kiosk[42]: unrelated message\n"]
+        (tmp_path / f"journal-{cycle}").write_text("".join(entries), encoding="utf-8")
+
+    watchdog = (WALL / "wall-freeze-watch.sh").read_text(encoding="utf-8")
+    # Redirect the two hard-coded paths before running the real top-level loop.
+    watchdog = watchdog.replace(
+        "ENV_FILE=/etc/wall-panel/freeze-watch.env", 'ENV_FILE="$TEST_ROOT/freeze-watch.env"'
+    ).replace("RUN_DIR=/run/wall-freeze-watch", 'RUN_DIR="$TEST_ROOT/run"')
+    prelude = r"""
+cycle=0
+install() { mkdir -p "${@: -1}"; }
+journalctl() {
+    case " $* " in
+        *' -t wall-kiosk '*)
+            case " $* " in
+                *' --since '*)
+                    case " $* " in
+                        *' -b '*' --output=short-unix '*) cat "$TEST_ROOT/journal-$cycle" ;;
+                        *) sed 's/^[^ ]*/Jan 01 00:00:00/' "$TEST_ROOT/journal-$cycle" ;;
+                    esac
+                    ;;
+            esac
+            ;;
+    esac
+}
+runuser() { return "$PROBE_EXIT"; }
+pgrep() { return 1; }
+ps() { :; }
+top() { :; }
+free() { :; }
+dmesg() { :; }
+fuser() { :; }
+systemctl() { printf '%s\n' "$*" >> "$TEST_ROOT/systemctl"; }
+sleep() {
+    cp "$STATUS_DIR/status.json" "$TEST_ROOT/status-$cycle.json" || exit 1
+    cycle=$(( cycle + 1 ))
+    if (( cycle == TEST_CYCLES )); then
+        exit 0
+    fi
+}
+"""
+    env = os.environ.copy()
+    env.pop("RECOVER", None)
+    env.update(
+        TEST_ROOT=str(tmp_path),
+        TEST_CYCLES=str(len(warning_counts)),
+        PROBE_EXIT=str(probe_exit),
+        OUT_ROOT=str(tmp_path / "bundles"),
+        STATUS_DIR=str(tmp_path / "state"),
+        FAIL_THRESHOLD="2",
+        SEAT_UID="99999",
+    )
+    if recover is not None:
+        env["RECOVER"] = str(recover)
+    done = subprocess.run(
+        [BASH, "-s"], input=prelude + watchdog, env=env, capture_output=True,
+        text=True, timeout=15, check=True,
+    )
+    statuses = [
+        json.loads((tmp_path / f"status-{cycle}.json").read_text(encoding="utf-8"))
+        for cycle in range(len(warning_counts))
+    ]
+    return done.stdout.splitlines(), statuses
+
+
+def warning_fields(count, last_seen):
+    """Render the expected values shared by the cycle log and bundle summary."""
+    return (
+        f"compositor_warning_count={count} "
+        f"compositor_warning_last_seen={last_seen if last_seen is not None else 'null'}"
+    )
+
+
+@needs_bash
+def test_probe_rollup_and_status_report_warning_count_and_last_seen_tc2303(tmp_path):
+    logs, statuses = run_watchdog(tmp_path, [0, 3, 0], recover=1)
+    probe_logs = [line for line in logs if "[freeze-watch] ok draw=" in line]
+    assert len(probe_logs) == len(statuses)
+    for line, status, count, last_seen in zip(
+        probe_logs, statuses, [0, 3, 0], [None, LAST_WARNING, LAST_WARNING]
+    ):
+        assert f"ebusy=1 {warning_fields(count, last_seen)}" in line
+        assert status["result"] == "ok"
+        assert status["compositor_warning_count"] == count
+        assert status["compositor_warning_last_seen"] == last_seen
+    assert not list((tmp_path / "bundles").iterdir())
+    assert not (tmp_path / "systemctl").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("recover", [None, 1], ids=["default", "enabled"])
+@pytest.mark.parametrize("count", [0, 3])
+def test_freeze_bundle_and_recovery_decision_with_or_without_warnings_tc2303(
+    tmp_path, recover, count
+):
+    logs, statuses = run_watchdog(tmp_path, [0, count], probe_exit=124, recover=recover)
+    assert [status["result"] for status in statuses] == ["no-frame", "no-frame"]
+    assert [status["fails"] for status in statuses] == [1, 2]
+    assert [status["captured"] for status in statuses] == [0, 1]
+    calls = tmp_path / "systemctl"
+    if recover == 1:
+        assert calls.read_text(encoding="utf-8").splitlines() == ["restart getty@tty1.service"]
+    else:
+        assert not calls.exists()
+
+    last_seen = LAST_WARNING if count else None
+    summaries = list((tmp_path / "bundles").glob("*/summary.txt"))
+    assert len(summaries) == 1
+    assert warning_fields(count, last_seen) in summaries[0].read_text(encoding="utf-8")
+    assert any(
+        f"NO FRAME (2/2) probe>" in line and warning_fields(count, last_seen) in line
+        for line in logs
+    )
+    assert statuses[-1]["compositor_warning_count"] == count
+    assert statuses[-1]["compositor_warning_last_seen"] == last_seen

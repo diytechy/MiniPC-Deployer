@@ -12,6 +12,11 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-03 - The Owner's 2026-12-03 rulings recorded (HomeHub WI-307). Stage `DevStg-Reqs`.**
+- **Gates retired (OI-65):** the Gate Sign-offs table below is retired; the derived stage is the only stage record.
+- **SR-047 acknowledged (A45):** SR-044 and SR-047 now say in their rationale that SR-047 is the accepted discharge of SR-044's hold-then-fall-back: the private lane holds, the public gateway falls back.
+- **Watchdog split accepted (A63 Part 4):** SN-046's three requirements, SR-049 (evidence and boot accounting), SR-050 (the acting supervisor) and SR-051 (the reset device, shutdown hand-off and loop brake), move from `Drafted` to `Accepted` in a commit of their own. `docs/archive/last_accepted/` holds only its README (never seeded), so no acceptance copy was written: seeding it is the Owner's one-time signing act.
+
 **2026-12-01 — Door video configuration on `door-mse-2026-12-01`. Stage `DevStg-Reqs`, LLR-1790 and TC-2300..2301 Drafted.**
 - **Built:** firstboot validates the two Door picture settings and renders them into `kiosk.env`. The shipped source is `broker`. The paired site inventory includes the new OfficeWallNaglight video player (WSN-134). HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md` records the plan.
 - **Verified:** full Python 3.12 suite on Windows passed 7,778, failed 8 and skipped 303. The Door settings and paired inventory passed. The eight failures cover the unchanged camera Caddy rules (two), hub monitoring's `HOMEHUB_AI_LEDGER` example, Codex gauge parity, Windows metrics path separators, MyAir retry counting and the MediaArr and Frigate permissions doubles (two). Firstboot syntax and configuration validation passed.
@@ -2475,18 +2480,15 @@ fix, drive spin-down physics, thermals — then the burn-in checklist
 graphical session, Wi-Fi, S3 suspend/resume, and all six hardware quirks
 (`stack/autoinstall/wall/WALL-BURN-IN.md`).
 
-## Gate Sign-offs
+## Gate Sign-offs (retired)
 
-Add columns for any active domain hats. Drop the `G-Release` row for a one-off
-deliverable.
-
-| Gate | Stakeholder | UX/Docs | System Eng | Test Eng | Human |
-|---|---|---|---|---|---|
-| G1 — Requirements/UX/Constraints | PENDING | PENDING | PENDING | n/a | PENDING |
-| G2 — Decomposition & Test Coverage | n/a | n/a | PENDING | PENDING | PENDING |
-| G3 — Implementation | n/a | n/a | PENDING | PENDING | PENDING |
-| G-Release — Release readiness | n/a | n/a | n/a | PENDING | PENDING |
-| G-Final — Acceptance | PENDING | n/a | n/a | (evidence) | PENDING |
+**Retired by the Owner on 2026-12-03** (HomeHub open-items OI-65): "these gates
+won't matter once the ai-template is pulled over". The G1, G2, G3, G-Release
+and G-Final sign-off table belonged to the old gated convention and every row
+was still PENDING; it is no longer kept. Stage now follows the derived
+`docs/stage` (`scripts/derive_stage.py`): a row moves only when the Owner
+accepts it. Aligning this repo's guides with the current ai-template kit is
+HomeHub WI-273. Older "Gate: G1" lines in the entries above are history.
 
 ---
 

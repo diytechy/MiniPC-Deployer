@@ -83,13 +83,53 @@ manifest_problem() {
       else empty end' "$1" 2>/dev/null || echo "not JSON"
 }
 
-# tar_entries_ok <tarball>: every entry is app or under app/, none climbs out.
+# tar_entries_ok <tarball>: enforce archive path & member policy BEFORE root
+# extraction — every member is app or under app/ (no absolute path, no '..'),
+# only regular files, directories and internal symlinks are allowed (no
+# hardlinks, devices or FIFOs), and only app/chrome-sandbox may be setuid.
 tar_entries_ok() {
-    local listing
-    listing=$(tar -tzf "$1" 2>/dev/null) || return 1
-    [ -n "$listing" ] || return 1
-    ! grep -Ev '^app(/|$)' <<< "$listing" | grep -q . || return 1
-    ! grep -Eq '(^|/)\.\.(/|$)' <<< "$listing"
+    python3 - "$1" <<'PY' >/dev/null 2>&1
+import posixpath, sys, tarfile
+
+def fail():
+    sys.exit(1)
+
+try:
+    with tarfile.open(sys.argv[1], "r:gz") as tf:
+        members = tf.getmembers()
+except Exception:
+    fail()
+
+if not members:
+    fail()
+
+for m in members:
+    raw = m.name
+    if not raw or raw.startswith("/") or "\\" in raw:
+        fail()
+    parts = [p for p in raw.split("/") if p != ""]
+    if not parts or parts[0] != "app" or ".." in parts or "." in parts:
+        fail()
+    norm = "/".join(parts)
+    if m.isdir():
+        if m.mode & 0o6000:
+            fail()
+    elif m.isreg():
+        if norm == "app/chrome-sandbox":
+            if m.mode & 0o2000:
+                fail()
+        elif m.mode & 0o6000:
+            fail()
+    elif m.issym():
+        target = m.linkname
+        if not target or target.startswith("/") or "\\" in target:
+            fail()
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(norm), target))
+        if resolved != "app" and not resolved.startswith("app/"):
+            fail()
+    else:
+        fail()
+PY
 }
 
 # sandbox_ok <app dir>: chrome-sandbox setuid and root-owned. A test against a
@@ -102,39 +142,104 @@ sandbox_ok() {
     [ "$(stat -c %u "$s")" = 0 ]
 }
 
-# symlinks_stay_inside <dir>: every symlink inside <dir> resolves within <dir>.
-symlinks_stay_inside() {
-    local root link resolved
-    root=$(realpath -e "$1" 2>/dev/null) || return 1
-    while IFS= read -r -d '' link; do
-        resolved=$(realpath -m "$link" 2>/dev/null) || return 1
-        case "$resolved" in
-            "$root"|"$root"/*) ;;
-            *) return 1 ;;
-        esac
-    done < <(find "$root" -type l -print0 2>/dev/null)
-    return 0
+# verify_extracted_tree <dir>: walk the extracted app/ tree strictly (any error
+# aborts the scan), verifying only dirs/regular files/internal symlinks exist
+# and only chrome-sandbox carries a setuid bit.
+verify_extracted_tree() {
+    python3 - "$1" <<'PY' >/dev/null 2>&1
+import os, stat, sys
+
+root = os.path.realpath(sys.argv[1])
+if not os.path.isdir(root):
+    sys.exit(1)
+
+def onerror(_err):
+    sys.exit(1)
+
+def check_entry(path, rel):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        sys.exit(1)
+    mode = st.st_mode
+    if stat.S_ISDIR(mode):
+        if mode & 0o6000:
+            sys.exit(1)
+    elif stat.S_ISREG(mode):
+        if rel == "chrome-sandbox":
+            if mode & 0o2000:
+                sys.exit(1)
+        elif mode & 0o6000:
+            sys.exit(1)
+    elif stat.S_ISLNK(mode):
+        resolved = os.path.realpath(path)
+        if resolved != root and not resolved.startswith(root + os.sep):
+            sys.exit(1)
+    else:
+        sys.exit(1)
+
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
+    for name in dirnames + filenames:
+        full = os.path.join(dirpath, name)
+        rel = os.path.relpath(full, root)
+        check_entry(full, rel)
+PY
 }
 
 STAGE_DIR=""
-cleanup_stage() { [ -n "${STAGE_DIR:-}" ] && rm -rf -- "$STAGE_DIR"; }
-
-# stage_regular_file <src> <dst> <max_bytes> <label>: copy an untrusted regular
-# file (refusing symlinks and capping bytes read) into the root-only staging
-# folder, so verification and use read the exact same private copy.
-stage_regular_file() {
-    local src=$1 dst=$2 max=$3 label=$4 bs count
-    [ -e "$src" ] || refuse "$label is missing"
-    [ ! -L "$src" ] && [ -f "$src" ] || refuse "$label must be a regular file"
-    if [ "$max" -lt 65536 ]; then
-        bs=$(( max + 1 )); count=1
-    else
-        bs=65536; count=$(( (max + 65535) / 65536 + 1 ))
+cleanup_stage() {
+    if [ -n "${STAGE_DIR:-}" ]; then
+        chmod -R u+rwx -- "$STAGE_DIR" 2>/dev/null || true
+        rm -rf -- "$STAGE_DIR"
     fi
-    dd if="$src" of="$dst" bs="$bs" count="$count" iflag=nofollow,nonblock,fullblock status=none 2>/dev/null \
-        || refuse "cannot copy $label into staging"
-    [ ! -L "$dst" ] && [ -f "$dst" ] || refuse "$label is not a regular file"
-    [ "$(stat -c %s "$dst")" -le "$max" ] || refuse "$label is over the size cap"
+}
+
+# stage_upload_file <dir> <name> <dst> <max_bytes> <label>: pin <dir> with
+# O_DIRECTORY|O_NOFOLLOW, open <name> once relative to that dir fd with
+# O_NOFOLLOW|O_NONBLOCK, validate the opened descriptor with fstat (regular
+# file within cap), and copy directly from that fd into the root-only staging
+# folder. No pathname is reopened or pre-checked outside the pinned fd.
+stage_upload_file() {
+    local dir=$1 name=$2 dst=$3 max=$4 label=$5
+    python3 - "$dir" "$name" "$dst" "$max" <<'PY' >/dev/null 2>&1 || refuse "cannot stage $label (must be a regular file within size cap in a non-symlink directory)"
+import os, stat, sys
+
+dir_path, name, dst_path, max_bytes = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+if "/" in name or name in ("", ".", ".."):
+    sys.exit(2)
+
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+dir_fd = os.open(dir_path, dir_flags)
+try:
+    if not stat.S_ISDIR(os.fstat(dir_fd).st_mode):
+        sys.exit(2)
+    src_fd = os.open(name, file_flags, dir_fd=dir_fd)
+    try:
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            sys.exit(2)
+        out_fd = os.open(dst_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            total = 0
+            while True:
+                chunk = os.read(src_fd, 65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    sys.exit(2)
+                view = memoryview(chunk)
+                while view:
+                    n = os.write(out_fd, view)
+                    view = view[n:]
+        finally:
+            os.close(out_fd)
+    finally:
+        os.close(src_fd)
+finally:
+    os.close(dir_fd)
+PY
 }
 
 installed_line() {  # <app dir>
@@ -191,10 +296,8 @@ do_install() {
     trap cleanup_stage EXIT
 
     manifest=$stage/$MANIFEST_NAME; sig=$stage/$MANIFEST_NAME.sig
-    [ -e "$dir/$MANIFEST_NAME" ] && [ -e "$dir/$MANIFEST_NAME.sig" ] \
-        || refuse "$dir must hold $MANIFEST_NAME and $MANIFEST_NAME.sig"
-    stage_regular_file "$dir/$MANIFEST_NAME" "$manifest" 16384 "$MANIFEST_NAME"
-    stage_regular_file "$dir/$MANIFEST_NAME.sig" "$sig" 1024 "$MANIFEST_NAME.sig"
+    stage_upload_file "$dir" "$MANIFEST_NAME" "$manifest" 16384 "$MANIFEST_NAME"
+    stage_upload_file "$dir" "$MANIFEST_NAME.sig" "$sig" 1024 "$MANIFEST_NAME.sig"
 
     verify_sig "$manifest" "$sig" "$key" || refuse "the manifest's signature does not verify against KIDS_UPDATE_PUBKEY"
     problem=$(manifest_problem "$manifest")
@@ -202,21 +305,20 @@ do_install() {
     file=$(jq -r .file "$manifest"); size=$(jq -r .size "$manifest"); sha=$(jq -r .sha256 "$manifest")
     commit=$(jq -r .commit "$manifest")
     [ "$size" -le "$MAX_TARBALL_BYTES" ] || refuse "the manifest's size is over the cap"
-    [ -e "$dir/$file" ] || refuse "the manifest names $file, which is not in $dir"
     tarball=$stage/$file
-    stage_regular_file "$dir/$file" "$tarball" "$size" "$file"
+    stage_upload_file "$dir" "$file" "$tarball" "$size" "$file"
     [ "$(stat -c %s "$tarball")" = "$size" ] || refuse "$file is not the manifest's size"
     [ "$(sha256sum "$tarball" | cut -d' ' -f1)" = "$sha" ] || refuse "$file does not match the manifest's SHA-256"
-    tar_entries_ok "$tarball" || refuse "$file holds an entry outside app/"
+    tar_entries_ok "$tarball" || refuse "$file violates archive path or member policy"
 
     mkdir -m 0755 "$stage/extract" || refuse "cannot create extraction folder in $stage"
     # -p keeps the archive's modes, chrome-sandbox's setuid bit included; as
     # root, tar also keeps its owners (0/0), which the sandbox needs.
     tar -xpzf "$tarball" -C "$stage/extract" 2>/dev/null || refuse "$file did not unpack"
     [ -d "$stage/extract/app" ] || refuse "$file did not unpack an app/ directory"
-    extra=$(find "$stage/extract" -mindepth 1 -maxdepth 1 ! -name app 2>/dev/null)
+    extra=$(find "$stage/extract" -mindepth 1 -maxdepth 1 ! -name app 2>/dev/null) || refuse "failed to inspect extraction directory"
     [ -z "$extra" ] || refuse "$file unpacked unexpected top-level entries"
-    symlinks_stay_inside "$stage/extract/app" || refuse "$file contains a symlink escaping app/"
+    verify_extracted_tree "$stage/extract/app" || refuse "$file failed post-extract tree verification"
     [ ! -L "$stage/extract/app/ottertube-desktop" ] && [ -f "$stage/extract/app/ottertube-desktop" ] && [ -x "$stage/extract/app/ottertube-desktop" ] \
         || refuse "the build has no executable app/ottertube-desktop"
     sandbox_ok "$stage/extract/app" || refuse "app/chrome-sandbox is not setuid root - Electron would refuse to start"

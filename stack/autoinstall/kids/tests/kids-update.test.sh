@@ -212,6 +212,63 @@ rm -rf "$B_ESC/s"
 bash "$REPO/vmtest/make-kids-update.sh" --tarball "$B_ESC/ottertube-aaaaaaa-linux-x64.tar.gz" --key "$W/key.pem" >/dev/null
 bash "$UPDATE" install "$B_ESC" >/dev/null 2>&1; check "M2 tarball with symlink escaping app/: refused" 2 "$?"
 check "M2 after escaping-symlink refusal the previous build still runs" "8.0.0 8888888" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+
+# C1: symlinked upload dir, FIFO upload, restricted tar member types (hardlink,
+# FIFO, extra setuid) and non-discarded post-extract tree scan errors.
+B_SYMTGT=$(make_build 8.2.5 7878787878787878787878787878787878787878)
+ln -s "$B_SYMTGT" "$W/bsymdir"
+bash "$UPDATE" install "$W/bsymdir" >/dev/null 2>&1; check "C1 symlinked upload directory: refused" 2 "$?"
+
+B_FIFO=$W/bfifo; mkdir -p "$B_FIFO"
+mkfifo "$B_FIFO/update-linux-x64.json"
+cp "$B_SYMTGT/update-linux-x64.json.sig" "$B_FIFO/"
+timeout 5 bash "$UPDATE" install "$B_FIFO" >/dev/null 2>&1; check "C1 FIFO manifest in upload dir: refused without hanging" 2 "$?"
+
+# Helper: build a signed tarball with a custom member injected via python tarfile.
+make_custom_tar_build() {
+    local v=$1 c=$2 kind=$3
+    local d="$W/b-$kind-$RANDOM"
+    mkdir -p "$d"
+    local tb="$d/ottertube-${c:0:7}-linux-x64.tar.gz"
+    python3 - "$tb" "$(command -v sleep)" "$v" "$c" "$kind" <<'PY' || return 1
+import io, os, sys, tarfile
+tb, sleep_bin, ver, commit, kind = sys.argv[1:6]
+with tarfile.open(tb, "w:gz") as tf:
+    d_info = tarfile.TarInfo("app"); d_info.type = tarfile.DIRTYPE; d_info.mode = 0o755
+    tf.addfile(d_info)
+    tf.add(sleep_bin, arcname="app/ottertube-desktop")
+    sb = tarfile.TarInfo("app/chrome-sandbox"); sb.mode = 0o4755; sb_data = b"#!/bin/sh\n"; sb.size = len(sb_data)
+    tf.addfile(sb, io.BytesIO(sb_data))
+    bi = tarfile.TarInfo("app/build-info.json"); bi.mode = 0o644
+    bi_data = f'{{"product":"OtterTube","version":"{ver}","commit":"{commit}","ref":"test","builtAt":"2026-12-03T00:00:00Z"}}\n'.encode()
+    bi.size = len(bi_data)
+    tf.addfile(bi, io.BytesIO(bi_data))
+    if kind == "hardlink":
+        hl = tarfile.TarInfo("app/hl"); hl.type = tarfile.LNKTYPE; hl.linkname = "app/build-info.json"
+        tf.addfile(hl)
+    elif kind == "fifo":
+        fi = tarfile.TarInfo("app/pipe"); fi.type = tarfile.FIFOTYPE; fi.mode = 0o644
+        tf.addfile(fi)
+    elif kind == "setuid":
+        su = tarfile.TarInfo("app/extra-suid"); su.mode = 0o4755; su_data = b"x"; su.size = 1
+        tf.addfile(su, io.BytesIO(su_data))
+    elif kind == "unreadable-dir":
+        ud = tarfile.TarInfo("app/locked"); ud.type = tarfile.DIRTYPE; ud.mode = 0o000
+        tf.addfile(ud)
+PY
+    bash "$REPO/vmtest/make-kids-update.sh" --tarball "$tb" --key "$W/key.pem" >/dev/null || return 1
+    echo "$d"
+}
+B_HL=$(make_custom_tar_build 8.3.0 cccccccccccccccccccccccccccccccccccccccc hardlink) || bad "C1 build hardlink fixture"
+bash "$UPDATE" install "$B_HL" >/dev/null 2>&1; check "C1 tarball with hardlink member: refused" 2 "$?"
+B_TFI=$(make_custom_tar_build 8.4.0 dddddddddddddddddddddddddddddddddddddddd fifo) || bad "C1 build fifo fixture"
+bash "$UPDATE" install "$B_TFI" >/dev/null 2>&1; check "C1 tarball with FIFO member: refused" 2 "$?"
+B_SU=$(make_custom_tar_build 8.5.0 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee setuid) || bad "C1 build setuid fixture"
+bash "$UPDATE" install "$B_SU" >/dev/null 2>&1; check "C1 tarball with unexpected setuid file: refused" 2 "$?"
+B_UD=$(make_custom_tar_build 8.6.0 ffffffffffffffffffffffffffffffffffffffff unreadable-dir) || bad "C1 build unreadable-dir fixture"
+bash "$UPDATE" install "$B_UD" >/dev/null 2>&1; check "C1 unreadable dir failing tree scan: refused" 2 "$?"
+check "C1 after all refusals 8.0.0 still runs" "8.0.0 8888888" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+
 kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null; LOOP_PID=""
 pkill -u "$(id -u)" -f "^$APP_PARENT/app" 2>/dev/null
 

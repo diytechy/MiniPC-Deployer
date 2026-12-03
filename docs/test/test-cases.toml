@@ -9448,3 +9448,13 @@ parameters = """Door picture template settings"""
 expected = """Exactly one source defaults to broker and exactly one hostname defaults to empty."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2310]
+verifies = ["SR-015", "LLR-1800"]
+level = "Unit"
+method = "Evaluate stack/remote-ui/90-homehub-xrdp.conf with perl inside a stock override table that already holds two entries, and match unit names against its keys as needrestart does (tests/test_xrdp_needrestart.py)."
+tier = "Smoke"
+parameters = """xrdp.service, xrdp-sesman.service; xrdp-foo.service, x-xrdp.service, ssh.service, homehub-desktop-session.service, xrdp.socket"""
+expected = """xrdp.service and xrdp-sesman.service resolve to 0. Every other unit matches no key. The file passes perl -c and adds exactly one key to the table."""
+automated = "Yes"
+status = "Drafted"

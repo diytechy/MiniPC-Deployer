@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-03 - The xrdp needrestart exclusion now matches (HomeHub WI-073). Not deployed.**
+- **Why:** `stack/remote-ui/90-homehub-xrdp.conf` keyed `override_rc` on `qr(^xrdp(-sesman)?$)`, but needrestart matches unit names with their suffix (`xrdp.service`), so the file never excluded anything; on 2026-11-15 an unattended library upgrade restarted both units despite it.
+- **Change:** the key is `qr(^xrdp(-sesman)?\.service$)`, anchored at both ends; the file's header says how the old pattern was found wrong. LLR-1800 (under SR-015) and TC-2310, `Drafted`.
+- **Verification:** `tests/test_xrdp_needrestart.py` failed on the old pattern (2 failed: `xrdp.service`, `xrdp-sesman.service`) and passes on the new one; with `tests/test_homehub_maintenance_hold.py`, 54 passed. `perl -c` passes.
+- **Not proven:** that the hub's needrestart now lists xrdp instead of restarting it. The hub still has the old file until the Owner installs the new one in `/etc/needrestart/conf.d/` (re-running `setup-remote-ui.sh` does it); the proof is the next unattended library upgrade. The class (other callers, sessions surviving a sesman restart) stays open.
+
 **2026-12-03 - The Owner's 2026-12-03 rulings recorded (HomeHub WI-307). Stage `DevStg-Reqs`.**
 - **Gates retired (OI-65):** the Gate Sign-offs table below is retired; the derived stage is the only stage record.
 - **SR-047 acknowledged (A45):** SR-044 and SR-047 now say in their rationale that SR-047 is the accepted discharge of SR-044's hold-then-fall-back: the private lane holds, the public gateway falls back.

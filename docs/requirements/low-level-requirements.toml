@@ -4610,3 +4610,10 @@ title = "Validate and render the wall kiosk's Door picture source"
 detail = """wall.env.example defaults WALL_DOOR_VIEW_SOURCE to broker and leaves WALL_DOOR_VIEW_HOST empty. wall-firstboot.sh accepts exactly broker or hub and a bare DNS name of up to 253 characters with labels up to 63 characters. Empty host is valid with broker. Numeric final labels that the WebSocket URL parser treats as an IPv4 address or alias are refused. An invalid value fails the step and renders broker. An invalid hostname is discarded. Firstboot renders both applied values into kiosk.env (0644). The existing kiosk reader exports them literally. OfficeWallNaglight WSN-134 owns playback and JPEG fallback."""
 test_refs = "TC-2300;TC-2301"
 status = "Drafted"
+
+[design.LLR-1800]
+sr_refs = ["SR-015"]
+title = "needrestart lists xrdp and xrdp-sesman instead of restarting them"
+detail = """stack/remote-ui/90-homehub-xrdp.conf, installed by setup-remote-ui.sh into /etc/needrestart/conf.d/ and proven there with perl -c, adds one override_rc key, qr(^xrdp(-sesman)?\\.service$), with the value 0, so needrestart's automatic mode lists the two units instead of restarting them after a library upgrade. needrestart matches override_rc keys against the systemd unit name with its suffix, so the key names the suffix and is anchored at both ends: xrdp.service and xrdp-sesman.service match, and xrdp-foo.service, x-xrdp.service and every other unit keep needrestart's own decision. The key is additive: the stock entries stay. Restarting xrdp-sesman orphans every live desktop session, which is why the restart is suppressed; xrdp keeps the old library mapped until the next reboot."""
+test_refs = "TC-2310"
+status = "Drafted"

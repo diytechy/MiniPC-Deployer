@@ -9675,7 +9675,7 @@ level = "Unit"
 method = """Run tests/test_finance_service.py, the tc2391 tests, under pytest: each executes stack/provision/finance-service.sh against a temporary .env."""
 tier = "Smoke"
 parameters = "knob={unset,none,sure,actual,empty,sure,actual-together,both}; SURE_ENABLED={unset,true,false}; quoting={bare,double-quoted,CRLF,trailing comment}; COMPOSE_PROFILES={empty,ntfy+actual+finance-auditor}; project={env,.env,directory}"
-expected = """choice prints the value or unset with exit 0; empty, `sure,actual` and `both` exit 2 and conflicts with SURE_ENABLED exit 3, with nothing on stdout and the reason on stderr; profiles keeps actual only for actual, appends it when absent, drops finance-auditor only for none and drops actual on a refusal; volume-name follows COMPOSE_PROJECT_NAME, then the .env, then the directory name."""
+expected = """choice prints the value or unset with exit 0; empty, `sure,actual` and `both` exit 2 and conflicts with SURE_ENABLED exit 3, with nothing on stdout and the reason on stderr; profiles keeps actual only for actual, appends it when absent, always strips sure from bulk COMPOSE_PROFILES, drops finance-auditor only for none and drops actual and sure on a refusal; volume-name follows COMPOSE_PROJECT_NAME, then the .env, then the directory name."""
 automated = "Yes"
 status = "Drafted"
 

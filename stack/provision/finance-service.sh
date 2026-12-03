@@ -31,10 +31,13 @@
 #   profiles [--env PATH] PROFILES
 #       Prints PROFILES (a COMPOSE_PROFILES value) adjusted for the choice:
 #       `actual` is removed unless the choice is actual, and added when it is;
+#       `sure` is ALWAYS removed (homehub-sure.service owns Sure via SR-100,
+#       so bulk `docker compose up -d` must never start Sure);
 #       `finance-auditor` is removed when the choice is none. On exit 2 or 3
-#       from `choice`, `actual` is removed and nothing else changes. What was
-#       changed is said on stderr. The knob owns the actual profile, so a hand
-#       edit of COMPOSE_PROFILES cannot start Actual behind it.
+#       from `choice`, `actual` and `sure` are removed and nothing else
+#       changes. What was changed is said on stderr. The knob owns the actual
+#       profile, so a hand edit of COMPOSE_PROFILES cannot start Actual or Sure
+#       behind it.
 #
 #   volume-name [--env PATH] [--stack-dir DIR]
 #       Prints the docker name of Actual's ledger volume:
@@ -121,6 +124,9 @@ case "$cmd" in
                 '') continue ;;
                 actual)
                     [ "$CHOICE" = actual ] || echo "note: removed 'actual' from COMPOSE_PROFILES: FINANCE_SERVICE decides whether Actual runs" >&2
+                    continue ;;
+                sure)
+                    echo "note: removed 'sure' from COMPOSE_PROFILES: homehub-sure.service owns Sure (SR-100); bulk compose up never starts it" >&2
                     continue ;;
                 finance-auditor)
                     if [ "$CHOICE" = none ]; then

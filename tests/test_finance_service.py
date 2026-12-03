@@ -195,11 +195,12 @@ def test_tc2391_notes_change_nothing_llr1863(tmp_path):
 @pytest.mark.parametrize("env_text,profiles,expect", [
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,finance-auditor", "ntfy,finance-auditor,actual"),
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,actual", "ntfy,actual"),
+    ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,sure,finance-auditor", "ntfy,finance-auditor,actual"),
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "", "actual"),
-    ("FINANCE_SERVICE=sure\nSURE_ENABLED=true\n", "ntfy,actual,finance-auditor", "ntfy,finance-auditor"),
-    ("FINANCE_SERVICE=none\nSURE_ENABLED=false\n", "ntfy,actual,finance-auditor", "ntfy"),
-    ("SURE_ENABLED=true\n", "ntfy, actual", "ntfy"),                    # unset: Actual does not run
-    ("FINANCE_SERVICE=both\n", "finance-auditor,actual", "finance-auditor"),  # refused: actual out
+    ("FINANCE_SERVICE=sure\nSURE_ENABLED=true\n", "ntfy,actual,sure,finance-auditor", "ntfy,finance-auditor"),
+    ("FINANCE_SERVICE=none\nSURE_ENABLED=false\n", "ntfy,actual,sure,finance-auditor", "ntfy"),
+    ("SURE_ENABLED=true\n", "ntfy, actual, sure", "ntfy"),                    # unset: Actual & sure out of bulk up
+    ("FINANCE_SERVICE=both\n", "finance-auditor,actual,sure", "finance-auditor"),  # refused: actual & sure out
 ])
 def test_tc2391_profiles_follow_the_choice_llr1863(tmp_path, env_text, profiles, expect):
     rc, out, _ = run(tmp_path, "profiles", env_text, profiles)
@@ -332,6 +333,16 @@ case "$1" in
                     mv "$RUNNING.new" "$RUNNING"
                 done
                 exit 0 ;;
+            *" up -d"*)
+                printf 'BULK_UP_PROFILES=%s\n' "${COMPOSE_PROFILES-UNSET}" >> "$CALLS"
+                IFS=, read -ra _up_p <<< "${COMPOSE_PROFILES:-}"
+                for _p in "${_up_p[@]}"; do
+                    case "$_p" in
+                        sure) printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\n' >> "$RUNNING" ;;
+                        actual) printf 'actual\n' >> "$RUNNING" ;;
+                    esac
+                done
+                exit 0 ;;
         esac ;;
 esac
 exit 0
@@ -459,3 +470,127 @@ def test_tc2392_firstboot_transition_from_running_sure_to_none_stops_sure_llr186
     assert running == [], (proc.stdout, calls)
     assert any("compose --profile sure stop" in c for c in calls), calls
     assert "PROFILES=ntfy" in proc.stdout
+
+
+@pytest.mark.parametrize("env_text,expect_profiles,expect_running", [
+    (
+        "FINANCE_SERVICE=actual\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,sure,finance-auditor\n",
+        "ntfy,finance-auditor,actual",
+        ["actual"],
+    ),
+    (
+        "FINANCE_SERVICE=none\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,sure,finance-auditor\n",
+        "ntfy",
+        [],
+    ),
+    (
+        "FINANCE_SERVICE=actual\nSURE_ENABLED=true\nCOMPOSE_PROFILES=ntfy,sure\n",
+        "ntfy",
+        [],
+    ),
+    (
+        "FINANCE_SERVICE=both\nSURE_ENABLED=true\nCOMPOSE_PROFILES=sure\n",
+        "",
+        [],
+    ),
+])
+def test_tc2392_bulk_compose_up_never_starts_sure_from_legacy_profile_llr1863(
+        tmp_path, env_text, expect_profiles, expect_running):
+    """C4: legacy COMPOSE_PROFILES naming sure is stripped before bulk docker compose up -d."""
+    sure_containers = ["sure-postgres", "sure-redis", "sure-web", "sure-worker"]
+    # Run the real firstboot finance+Sure block and then firstboot's bulk `docker compose up -d`.
+    stack = tmp_path / "stack"
+    (stack / "provision").mkdir(parents=True)
+    (stack / "sure").mkdir(parents=True)
+    shutil.copy(HELPER, stack / "provision" / HELPER.name)
+    shutil.copy(PROVISION / "envfile.sh", stack / "provision" / "envfile.sh")
+    shutil.copy(STACK / "sure" / "sure-unit.sh", stack / "sure" / "sure-unit.sh")
+    shutil.copy(STACK / "sure" / "homehub-sure.service", stack / "sure" / "homehub-sure.service")
+    (stack / ".env").write_bytes(env_text.encode("utf-8"))
+
+    calls = tmp_path / "calls.txt"
+    calls.write_text("", encoding="utf-8")
+    running = tmp_path / "running.txt"
+    initial = sure_containers if "SURE_ENABLED=false" in env_text else []
+    running.write_bytes(("\n".join(initial) + ("\n" if initial else "")).encode("utf-8"))
+    volumes = tmp_path / "volumes.txt"
+    volumes.write_text("", encoding="utf-8")
+
+    docker_stub = tmp_path / "docker"
+    docker_stub.write_bytes(r'''#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$CALLS"
+case "$1" in
+    inspect)
+        name="${!#}"
+        if grep -qx -- "$name" "$RUNNING" 2>/dev/null; then echo true; exit 0; fi
+        echo false; exit 1 ;;
+    volume)
+        case "$2" in
+            inspect) grep -qx -- "${!#}" "$VOLUMES" 2>/dev/null && exit 0; exit 1 ;;
+            create) printf '%s\n' "${!#}" >> "$VOLUMES"; exit 0 ;;
+        esac ;;
+    compose)
+        case " $* " in
+            *" stop "*)
+                for arg in "$@"; do
+                    grep -vx -- "$arg" "$RUNNING" > "$RUNNING.new" || true
+                    mv "$RUNNING.new" "$RUNNING"
+                done
+                exit 0 ;;
+            *" up -d"*)
+                printf 'BULK_UP_PROFILES=%s\n' "${COMPOSE_PROFILES-UNSET}" >> "$CALLS"
+                IFS=, read -ra _up_p <<< "${COMPOSE_PROFILES:-}"
+                for _p in "${_up_p[@]}"; do
+                    case "$_p" in
+                        sure) printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\n' >> "$RUNNING" ;;
+                        actual) printf 'actual\n' >> "$RUNNING" ;;
+                    esac
+                done
+                exit 0 ;;
+        esac ;;
+esac
+exit 0
+'''.encode("utf-8"))
+    docker_stub.chmod(0o755)
+
+    # Pull firstboot's exact bulk compose up line so the test tracks firstboot.sh.
+    fb_text = read(FIRSTBOOT)
+    assert "\ndocker compose up -d || _compose_rc=$?\n" in fb_text
+    preamble = r'''set -euo pipefail
+log() { echo "[firstboot] $*"; }
+env_value() {
+    local v
+    [ -f "$STACK_DIR/.env" ] || return 0
+    v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$STACK_DIR/.env" 2>/dev/null | tail -n1)"
+    printf '%s' "${v%$'\r'}"
+}
+install() { echo "install $*" >> "$CALLS"; return 0; }
+timeout() { echo "timeout $1" >> "$CALLS"; shift; "$@"; }
+systemctl() {
+    echo "systemctl $*" >> "$CALLS"
+    case "$1" in
+        is-enabled) [ -n "${STUB_SURE_ENABLED:-}" ] ;;
+        is-active) echo "inactive"; return 3 ;;
+        show) echo; return 0 ;;
+        *) return 0 ;;
+    esac
+}
+'''
+    script = tmp_path / "run_bulk.sh"
+    script.write_bytes((
+        preamble
+        + 'export PATH="%s:$PATH"\n' % _px(tmp_path)
+        + 'export DOCKER="%s"\n' % _px(docker_stub)
+        + 'STACK_DIR="%s"\n' % _px(stack)
+        + _finance_firstboot_block()
+        + '\n_compose_rc=0\ndocker compose up -d || _compose_rc=$?\necho BLOCK-DONE\n'
+    ).encode("utf-8"))
+
+    env = {k: v for k, v in os.environ.items() if k not in ("COMPOSE_PROFILES", "COMPOSE_PROJECT_NAME")}
+    env.update(CALLS=_px(calls), RUNNING=_px(running), VOLUMES=_px(volumes))
+    proc = subprocess.run(["bash", _px(script)], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and "BLOCK-DONE" in proc.stdout, proc.stdout + proc.stderr
+    call_lines = calls.read_text(encoding="utf-8").splitlines()
+    assert f"BULK_UP_PROFILES={expect_profiles}" in call_lines, call_lines
+    rem = sorted(l for l in running.read_text(encoding="utf-8").splitlines() if l)
+    assert rem == sorted(expect_running), (rem, call_lines)

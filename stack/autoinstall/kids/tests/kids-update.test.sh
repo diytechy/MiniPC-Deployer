@@ -142,6 +142,79 @@ KIDS_UPDATE_WAIT_SECS=2 bash "$UPDATE" install "$B6" >/dev/null 2>&1; rc=$?
 check "installed but no session to start it: exit 3, not success" 3 "$rc"
 check "and the build stays installed for the next session" "6.0.0 6666666" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
 
+# M2: TOCTOU — swapping the manifest after verify or the tarball after hash
+# must not affect what is verified and installed; symlinks in upload dir or
+# escaping app/ inside the tarball are refused.
+start_loop
+C7=7777777777777777777777777777777777777777
+C8=8888888888888888888888888888888888888888
+C9=9999999999999999999999999999999999999999
+B7=$(make_build 7.0.0 $C7)
+B9=$(make_build 9.9.9 $C9)
+cp "$B9/ottertube-9999999-linux-x64.tar.gz" "$B7/"
+RACE_BIN=$W/race-bin; mkdir -p "$RACE_BIN"
+REAL_OPENSSL=$(command -v openssl)
+cat > "$RACE_BIN/openssl" <<EOF
+#!/bin/bash
+"$REAL_OPENSSL" "\$@"
+rc=\$?
+if [ "\$rc" -eq 0 ] && [[ " \$* " == *" -verify "* ]]; then
+    cp "$B9/update-linux-x64.json" "$B7/update-linux-x64.json"
+fi
+exit \$rc
+EOF
+chmod +x "$RACE_BIN/openssl"
+out=$(PATH="$RACE_BIN:$PATH" bash "$UPDATE" install "$B7" 2>&1); rc=$?
+check "M2 manifest swapped after verify still installs the verified build" 0 "$rc"
+check "M2 manifest TOCTOU cannot substitute an unsigned build" "7.0.0 7777777" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+rm -f "$RACE_BIN/openssl"
+
+B8=$(make_build 8.0.0 $C8)
+# Evil tarball with the same commit in build-info.json plus an injected file.
+EVIL_SRC=$W/evil8; mkdir -p "$EVIL_SRC/app"
+cp "$(command -v sleep)" "$EVIL_SRC/app/ottertube-desktop"
+printf '#!/bin/sh\n' > "$EVIL_SRC/app/chrome-sandbox"; chmod 4755 "$EVIL_SRC/app/chrome-sandbox"
+printf '{"product":"OtterTube","version":"8.0.0","commit":"%s","ref":"test","builtAt":"2026-12-03T00:00:00Z"}\n' "$C8" > "$EVIL_SRC/app/build-info.json"
+printf 'pwned\n' > "$EVIL_SRC/app/pwned"
+tar -czf "$W/evil8.tar.gz" -C "$EVIL_SRC" app
+REAL_SHA=$(command -v sha256sum)
+cat > "$RACE_BIN/sha256sum" <<EOF
+#!/bin/bash
+"$REAL_SHA" "\$@"
+rc=\$?
+if [ "\$rc" -eq 0 ]; then
+    cp "$W/evil8.tar.gz" "$B8/ottertube-8888888-linux-x64.tar.gz"
+fi
+exit \$rc
+EOF
+chmod +x "$RACE_BIN/sha256sum"
+out=$(PATH="$RACE_BIN:$PATH" bash "$UPDATE" install "$B8" 2>&1); rc=$?
+check "M2 tarball swapped after sha256sum still installs the verified archive" 0 "$rc"
+[ ! -e "$APP_PARENT/app/pwned" ] && ok "M2 tarball TOCTOU cannot inject unverified archive contents" || bad "M2 tarball TOCTOU injected app/pwned"
+rm -f "$RACE_BIN/sha256sum"
+
+# Symlink in upload directory: refused (even when pointing at a valid build).
+B_SYM=$W/bsym; mkdir -p "$B_SYM"
+B_SYM_SRC=$(make_build 8.2.0 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+ln -s "$B_SYM_SRC/update-linux-x64.json" "$B_SYM/update-linux-x64.json"
+cp "$B_SYM_SRC/update-linux-x64.json.sig" "$B_SYM_SRC/ottertube-bbbbbbb-linux-x64.tar.gz" "$B_SYM/"
+bash "$UPDATE" install "$B_SYM" >/dev/null 2>&1; check "M2 symlink manifest in upload dir: refused" 2 "$?"
+
+# Signed tarball with a symlink escaping app/: refused with nothing changed.
+C_ESC=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+B_ESC=$W/besc; mkdir -p "$B_ESC/s/app"
+cp "$(command -v sleep)" "$B_ESC/s/app/ottertube-desktop"
+printf '#!/bin/sh\n' > "$B_ESC/s/app/chrome-sandbox"; chmod 4755 "$B_ESC/s/app/chrome-sandbox"
+printf '{"product":"OtterTube","version":"8.1.0","commit":"%s","ref":"test","builtAt":"2026-12-03T00:00:00Z"}\n' "$C_ESC" > "$B_ESC/s/app/build-info.json"
+ln -s /etc/passwd "$B_ESC/s/app/escape"
+tar -czf "$B_ESC/ottertube-aaaaaaa-linux-x64.tar.gz" -C "$B_ESC/s" app
+rm -rf "$B_ESC/s"
+bash "$REPO/vmtest/make-kids-update.sh" --tarball "$B_ESC/ottertube-aaaaaaa-linux-x64.tar.gz" --key "$W/key.pem" >/dev/null
+bash "$UPDATE" install "$B_ESC" >/dev/null 2>&1; check "M2 tarball with symlink escaping app/: refused" 2 "$?"
+check "M2 after escaping-symlink refusal the previous build still runs" "8.0.0 8888888" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null; LOOP_PID=""
+pkill -u "$(id -u)" -f "^$APP_PARENT/app" 2>/dev/null
+
 # ── TC-2381: the image partition and the GRUB entry ─────────────────────────
 IMG="$KIDS/kids-image.sh"
 export KIDS_TEST_IMAGE_UUID=0123-ABCD

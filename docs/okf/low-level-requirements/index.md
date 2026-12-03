@@ -595,7 +595,7 @@ resource: "generated"
 | [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
 | [LLR-1806](LLR-1806.md) | The retired Gemini source: refused by name, its keeper removed, its CLI row gone |
 | [LLR-1807](LLR-1807.md) | Actual Budget is one finance choice: compose, Caddy, Homepage, the volume and the template |
-| [LLR-1850](LLR-1850.md) | kids-app-update: verify before reading, then check the shape |
+| [LLR-1850](LLR-1850.md) | kids-app-update: stage privately, verify before reading, then check the shape |
 | [LLR-1851](LLR-1851.md) | kids-app-update: stage, swap, restart, confirm; status and rollback |
 | [LLR-1852](LLR-1852.md) | make-kids-update.sh signs a clean export for the kiosk |
 | [LLR-1853](LLR-1853.md) | kids-image install: a verified, atomic copy onto the image partition |

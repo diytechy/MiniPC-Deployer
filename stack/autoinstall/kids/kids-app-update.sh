@@ -97,9 +97,44 @@ tar_entries_ok() {
 # only with KIDS_ROOT set) checks the setuid bit alone.
 sandbox_ok() {
     local s=$1/chrome-sandbox
-    [ -f "$s" ] && [ -u "$s" ] || return 1
+    [ ! -L "$s" ] && [ -f "$s" ] && [ -u "$s" ] || return 1
     if [ -n "$ROOT" ] && [ -n "${KIDS_TEST_UNPRIVILEGED:-}" ]; then return 0; fi
     [ "$(stat -c %u "$s")" = 0 ]
+}
+
+# symlinks_stay_inside <dir>: every symlink inside <dir> resolves within <dir>.
+symlinks_stay_inside() {
+    local root link resolved
+    root=$(realpath -e "$1" 2>/dev/null) || return 1
+    while IFS= read -r -d '' link; do
+        resolved=$(realpath -m "$link" 2>/dev/null) || return 1
+        case "$resolved" in
+            "$root"|"$root"/*) ;;
+            *) return 1 ;;
+        esac
+    done < <(find "$root" -type l -print0 2>/dev/null)
+    return 0
+}
+
+STAGE_DIR=""
+cleanup_stage() { [ -n "${STAGE_DIR:-}" ] && rm -rf -- "$STAGE_DIR"; }
+
+# stage_regular_file <src> <dst> <max_bytes> <label>: copy an untrusted regular
+# file (refusing symlinks and capping bytes read) into the root-only staging
+# folder, so verification and use read the exact same private copy.
+stage_regular_file() {
+    local src=$1 dst=$2 max=$3 label=$4 bs count
+    [ -e "$src" ] || refuse "$label is missing"
+    [ ! -L "$src" ] && [ -f "$src" ] || refuse "$label must be a regular file"
+    if [ "$max" -lt 65536 ]; then
+        bs=$(( max + 1 )); count=1
+    else
+        bs=65536; count=$(( (max + 65535) / 65536 + 1 ))
+    fi
+    dd if="$src" of="$dst" bs="$bs" count="$count" iflag=nofollow,nonblock,fullblock status=none 2>/dev/null \
+        || refuse "cannot copy $label into staging"
+    [ ! -L "$dst" ] && [ -f "$dst" ] || refuse "$label is not a regular file"
+    [ "$(stat -c %s "$dst")" -le "$max" ] || refuse "$label is over the size cap"
 }
 
 installed_line() {  # <app dir>
@@ -141,41 +176,59 @@ read_pubkey() {
 
 # ── verbs ─────────────────────────────────────────────────────────────────────
 do_install() {
-    local dir=${1:-} manifest sig key problem file tarball size sha stage commit want
+    local dir=${1:-} manifest sig key problem file tarball size sha stage commit want extra
     [ -n "$dir" ] && [ -d "$dir" ] || refuse "no such directory: '${dir}'"
-    manifest=$dir/$MANIFEST_NAME; sig=$manifest.sig
-    [ -f "$manifest" ] && [ -f "$sig" ] || refuse "$dir must hold $MANIFEST_NAME and $MANIFEST_NAME.sig"
-    [ "$(stat -c %s "$manifest")" -le 16384 ] || refuse "the manifest is over 16 KiB"
     key=$(read_pubkey)
     [ -n "$key" ] || refuse "no KIDS_UPDATE_PUBKEY in $ENV_FILE - nothing can be verified, so nothing is installed"
     valid_pubkey_b64 "$key" || refuse "KIDS_UPDATE_PUBKEY is not a base64 key"
+
+    # Stage untrusted inputs into a root-owned 0700 folder BEFORE verifying, so
+    # signature, manifest parsing, hash check, tar listing and extraction all
+    # read the exact same private copies (no upload-directory TOCTOU).
+    stage=$(mktemp -d "$APP_PARENT/.app-stage.XXXXXX") || refuse "cannot make a staging folder in $APP_PARENT"
+    chmod 0700 "$stage" || { rm -rf "$stage"; refuse "cannot lock staging folder permissions"; }
+    STAGE_DIR=$stage
+    trap cleanup_stage EXIT
+
+    manifest=$stage/$MANIFEST_NAME; sig=$stage/$MANIFEST_NAME.sig
+    [ -e "$dir/$MANIFEST_NAME" ] && [ -e "$dir/$MANIFEST_NAME.sig" ] \
+        || refuse "$dir must hold $MANIFEST_NAME and $MANIFEST_NAME.sig"
+    stage_regular_file "$dir/$MANIFEST_NAME" "$manifest" 16384 "$MANIFEST_NAME"
+    stage_regular_file "$dir/$MANIFEST_NAME.sig" "$sig" 1024 "$MANIFEST_NAME.sig"
+
     verify_sig "$manifest" "$sig" "$key" || refuse "the manifest's signature does not verify against KIDS_UPDATE_PUBKEY"
     problem=$(manifest_problem "$manifest")
     [ -z "$problem" ] || refuse "the manifest is not a Linux OtterTube manifest ($problem)"
     file=$(jq -r .file "$manifest"); size=$(jq -r .size "$manifest"); sha=$(jq -r .sha256 "$manifest")
     commit=$(jq -r .commit "$manifest")
-    tarball=$dir/$file
-    [ -f "$tarball" ] || refuse "the manifest names $file, which is not in $dir"
     [ "$size" -le "$MAX_TARBALL_BYTES" ] || refuse "the manifest's size is over the cap"
+    [ -e "$dir/$file" ] || refuse "the manifest names $file, which is not in $dir"
+    tarball=$stage/$file
+    stage_regular_file "$dir/$file" "$tarball" "$size" "$file"
     [ "$(stat -c %s "$tarball")" = "$size" ] || refuse "$file is not the manifest's size"
     [ "$(sha256sum "$tarball" | cut -d' ' -f1)" = "$sha" ] || refuse "$file does not match the manifest's SHA-256"
     tar_entries_ok "$tarball" || refuse "$file holds an entry outside app/"
 
-    stage=$(mktemp -d "$APP_PARENT/.app-stage.XXXXXX") || refuse "cannot make a staging folder in $APP_PARENT"
-    # shellcheck disable=SC2064  # expand now: the trap must remove THIS folder
-    trap "rm -rf '$stage'" EXIT
+    mkdir -m 0755 "$stage/extract" || refuse "cannot create extraction folder in $stage"
     # -p keeps the archive's modes, chrome-sandbox's setuid bit included; as
     # root, tar also keeps its owners (0/0), which the sandbox needs.
-    tar -xpzf "$tarball" -C "$stage" 2>/dev/null || refuse "$file did not unpack"
-    [ -x "$stage/app/ottertube-desktop" ] || refuse "the build has no executable app/ottertube-desktop"
-    sandbox_ok "$stage/app" || refuse "app/chrome-sandbox is not setuid root - Electron would refuse to start"
-    want=$(jq -r '.commit // empty' "$stage/app/build-info.json" 2>/dev/null)
+    tar -xpzf "$tarball" -C "$stage/extract" 2>/dev/null || refuse "$file did not unpack"
+    [ -d "$stage/extract/app" ] || refuse "$file did not unpack an app/ directory"
+    extra=$(find "$stage/extract" -mindepth 1 -maxdepth 1 ! -name app 2>/dev/null)
+    [ -z "$extra" ] || refuse "$file unpacked unexpected top-level entries"
+    symlinks_stay_inside "$stage/extract/app" || refuse "$file contains a symlink escaping app/"
+    [ ! -L "$stage/extract/app/ottertube-desktop" ] && [ -f "$stage/extract/app/ottertube-desktop" ] && [ -x "$stage/extract/app/ottertube-desktop" ] \
+        || refuse "the build has no executable app/ottertube-desktop"
+    sandbox_ok "$stage/extract/app" || refuse "app/chrome-sandbox is not setuid root - Electron would refuse to start"
+    [ ! -L "$stage/extract/app/build-info.json" ] && [ -f "$stage/extract/app/build-info.json" ] \
+        || refuse "app/build-info.json is missing or not a regular file"
+    want=$(jq -r '.commit // empty' "$stage/extract/app/build-info.json" 2>/dev/null)
     [ "$want" = "$commit" ] || refuse "app/build-info.json names commit '${want:-none}', the manifest '$commit'"
 
     # The swap. app.old is the one rollback; an older app.old goes first.
     rm -rf "$APP_PARENT/app.old"
     if [ -d "$APP_PARENT/app" ]; then mv "$APP_PARENT/app" "$APP_PARENT/app.old" || { log "FAILED: could not move app aside"; exit 1; }; fi
-    if ! mv "$stage/app" "$APP_PARENT/app"; then
+    if ! mv "$stage/extract/app" "$APP_PARENT/app"; then
         [ -d "$APP_PARENT/app.old" ] && mv "$APP_PARENT/app.old" "$APP_PARENT/app"
         log "FAILED: could not move the new build into place; the old one is back"; exit 1
     fi

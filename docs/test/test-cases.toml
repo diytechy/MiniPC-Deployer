@@ -9564,8 +9564,8 @@ verifies = ["SR-208", "LLR-1850", "LLR-1851", "LLR-1852"]
 level = "Shell integration"
 method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2380 section) as an ordinary user; a copy of sleep(1) plays OtterTube under a stand-in app loop."
 tier = "Full"
-parameters = "key={unset;other;configured}; manifest={good;edited;dirty}; tarball={altered;entry outside app/;sandbox 0755}; session={running;absent}; verb={install;status;rollback}"
-expected = """Each refusal exits 2 with the running build unchanged and nothing outside app/ written; a good build exits 0, reports 'running <version> <commit7>' and is the process running; the previous build is kept as app.old; rollback restores it; with no app loop the install exits 3 and stays installed."""
+parameters = "key={unset;other;configured}; manifest={good;edited;dirty;symlink;swapped-after-verify}; tarball={altered;entry outside app/;escaping-symlink;sandbox 0755;swapped-after-sha256}; session={running;absent}; verb={install;status;rollback}"
+expected = """Each refusal exits 2 with the running build unchanged and nothing outside app/ written; mutating the upload-dir manifest after signature verification or tarball after hashing cannot alter the installed build; a good build exits 0, reports 'running <version> <commit7>' and is the process running; the previous build is kept as app.old; rollback restores it; with no app loop the install exits 3 and stays installed."""
 automated = "Yes"
 status = "Drafted"
 

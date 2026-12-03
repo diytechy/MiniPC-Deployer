@@ -225,6 +225,18 @@ def test_media_admin_sites_proxy_only_inside_lan_handle(caddy_live, label, upstr
     assert f'respond "{refusal}" 403' in body
 
 
+# SR-005 AGAINST SR-172 (HomeHub WI-222). These two assert the admin portal's
+# original whole-file rules, but SR-172's camera page needs a basic_auth login and
+# its own HSTS. SR-005's acceptance has been redrafted to the admin zone only and
+# awaits the Owner; until then the Caddy configuration is left alone and the two
+# are expected failures. strict: if either starts passing, the run says so.
+_SR005_CONFLICT = pytest.mark.xfail(
+    strict=True,
+    reason="SR-005's whole-file rule conflicts with SR-172's camera-page basic_auth and HSTS; "
+           "the admin-zone acceptance awaits the Owner (WI-222)")
+
+
+@_SR005_CONFLICT
 def test_hsts_never_leaves_the_admin_namespace(caddy_live):
     """includeSubDomains is right only under admin.; on the bare domain it would
     commit every present and future name to HTTPS for a year."""
@@ -276,6 +288,7 @@ def test_old_names_are_gated_redirects(caddy_live, old, new):
     assert "reverse_proxy" not in body
 
 
+@_SR005_CONFLICT
 def test_no_basic_auth_is_left(caddy_live):
     assert "basic_auth" not in caddy_live.replace("order rate_limit before basic_auth", "")
     assert "BASICAUTH" not in caddy_live

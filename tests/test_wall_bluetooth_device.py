@@ -492,6 +492,11 @@ def applier(tmp_path, monkeypatch):
     for name in ("STATE_PATH", "ROUTE_PATH", "PAIRING_PATH", "PASSKEY_PATH",
                  "MARK_PATH", "DISCOVERY_PID_PATH"):
         monkeypatch.setattr(module, name, run / (name.lower().replace("_path", "") + ".json"))
+    # The drain lock and the headset document are derived from STATE_DIR at import,
+    # so moving STATE_DIR alone left them on the real /run/wall-bluetooth: the drain
+    # then failed to take its lock on any machine without that folder (WI-222).
+    monkeypatch.setattr(module, "LOCK_PATH", run / "drain.lock")
+    monkeypatch.setattr(module, "BT_HEADSET_PATH", run / "headset.json")
     monkeypatch.setattr(module, "adapter", lambda: ("ready", True, False, False))
     module.devices = [
         {"address": "AA:BB:CC:DD:EE:01", "name": "Pixel", "paired": True, "trusted": True,

@@ -95,8 +95,11 @@ def _never_touch_the_real_run_dir(applier, tmp_path, monkeypatch):
     # BOOT_STAMP and LOCK_FILE are deliberately NOT in this list: their own
     # tests assert their real names and paths, and both are already given temp
     # locations by the cases that write them.
+    # EPOCH_MARKER joined the list on 2026-12-03 (WI-222): apply-state writes it,
+    # and on a Linux box where /run/wall-panel exists but is not the tester's,
+    # the two apply-state cases failed on it.
     for name in ("SPEAKER_CHAIN_ENV", "MIC_SOURCE_ENV", "HEADSET_ENV", "APPLIED_OUTPUT_ENV",
-                 "INPUT_MUTE_ENV"):
+                 "INPUT_MUTE_ENV", "EPOCH_MARKER"):
         monkeypatch.setattr(applier, name, tmp_path / ("run-" + name.lower()))
     for name in ("SPEAKER_CHAIN_VAR", "MIC_SOURCE_VAR"):
         monkeypatch.delenv(getattr(applier, name), raising=False)
@@ -910,6 +913,10 @@ def test_apply_state_records_presence_and_stamps_the_boot_sr028(applier, tmp_pat
     state_file = tmp_path / "audio-state.json"
     stamp = tmp_path / "audio-boot-apply.json"
     monkeypatch.setattr(applier, "BOOT_STAMP", stamp)
+    # apply-state takes the apply lock; on Linux that is a real flock under
+    # /run/wall-panel, so it goes to the temp tree too (off Linux there is
+    # no fcntl and the lock is never taken, which hid this on the dev PC).
+    monkeypatch.setattr(applier, "LOCK_FILE", tmp_path / "audio-apply.lock")
     monkeypatch.setattr(applier, "headset_card", lambda *a, **k: "Device")
     monkeypatch.setattr(applier, "adapter_present", lambda *a, **k: True)
     monkeypatch.setattr(applier, "current_mode", lambda: "trigger")  # no hardware here
@@ -960,6 +967,10 @@ def test_apply_state_defers_successfully_until_the_audio_adapter_arrives_sr038(
     state_file = tmp_path / "audio-state.json"
     stamp = tmp_path / "audio-boot-apply.json"
     monkeypatch.setattr(applier, "BOOT_STAMP", stamp)
+    # apply-state takes the apply lock; on Linux that is a real flock under
+    # /run/wall-panel, so it goes to the temp tree too (off Linux there is
+    # no fcntl and the lock is never taken, which hid this on the dev PC).
+    monkeypatch.setattr(applier, "LOCK_FILE", tmp_path / "audio-apply.lock")
     monkeypatch.setattr(applier, "headset_card", lambda *a, **k: None)
     monkeypatch.setattr(applier, "current_mode", lambda: "bus")
     monkeypatch.setattr(applier, "adapter_present", lambda *a, **k: False)

@@ -38,5 +38,5 @@ phase = (none)
 per-phase = (default)=DevStg-Needs
 per-phase-live = (default)=DevStg-Reqs
 drafted = 1787
-fingerprint = sha256:4337fb509ee09efed4df2d7ef628901bba1cf3263b3ca8d115bdddce20a6e78e
-# computed 2026-12-03 (as-of ffc014a)
+fingerprint = sha256:49a7738c6a39e23bfae812cf65cab6cc46ef23b187d8a9a5fcdcd24a1439e900
+# computed 2026-12-03 (as-of 90d4eed)

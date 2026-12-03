@@ -97,7 +97,7 @@ title = "One admin sign-in for the single-user admin tools"
 sn_refs = ["SN-004"]
 requirement = """Caddy shall gate the admin, kuma.admin, logs.admin, dns.admin and actual.admin hosts with forward_auth to the admin-auth oauth2-proxy (htpasswd form, cookie scoped to .admin.<domain>) and shall NOT gate the tracker host."""
 rationale = """Only the multi-user tracker needs Google (D2); one login across several hosts needs a cookie, which basic_auth cannot give (admin portal P1, 2026-09-25)."""
-acceptance_criteria = """Caddyfile imports protect_admin on the five admin-zone sites and nowhere else; no basic_auth directive remains; tests/test_admin_portal.py."""
+acceptance_criteria = """Caddyfile imports protect_admin on the admin-zone sites and nowhere else; no admin-zone site carries a basic_auth directive; the hsts snippet (HSTS with includeSubDomains) is imported by the admin-zone sites only, and no other site sends includeSubDomains. The camera page's basic_auth login and its own HSTS without includeSubDomains are SR-172's and outside this row; tests/test_admin_portal.py."""
 priority = "M"
 verification_method = "Inspection"
 status = "Drafted"
@@ -366,9 +366,9 @@ status = "Drafted"
 
 [requirement.SR-033]
 title = "Responsive grid-stepped rocker with guarded apply"
-sn_refs = ["WSN-062", "WSN-063"]
+sn_refs = ["SN-017"]
 requirement = """The wall image shall move the physical-rocker volume by exactly one five-percent step per firmware break pulse, shall publish a bounded read-only absolute preview of the gesture that advances with those pulses and terminates explicitly, and shall apply each movement as an absolute compare-and-set against the audio mode, output, level and state revision it was computed on."""
-rationale = """Owner ratification 2026-09-16 (end-of-gesture rounding visibly took levels back) as amended 2026-09-18 by the strategy B selection: the 2026-09-18 kprobe capture at serio_interrupt proved the ~106 ms repeat is the firmware re-sending make/break pairs, so there is no held-duration to integrate and the pulse count is the specification. One apply costs 498-551 ms, so the overlay and the audible level must be driven by separate, bounded mechanisms rather than by one blocking loop."""
+rationale = """Owner ratification 2026-09-16 (end-of-gesture rounding visibly took levels back) as amended 2026-09-18 by the strategy B selection: the 2026-09-18 kprobe capture at serio_interrupt proved the ~106 ms repeat is the firmware re-sending make/break pairs, so there is no held-duration to integrate and the pulse count is the specification. One apply costs 498-551 ms, so the overlay and the audible level must be driven by separate, bounded mechanisms rather than by one blocking loop. The panel-side needs are OfficeWallNaglight's WSN-062 and WSN-063, which this repository's trace cannot resolve; in this spine the row serves SN-017, the panel-local audio control boundary."""
 acceptance_criteria = """Tests cover one/many/reversed pulses, the gap adding no step, boundary clamping and pulse conservation (98 up down = 95), the exact preview schema and every terminal phase, a guard refusal after an output or state-revision change, an ambiguous verdict, and a bound of one active request plus one replaceable target."""
 permutations = """pulses={1,2,many,reversed}; volume={grid,off-grid,boundary}; preview={active,settled,refused,cancelled,stale,malformed}; guard={holds,output,level,revision,mode}"""
 priority = "S"

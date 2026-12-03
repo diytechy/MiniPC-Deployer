@@ -77,7 +77,7 @@ KIND = {"claude": "usage", "claude2": "usage", "codex": "usage", "antigravity": 
 GAUGES = {
     "claude": ["ai-usage-claude-session", "ai-usage-claude-weekly", "ai-usage-claude-weekly-fable"],
     "claude2": ["ai-usage-claude2-session", "ai-usage-claude2-weekly", "ai-usage-claude2-weekly-fable"],
-    "codex": ["ai-usage-codex"],
+    "codex": ["ai-usage-codex", "ai-usage-codex-session"],
     # ONE source, TWO providers (one per pool), so these ids do not share the
     # source's prefix: `key_belongs` matches them by this list, not by prefix.
     # Argon's pool, and its gauge, ended 2026-11-23 (ANTIGRAVITY_BUCKETS).

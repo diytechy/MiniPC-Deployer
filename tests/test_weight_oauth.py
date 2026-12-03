@@ -96,10 +96,29 @@ def json_responder(status, payload):
     return respond
 
 
+def _own_account():
+    """The account running the tests, for `mint --account` on POSIX.
+
+    mint hands the token file to the feeder's account (give_to_account), which
+    defaults to homehub-weight. That account exists on the hub and nowhere else,
+    and on Windows the hand-over is skipped, so these tests passed on the
+    development PC and failed on every Linux box with "the account homehub-weight
+    does not exist" (HomeHub WI-222). Handing the file to the tester's own
+    account is a chown any user may make, and leaves the rest of the mint real.
+    """
+    if os.name != "posix":
+        return []
+    import pwd
+    return ["--account", pwd.getpwuid(os.getuid()).pw_name]
+
+
 def mint_args(env_file, token_file, state_root, extra=()):
+    extra = list(extra)
+    if "--account" not in extra:
+        extra = _own_account() + extra
     return oauth.build_parser().parse_args(
         ["mint", "--env-file", env_file, "--token-file", token_file,
-         "--state-root", state_root] + list(extra))
+         "--state-root", state_root] + extra)
 
 
 def capture_args(env_file, token_file, state_root, out, extra=()):
@@ -523,8 +542,11 @@ def test_the_minted_token_file_is_0600_sr022(tmp_path):     # pragma: no cover -
     root = tmp_path / "state"
     token = str(root / "tokens" / "google-health-token.json")
     out = io.StringIO()
-    with loopback_server(json_responder(200, {"refresh_token": REFRESH_TOKEN})) \
-            as (token_url, _seen):
+    # The reply names the granted scope: mint refuses one that does not (the
+    # missing-scope check came after this POSIX-only test was written, and the
+    # Windows development PC never ran it, so its fake reply went stale).
+    reply = {"refresh_token": REFRESH_TOKEN, "scope": oauth.SCOPE}
+    with loopback_server(json_responder(200, reply)) as (token_url, _seen):
         oauth.mint(mint_args(env_file, token, str(root)), out=out,
                    prompt=pasting(out),
                    token_endpoint=token_url + "/token", now=NOW)

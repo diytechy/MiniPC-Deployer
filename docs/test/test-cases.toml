@@ -9508,3 +9508,53 @@ parameters = """git ls-files *.md minus docs/archive; five named non-Markdown fi
 expected = """None of them contains the plain, unlabelled docker build command for the naglight image (the test holds the exact text)."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2316]
+verifies = ["SR-198", "LLR-1804"]
+level = "Unit"
+method = "Inspect every unit file under stack/ and the five units' EnvironmentFile and ConditionPathExists lines (tests/test_unit_env.py)."
+tier = "Smoke"
+parameters = """unit={homehub-ai-cli;homehub-ai-usage;homehub-devpc-wake;homehub-sleep;homehub-weight}"""
+expected = """No unit file names /opt/homehub/stack/.env as an EnvironmentFile; each of the five loads /etc/homehub-env/<unit>.env and has ConditionPathExists on the same file."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2317]
+verifies = ["SR-198", "LLR-1804"]
+level = "Unit"
+method = "Scan each unit's programs for the stack keys they read (literals that are keys of stack/.env.example, env.get and environ[] literals, the dynamic per-source keys) and compare with its .env-keys list (tests/test_unit_env.py)."
+tier = "Smoke"
+parameters = """unit={homehub-ai-cli;homehub-ai-usage;homehub-devpc-wake;homehub-sleep;homehub-weight}"""
+expected = """Each list covers every scanned key and lists no key its program does not read; no list repeats a key; none names CF_API_TOKEN, CLOUDFLARE_API_TOKEN, DOOR_RELAY_UPSTREAM_PASSWORD, POSTGRES_PASSWORD or TRACKER_FEED_TOKEN. Removing a needed key from a list fails the check."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2318]
+verifies = ["SR-198", "LLR-1804"]
+level = "Integration"
+method = "Run stack/unit-env/render-unit-env.py against a fixture stack .env with fake secrets into a temporary directory (tests/test_unit_env.py)."
+tier = "Smoke"
+parameters = """fixture lines={comment;quoted value with spaces;repeated key;CRLF;indented;value with escaped quotes and #}; run={all units;--unit one;--unit unknown;missing stack .env;re-render after a key is removed}"""
+expected = """Each file holds only its unit's keys, each the stack .env's last line for it byte for byte, and parses to the same values as read_env_text; files are 0600 in a 0700 directory; --unit renders one file; an unknown unit exits 2; a missing stack .env exits 1 and writes nothing; a re-render drops a removed key."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2319]
+verifies = ["SR-198", "LLR-1805"]
+level = "Integration"
+method = "Call ai_cli_service.run_session with a child that prints its environment, with fake feed tokens in the service's own environment (tests/test_unit_env.py)."
+tier = "Smoke"
+parameters = """service environment={AI_USAGE_FEED_TOKEN;SLEEP_FEED_TOKEN;AI_CLI_PORT;HOME;LANG}; overrides={CLAUDE_CODE_EFFORT_LEVEL}"""
+expected = """The child sees neither token nor AI_CLI_PORT; it sees the given PATH, HOME, LANG and the override, and nothing outside CHILD_ENV_PASSTHROUGH, PATH and the overrides (bar what the interpreter adds itself)."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2320]
+verifies = ["SR-198", "LLR-1804"]
+level = "Unit"
+method = "Inspect the four setup scripts, firstboot.sh and stack/unit-env/ (tests/test_unit_env.py)."
+tier = "Smoke"
+parameters = """script={setup-ai-cli.sh;setup-ai-usage.sh;setup-sleep.sh;setup-weight.sh;firstboot.sh}"""
+expected = """Each setup script runs the renderer for its unit before daemon-reload; firstboot renders every unit before it enables devpc-wake and installs homehub-unit-env.path, whose PathChanged is the stack .env and whose unit runs the renderer."""
+automated = "Yes"
+status = "Drafted"

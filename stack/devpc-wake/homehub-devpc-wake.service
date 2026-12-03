@@ -4,10 +4,14 @@ Description=Dev-PC wake and readiness state
 Documentation=file:///opt/homehub/stack/devpc-wake/README.md
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/etc/homehub-env/homehub-devpc-wake.env
 
 [Service]
 Type=simple
-EnvironmentFile=/opt/homehub/stack/.env
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188): rendered from the stack .env by
+# stack/unit-env/render-unit-env.py from homehub-devpc-wake.env-keys. The whole .env
+# used to be loaded here, so every secret in it reached this process and its children.
+EnvironmentFile=/etc/homehub-env/homehub-devpc-wake.env
 ExecStart=/usr/bin/python3 /opt/homehub/stack/devpc-wake/devpc_wake_service.py
 Restart=on-failure
 RestartSec=10s

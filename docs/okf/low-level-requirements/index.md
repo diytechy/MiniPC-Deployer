@@ -595,6 +595,8 @@ resource: "generated"
 | [LLR-1801](LLR-1801.md) | The panel collector records CPU frequency in whole MHz under schema 2 |
 | [LLR-1802](LLR-1802.md) | The hub's panel summary reads a pre-schema-2 frequency as kHz |
 | [LLR-1803](LLR-1803.md) | The resolver builds one image alone on request and refuses a build whose source stamp did… |
+| [LLR-1804](LLR-1804.md) | Per-unit key lists, rendered from the stack .env into root-only files the units load |
+| [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

@@ -876,6 +876,11 @@ resource: "generated"
 | [TC-2313](TC-2313.md) | Run scripts/ensure-local-images.sh with a stub docker on PATH that records each call and … |
 | [TC-2314](TC-2314.md) | Same stub docker; the stub's inspect answer is overridden, the sibling is made dirty, lef… |
 | [TC-2315](TC-2315.md) | Read every tracked Markdown file outside docs/archive, and the export and sim scripts, st… |
+| [TC-2316](TC-2316.md) | Inspect every unit file under stack/ and the five units' EnvironmentFile and ConditionPat… |
+| [TC-2317](TC-2317.md) | Scan each unit's programs for the stack keys they read (literals that are keys of stack/.… |
+| [TC-2318](TC-2318.md) | Run stack/unit-env/render-unit-env.py against a fixture stack .env with fake secrets into… |
+| [TC-2319](TC-2319.md) | Call ai_cli_service.run_session with a child that prints its environment, with fake feed … |
+| [TC-2320](TC-2320.md) | Inspect the four setup scripts, firstboot.sh and stack/unit-env/ (tests/test_unit_env.py). |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

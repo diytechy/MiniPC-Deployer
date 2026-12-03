@@ -1,0 +1,17 @@
+# homehub-unit-env.service - re-render the per-unit environment files
+# (SR-198, LLR-1804; HomeHub WI-188).
+#
+# Started by homehub-unit-env.path whenever the stack .env changes, and by
+# nothing else. It copies each unit's own keys out of the stack .env into
+# /etc/homehub-env/<unit>.env; see stack/unit-env/render-unit-env.py. It
+# restarts nothing: a service reads its file at its next start, as it read
+# the stack .env before.
+[Unit]
+Description=HomeHub per-unit environment files (only the keys each unit reads)
+Documentation=file:///opt/homehub/stack/unit-env/render-unit-env.py
+ConditionPathExists=/opt/homehub/stack/.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/homehub/stack/unit-env/render-unit-env.py
+UMask=0077

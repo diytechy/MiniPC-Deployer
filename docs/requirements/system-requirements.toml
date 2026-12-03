@@ -2076,3 +2076,14 @@ priority = "M"
 verification_method = "Test"
 status = "Drafted"
 constrains = ["IF-093"]
+
+[requirement.SR-198]
+title = "Each hub unit loads only the stack .env keys its program reads, and the AI tools inherit none"
+sn_refs = ["SN-016", "SN-044"]
+requirement = """homehub-ai-cli, homehub-ai-usage, homehub-devpc-wake, homehub-sleep and homehub-weight shall each load an environment file holding only the stack .env keys its own program reads, and shall not load the whole stack .env. That file shall be readable by root alone and shall be rendered again whenever the stack .env is set up, changed or the hub boots. The AI CLI service shall start each AI command-line tool with a fixed minimal environment (the account and locale variables, PATH and the tool's own settings), never a copy of its own."""
+rationale = """HomeHub WI-188. The five units used EnvironmentFile=/opt/homehub/stack/.env, so database passwords, the DNS token, the door login and every feed token sat in their environments and were inherited by every child, the AI tools among them, which can print or send what they see. systemd reads an EnvironmentFile before any ExecStartPre, so the file must be rendered outside the unit's own start."""
+acceptance_criteria = """No unit file under stack/ names the whole stack .env as an EnvironmentFile; each of the five loads /etc/homehub-env/<unit>.env and does not start without it. Each unit's key list covers every key a scan of its program reads and lists nothing it does not read, and no list names another service's secret. The rendered files are 0600 in a 0700 directory and hold the stack .env's own lines for those keys, unchanged. A tool started by the AI CLI service sees no key of the stack .env. Setup scripts, firstboot and a path unit on the stack .env render the files; tests/test_unit_env.py."""
+permutations = """unit={ai-cli;ai-usage;devpc-wake;sleep;weight}; stack env={present;absent;key removed;key repeated;quoted value;CRLF line;indented line}; trigger={setup;boot;env changed}"""
+priority = "M"
+verification_method = "Test"
+status = "Drafted"

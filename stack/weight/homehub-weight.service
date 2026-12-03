@@ -12,7 +12,7 @@ Description=HomeHub weight feeder (SR-022, posts the weight gauge to NagLight)
 Documentation=file:///opt/homehub/stack/weight/README.md
 After=network-online.target homehub-firstboot.service
 Wants=network-online.target
-ConditionPathExists=/opt/homehub/stack/.env
+ConditionPathExists=/etc/homehub-env/homehub-weight.env
 
 [Service]
 Type=oneshot
@@ -73,7 +73,10 @@ WorkingDirectory=/var/lib/homehub-weight
 # process would be holding the retired inode; this unit's namespace is torn
 # down and rebuilt on every timer tick, so each run resolves the path afresh.
 
-EnvironmentFile=/opt/homehub/stack/.env
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188): rendered from the stack .env by
+# stack/unit-env/render-unit-env.py from homehub-weight.env-keys. The whole .env
+# used to be loaded here, so every secret in it reached this process and its children.
+EnvironmentFile=/etc/homehub-env/homehub-weight.env
 # --check re-runs the identity and destination refusals as their own process,
 # under this unit's User=, so a box configured to guess an identity or to post
 # off-box fails BEFORE the real run.

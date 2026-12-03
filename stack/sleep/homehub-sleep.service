@@ -14,7 +14,7 @@ Documentation=file:///opt/homehub/stack/sleep/README.md
 # off the host clock, so the first run after a boot waits for it to be set.
 After=network-online.target time-sync.target homehub-firstboot.service
 Wants=network-online.target time-sync.target
-ConditionPathExists=/opt/homehub/stack/.env
+ConditionPathExists=/etc/homehub-env/homehub-sleep.env
 
 [Service]
 Type=oneshot
@@ -43,7 +43,10 @@ WorkingDirectory=/var/lib/homehub-sleep
 # night keys are read in, and the myAir sign-in (MYAIR_EMAIL from the identity
 # table, MYAIR_PASSWORD from the secret store). The materialiser DOUBLES every
 # `$` in a value and systemd does not undo it; the feeder collapses `$$` itself.
-EnvironmentFile=/opt/homehub/stack/.env
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188): rendered from the stack .env by
+# stack/unit-env/render-unit-env.py from homehub-sleep.env-keys. The whole .env
+# used to be loaded here, so every secret in it reached this process and its children.
+EnvironmentFile=/etc/homehub-env/homehub-sleep.env
 # --check re-runs the identity, destination, zone and sign-in-configured
 # refusals as their own process, under this unit's User=, so a box configured to
 # guess an identity, post off-box or sign in with nothing fails BEFORE the run.

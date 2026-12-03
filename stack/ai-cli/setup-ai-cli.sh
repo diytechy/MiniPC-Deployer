@@ -158,6 +158,25 @@ install -d -m 0755 "$UNIT_DIR"
 install -m 0644 "$HERE/homehub-ai-cli.service" "$UNIT_DIR/homehub-ai-cli.service"
 emit_dropin "$DROPIN_DIR_DEFAULT"
 chmod 0644 "$DROPIN_DIR_DEFAULT/10-account.conf"
+
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188). The unit loads
+# /etc/homehub-env/homehub-ai-cli.env, not the stack .env, and systemd reads that file
+# before ExecStartPre runs, so it is rendered HERE, from the .env just checked,
+# before the unit can start.
+# The seam a test uses: with UNIT_DIR redirected (an unprivileged run), the
+# file goes beside the units under it, never into /etc.
+UNIT_ENV_DIR="${HOMEHUB_UNIT_ENV_DIR:-}"
+if [ -z "$UNIT_ENV_DIR" ]; then
+    if [ "$UNIT_DIR" = /etc/systemd/system ]; then UNIT_ENV_DIR=/etc/homehub-env; else UNIT_ENV_DIR="$UNIT_DIR/homehub-env"; fi
+fi
+if [ -f "$ENV_FILE" ]; then
+    python3 "$HERE/../unit-env/render-unit-env.py" --env-file "$ENV_FILE" --out-dir "$UNIT_ENV_DIR" --unit homehub-ai-cli \
+        || die "could not render $UNIT_ENV_DIR/homehub-ai-cli.env from $ENV_FILE"
+else
+    # No stack .env to render from (a knob-only run): the unit keeps whatever
+    # file it has, and without one its ConditionPathExists skips it.
+    log "no $ENV_FILE: $UNIT_ENV_DIR/homehub-ai-cli.env not rendered"
+fi
 systemctl daemon-reload
 systemctl enable homehub-ai-cli.service >/dev/null
 

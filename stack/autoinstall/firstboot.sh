@@ -1753,6 +1753,23 @@ else
     log "cockpit: cockpit.socket not present - skipping the loopback drop-in"
 fi
 
+# ── per-unit environment files: each unit gets only its own keys (SR-198) ────
+# HomeHub WI-188. The AI CLI, AI-usage, dev-PC wake, sleep and weight units load
+# /etc/homehub-env/<unit>.env, never the whole stack .env, so the database
+# passwords, the DNS token and the door login stop reaching them and the AI
+# tools they start. Rendered HERE ON EVERY BOOT, before any of those units can
+# start (systemd reads an EnvironmentFile before ExecStartPre, so a unit cannot
+# render its own), and again by homehub-unit-env.path whenever the .env changes.
+if [ -f "$STACK_DIR/unit-env/render-unit-env.py" ]; then
+    python3 "$STACK_DIR/unit-env/render-unit-env.py" --env-file "$STACK_DIR/.env" 2>&1 | sed 's/^/  /' \
+        || log "WARN: could not render /etc/homehub-env - the units that read it will be skipped"
+    install -m 0644 "$STACK_DIR/unit-env/homehub-unit-env.service" "$STACK_DIR/unit-env/homehub-unit-env.path" \
+        /etc/systemd/system/ 2>/dev/null || log "WARN: could not install homehub-unit-env.path"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now homehub-unit-env.path >/dev/null 2>&1 \
+        || log "WARN: could not enable homehub-unit-env.path - a .env edit reaches the units only at the next boot or setup run"
+fi
+
 # ── devpc-wake: install the unit always, ENABLE it only on the knob (SR-044) ──
 #
 # A SYSTEMD UNIT, NOT A COMPOSE SERVICE. It sends a magic packet, which needs a

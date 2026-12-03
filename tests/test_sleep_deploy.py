@@ -65,7 +65,8 @@ def test_the_unit_runs_as_its_own_account_with_a_private_state_directory():
     assert u[("Service", "StateDirectoryMode")] == ["0700"]
     assert u[("Service", "ReadWritePaths")] == ["/var/lib/homehub-sleep"]
     assert u[("Service", "WorkingDirectory")] == ["/var/lib/homehub-sleep"]
-    assert u[("Service", "EnvironmentFile")] == ["/opt/homehub/stack/.env"]
+    # Only its own keys (SR-198, WI-188): rendered from the stack .env.
+    assert u[("Service", "EnvironmentFile")] == ["/etc/homehub-env/homehub-sleep.env"]
     assert u[("Service", "ExecStart")] == ["/usr/bin/python3 /opt/homehub/stack/sleep/sleep_feeder.py"]
     assert u[("Service", "ExecStartPre")] == [
         "/usr/bin/python3 /opt/homehub/stack/sleep/sleep_feeder.py --check"]

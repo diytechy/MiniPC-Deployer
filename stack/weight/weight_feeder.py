@@ -4368,7 +4368,7 @@ def resolve_oauth_client(env):
 
     Contract:
       Config:  the pairs in OAUTH_CLIENT_KEY_PAIRS, in order, from the unit's
-               EnvironmentFile=/opt/homehub/stack/.env.
+               EnvironmentFile=/etc/homehub-env/homehub-weight.env (SR-198).
       Raises:  SourceFailure naming EVERY variable looked for and whether each
                is set - and NEVER a value.
 
@@ -4392,7 +4392,8 @@ def resolve_oauth_client(env):
         "google-health: no complete Google OAuth client pair in this unit's "
         "environment, so the refresh token cannot be exchanged. Looked for, in "
         "order: %s. A pair counts only when BOTH halves are set. The unit gets "
-        "these from EnvironmentFile=/opt/homehub/stack/.env; no value is "
+        "these from EnvironmentFile=/etc/homehub-env/homehub-weight.env, "
+        "rendered from the stack .env (homehub-weight.env-keys); no value is "
         "logged here." % "; ".join(halves))
 
 

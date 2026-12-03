@@ -221,6 +221,16 @@ repo's `*.example` templates and writes the filled file. Path-shaped values
 `scripts/deploy/storage-map.md`, which is the pathing SSOT. Without that
 tooling, hand-fill `.env` from `.env.example`.
 
+**The host services do not read `.env` whole (SR-198, WI-188).** `homehub-ai-cli`,
+`homehub-ai-usage`, `homehub-devpc-wake`, `homehub-sleep` and `homehub-weight`
+each load `/etc/homehub-env/<unit>.env`, which `stack/unit-env/render-unit-env.py`
+copies from `.env` for the keys listed in `<unit>.env-keys` beside the unit. The
+setup scripts, firstboot and `homehub-unit-env.path` (on a change to `.env`)
+render them; a running service still picks up a change at its next start. **A new
+knob for one of these services goes into its `.env-keys` too**, or the service
+never sees it; `tests/test_unit_env.py` fails when a key the program reads is
+missing from its list.
+
 ### OWNER MANUAL STEP — Google OAuth client (required for the tracker)
 
 The tracker subdomain is gated by Google sign-in. Before first bring-up, create

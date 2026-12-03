@@ -4638,3 +4638,17 @@ title = "The resolver builds one image alone on request and refuses a build whos
 detail = """scripts/ensure-local-images.sh takes --only NAME (also --only=NAME), NAME one of naglight, finance-auditor, filebackup and gunmaster3-relay; --only-filebackup is the older spelling of --only filebackup. Any other name, or --only with none, exits 2 before docker is called. With --only, ensure_image skips every other ref, the Sure and caddy-cloudflare builds are skipped, and the run ends once that image is resolved; --only gunmaster3-relay builds the relay whatever GAME_RELAY_ENABLED says, because naming it is the request. After a sibling build, verify_stamp reads homehub.source.revision back from the built image with docker image inspect --format and fails, naming the label and the ref, when it is empty, <no value>, unknown or unknown+dirty; otherwise it logs the first 12 characters of the commit and any +dirty. The public-image arm logs that the image will carry NO source stamp before it pulls. vmtest/export-images.sh still only warns on an unstamped image (WI-068 leaves that policy to the Owner). The usage header, the stack, tracker, vmtest and remote-management READMEs, the compose comment, stack/.env.example, the export and sim script headers and the deprecated tracker Dockerfile give the stamped command, not a plain docker build."""
 test_refs = "TC-2313, TC-2314, TC-2315"
 status = "Drafted"
+
+[design.LLR-1804]
+sr_refs = ["SR-198"]
+title = "Per-unit key lists, rendered from the stack .env into root-only files the units load"
+detail = """Each unit's keys are listed once, beside its unit file, in <dir>/<unit>.env-keys (one key a line, # comments; a repeated or malformed key is refused). stack/unit-env/render-unit-env.py finds every */*.env-keys under the stack, takes the LAST assignment line of each listed key from the stack .env by monitor_common.read_env_text's line rules (a # line, an indented line or a line whose text before = is not a bare name is not an assignment) and writes those lines verbatim, after a generated header, to <out-dir>/<unit>.env (default /etc/homehub-env, or $HOMEHUB_UNIT_ENV_DIR): atomically, mode 0600, root:root when run as root, in a 0700 directory; an unchanged file is not rewritten; --unit NAME renders one; an unreadable stack .env writes nothing and exits 1; an unknown unit exits 2. The five units carry EnvironmentFile= and ConditionPathExists= on their file. setup-ai-cli.sh, setup-ai-usage.sh, setup-sleep.sh and setup-weight.sh render their unit's file before daemon-reload when the stack .env exists; firstboot renders every file on every boot before the devpc-wake block and installs homehub-unit-env.service with homehub-unit-env.path (PathChanged on the stack .env); apply-env-lines.py re-renders after --apply and --restore on the stack .env. Nothing is restarted: a service picks up a changed value at its next start."""
+test_refs = "TC-2316, TC-2317, TC-2318, TC-2320"
+status = "Drafted"
+
+[design.LLR-1805]
+sr_refs = ["SR-198"]
+title = "The AI CLI service starts each tool with a fixed minimal environment"
+detail = """ai_cli_service.run_session builds the child's environment from CHILD_ENV_PASSTHROUGH (HOME, USER, LOGNAME, SHELL, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR) where set, then PATH, then the session's own overrides; nothing else of the service's environment reaches the tool."""
+test_refs = "TC-2319"
+status = "Drafted"

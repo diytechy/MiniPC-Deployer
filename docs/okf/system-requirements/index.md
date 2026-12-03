@@ -187,3 +187,4 @@ resource: "generated"
 | [SR-195](SR-195.md) | The office PC link: the local presence publication's directory and the sensor unit's sand… |
 | [SR-196](SR-196.md) | Root's wake check accepts the follow rule's two sources (localPresence, devpcDisplay) |
 | [SR-197](SR-197.md) | AI-usage feeder: the Antigravity source (agy run by its own collector unit; two pools, fo… |
+| [SR-198](SR-198.md) | Each hub unit loads only the stack .env keys its program reads, and the AI tools inherit … |

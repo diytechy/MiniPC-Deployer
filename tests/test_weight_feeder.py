@@ -2810,7 +2810,7 @@ class TestDefinitionsPathOverride:
         On systemd 255, `EnvironmentFile=` assignments are applied AFTER every
         `Environment=` assignment REGARDLESS OF ORDER. An
         `Environment=WEIGHT_DEFINITIONS_DIR=...` in this drop-in LOSES to the
-        unit's `EnvironmentFile=/opt/homehub/stack/.env`, even though drop-ins
+        unit's own `EnvironmentFile=` (then the whole stack .env), even though drop-ins
         are parsed later, and even with both lines in one file and the
         `Environment=` second (all four orders were run). Two
         `EnvironmentFile=` lines ARE applied in parse order with the last one

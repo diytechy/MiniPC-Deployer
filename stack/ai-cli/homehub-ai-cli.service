@@ -10,7 +10,7 @@ Documentation=file:///opt/homehub/stack/ai-cli/README.md
 After=network-online.target homehub-firstboot.service
 Wants=network-online.target
 # Nothing to do on a box where the layer was never provisioned.
-ConditionPathExists=/opt/homehub/stack/.env
+ConditionPathExists=/etc/homehub-env/homehub-ai-cli.env
 
 [Service]
 Type=simple
@@ -80,7 +80,10 @@ WorkingDirectory=/var/lib/homehub-ai
 # tool use, and no --dangerously-* flag anywhere. It cannot live here, so it is
 # enforced at every launch instead of being written down once.
 
-EnvironmentFile=/opt/homehub/stack/.env
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188): rendered from the stack .env by
+# stack/unit-env/render-unit-env.py from homehub-ai-cli.env-keys. The whole .env
+# used to be loaded here, so every secret in it reached this process and its children.
+EnvironmentFile=/etc/homehub-env/homehub-ai-cli.env
 ExecStartPre=/usr/bin/python3 /opt/homehub/stack/ai-cli/ai_cli_service.py --check
 ExecStart=/usr/bin/python3 /opt/homehub/stack/ai-cli/ai_cli_service.py
 

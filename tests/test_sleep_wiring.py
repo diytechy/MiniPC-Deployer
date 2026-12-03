@@ -145,9 +145,15 @@ def test_firstboot_still_parses():
 
 # ── TC-1192 : heart rides the weight feeder ──────────────────────────────────
 
-def test_the_weight_unit_hands_the_whole_env_to_the_feeder_so_heart_needs_no_hook():
+def test_the_weight_unit_hands_every_heart_knob_to_the_feeder_so_heart_needs_no_hook():
+    # Since WI-188 (SR-198) the unit loads its own rendered file, not the whole
+    # stack .env; heart still needs no hook because every HEART_* knob of the
+    # example is in the weight unit's key list, which that file is rendered from.
     unit = (WEIGHT / "homehub-weight.service").read_text(encoding="utf-8")
-    assert re.search(r"(?m)^EnvironmentFile=/opt/homehub/stack/\.env$", unit)
+    assert re.search(r"(?m)^EnvironmentFile=/etc/homehub-env/homehub-weight\.env$", unit)
+    listed = (WEIGHT / "homehub-weight.env-keys").read_text(encoding="utf-8").split()
+    example = re.findall(r"(?m)^#?\s*(HEART_[A-Z0-9_]*)=", ENV_EXAMPLE.read_text(encoding="utf-8"))
+    assert example and set(example) <= set(listed)
     # ...and the setup script neither filters the environment nor reads HEART_*.
     setup = (WEIGHT / "setup-weight.sh").read_text(encoding="utf-8")
     assert "HEART_" not in setup and "env -i" not in setup

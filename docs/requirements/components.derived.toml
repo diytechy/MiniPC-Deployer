@@ -23,10 +23,10 @@
 [derived]
 components = 1
 design_rows = 0
-design_rows_unplaced = 663
+design_rows_unplaced = 665
 seam_rows = 55
 requirements_placed = 0
-requirements_unplaced = 176
+requirements_unplaced = 177
 seams_unplaced = 0
 
 [component_view.CMP-001]
@@ -273,6 +273,7 @@ sr_refs = [
   "SR-195",
   "SR-196",
   "SR-197",
+  "SR-198",
 ]
 llr_refs = [
   "LLR-001",
@@ -859,6 +860,8 @@ llr_refs = [
   "LLR-1801",
   "LLR-1802",
   "LLR-1803",
+  "LLR-1804",
+  "LLR-1805",
   "LLR-900",
   "LLR-901",
   "LLR-910",

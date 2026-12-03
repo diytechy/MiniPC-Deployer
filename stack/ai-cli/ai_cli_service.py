@@ -1585,6 +1585,14 @@ def kill_process_group(proc, posix=None, killpg=None, getpgid=None):
     return "process"
 
 
+#: What an AI tool inherits from this service (SR-198, LLR-1805): who it runs as
+#: and where its sign-in lives (HOME; systemd sets it from User=), the locale
+#: and time zone it formats output in, and where temporary files go. Nothing
+#: else: no knob of this service, no key of the stack .env.
+CHILD_ENV_PASSTHROUGH = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
+                         "TZ", "TMPDIR")
+
+
 def run_session(argv, cwd, timeout, env_overrides, stdin_input, bin_path=None):
     """Run ONE headless session and return ``(exit_code, output, timed_out)``.
 
@@ -1598,9 +1606,15 @@ def run_session(argv, cwd, timeout, env_overrides, stdin_input, bin_path=None):
     and the child's PATH is the service's fixed search path, not whatever this
     process inherited.
 
-    Implements: SR-019, LLR-002, LLR-004
+    And the child's environment is FIXED AND MINIMAL (SR-198, LLR-1805; HomeHub
+    WI-188): the names in CHILD_ENV_PASSTHROUGH from this process, its fixed
+    PATH, and the route's own overrides - never a copy of this process's
+    environment, which carried every key of the stack .env until each unit got
+    only its own, and which the tool has no business reading either way.
+
+    Implements: SR-019, SR-198, LLR-002, LLR-004, LLR-1805
     """
-    env = dict(os.environ)
+    env = {k: os.environ[k] for k in CHILD_ENV_PASSTHROUGH if k in os.environ}
     env["PATH"] = bin_path or DEFAULT_BIN_PATH
     env.update(env_overrides or {})
     kwargs = {}

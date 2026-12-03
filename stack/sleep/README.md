@@ -304,7 +304,7 @@ every message is this file's own words, with at most an allow-listed status word
 
    ```
    sudo systemd-run --wait --pipe --collect -p User=homehub-sleep \
-       -p EnvironmentFile=/opt/homehub/stack/.env -p StateDirectory=homehub-sleep \
+       -p EnvironmentFile=/etc/homehub-env/homehub-sleep.env -p StateDirectory=homehub-sleep \
        -p StateDirectoryMode=0700 \
        /usr/bin/python3 /opt/homehub/stack/sleep/sleep_feeder.py --retry-now
    ```

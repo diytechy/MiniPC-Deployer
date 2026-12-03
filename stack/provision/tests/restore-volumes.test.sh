@@ -33,8 +33,10 @@
 #       reports a PARTIAL volume instead of "not empty, not a fresh install"
 #   R14 technitium restores its ZONES and loses its auth.config - the archived
 #       admin password must never win over the one in .env (D4, 2026-08-29)
-#   R15 the SHIPPED DEFAULT_TABLE carries all nine sets; every other case passes
-#       an explicit table, so the default is the one thing they cannot prove
+#   R15 the SHIPPED DEFAULT_TABLE carries the eight non-Actual sets when
+#       FINANCE_SERVICE is unset (legacy default), and adds actual (nine sets)
+#       when FINANCE_SERVICE=actual, creating or reusing the external volume
+#       under the existing Compose project name
 #   R16 Finance-Auditor's snapshot uses its explicit profile for `create`, and
 #       never needs to start the profile-gated service to be restored
 #   R17 RustDesk's private and public key pair comes back via its profile
@@ -397,7 +399,8 @@ echo
 echo "== R15–R18: the BUILT-IN table restores all sets, including profile-gated services =="
 # Every other case passes an explicit table, so the shipped DEFAULT_TABLE is the
 # one thing they cannot prove. This runs the SUT with no table argument at all.
-rm -rf "$VOLROOT"/stack_*
+# First: the legacy default (no FINANCE_SERVICE line) — eight sets, no Actual.
+rm -rf "$VOLROOT"/stack_* "$VOLROOT"/customproj_* "$VOLROOT/.direct-log" "$VOLROOT/.compose-log" "$VOLROOT/.profile-log"
 : >"$TMP/result.log"
 media_dir="$TMP/media/MediaArr"
 mkdir -p "$media_dir"
@@ -405,21 +408,84 @@ rc="$(MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$STACK" HOMEHUB_R
       MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
       bash "$SUT" "$DRIVE" "$TMP/result.log" >"$TMP/sut.out" 2>&1; echo $?)"
 case "$(logline technitium)" in
-    ok\ *) pass "R15 the default table restored technitium with no table argument" ;;
+    ok\ *) pass "R15 the legacy default table restored technitium with no table argument" ;;
     *)     fail "R15 technitium: $(logline technitium)"; cat "$TMP/result.log" ;;
 esac
-for s_ in caddy tracker actual uptimekuma rustdesk; do
+for s_ in caddy tracker uptimekuma rustdesk; do
     case "$(logline "$s_")" in
         ok\ *) : ;;
-        *)     fail "R15 the default table lost $s_: $(logline "$s_")" ;;
+        *)     fail "R15 the legacy default table lost $s_: $(logline "$s_")" ;;
     esac
 done
+if [ -z "$(logline actual)" ] && [ ! -e "$VOLROOT/stack_actual_data" ]; then
+    pass "R15 the legacy default table omits actual when FINANCE_SERVICE is unset"
+else
+    fail "R15 legacy default unexpectedly touched actual: $(logline actual)"
+fi
 # The count is deliberately EXACT: the whole point of R15 is that the SHIPPED table
 # is what ran, so a set quietly dropped from it has to fail here rather than be
 # absorbed by a >= comparison.
+[ "$(grep -c '^ok ' "$TMP/result.log")" = 8 ] \
+    && pass "R15 all eight sets in the legacy default table restored" \
+    || fail "R15 legacy default table restored $(grep -c '^ok ' "$TMP/result.log") of 8"
+
+# Second: explicit FINANCE_SERVICE=actual with a custom Compose project name —
+# all nine sets restore, and Actual creates (and later reuses) the external
+# volume <project>_actual_data directly with Compose labels (never compose create).
+stack_actual="$TMP/stack-actual"
+mkdir -p "$stack_actual"
+printf 'FINANCE_SERVICE=actual\nSURE_ENABLED=false\nCOMPOSE_PROJECT_NAME=customproj\n' >"$stack_actual/.env"
+rm -rf "$VOLROOT"/stack_* "$VOLROOT"/customproj_* "$VOLROOT/.direct-log" "$VOLROOT/.compose-log" "$VOLROOT/.profile-log"
+: >"$TMP/result.log"
+rc="$(MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$stack_actual" \
+      RESTORE_SH="$STACK/backup/restore.sh" COMMON_SH="$STACK/backup/common.sh" \
+      HOMEHUB_RESTORE_FAILDIR="$FAILDIR" MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+      bash "$SUT" "$DRIVE" "$TMP/result.log" >"$TMP/sut.out" 2>&1; echo $?)"
 [ "$(grep -c '^ok ' "$TMP/result.log")" = 9 ] \
-    && pass "R15 all nine sets in the default table restored" \
-    || fail "R15 default table restored $(grep -c '^ok ' "$TMP/result.log") of 9"
+    && pass "R15b explicit FINANCE_SERVICE=actual restored all nine sets" \
+    || fail "R15b explicit actual restored $(grep -c '^ok ' "$TMP/result.log") of 9 ($(logline actual))"
+if [ "$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null)" = "budget-db" ] \
+   && grep -qx 'actual_data:customproj' "$VOLROOT/.direct-log" 2>/dev/null \
+   && ! grep -qx 'actual' "$VOLROOT/.compose-log" 2>/dev/null; then
+    pass "R15b explicit actual created labeled external volume under COMPOSE_PROJECT_NAME without compose create"
+else
+    fail "R15b external actual volume creation wrong: log=$(logline actual) direct=$(cat "$VOLROOT/.direct-log" 2>/dev/null)"
+fi
+# Reuse an already-existing EMPTY external volume (even without Compose labels).
+rm -rf "$VOLROOT/customproj_actual_data" "$VOLROOT/.direct-log" "$VOLROOT/.compose-log"
+mkdir -p "$VOLROOT/customproj_actual_data"
+: >"$TMP/result.log"
+MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$stack_actual" \
+    RESTORE_SH="$STACK/backup/restore.sh" COMMON_SH="$STACK/backup/common.sh" \
+    HOMEHUB_RESTORE_FAILDIR="$FAILDIR" MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+    bash "$SUT" "$DRIVE" "$TMP/result.log" 'actual:actual_data:actual' >"$TMP/sut.out" 2>&1
+if [ "$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null)" = "budget-db" ] \
+   && [ ! -s "$VOLROOT/.direct-log" ] && [ ! -s "$VOLROOT/.compose-log" ]; then
+    pass "R15b restore reuses an existing empty external volume under COMPOSE_PROJECT_NAME"
+else
+    fail "R15b reuse of empty external volume failed: $(logline actual)"
+fi
+# Reuse/skip an already-existing NON-EMPTY external volume without overwriting.
+printf 'live-budget-do-not-overwrite' >"$VOLROOT/customproj_actual_data/budget.sqlite"
+: >"$TMP/result.log"
+MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$stack_actual" \
+    RESTORE_SH="$STACK/backup/restore.sh" COMMON_SH="$STACK/backup/common.sh" \
+    HOMEHUB_RESTORE_FAILDIR="$FAILDIR" MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+    bash "$SUT" "$DRIVE" "$TMP/result.log" 'actual:actual_data:actual' >"$TMP/sut.out" 2>&1
+if [ "$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null)" = "live-budget-do-not-overwrite" ] \
+   && grep -q '^skip actual .*already existed and is not empty' "$TMP/result.log" \
+   && [ ! -s "$VOLROOT/.direct-log" ]; then
+    pass "R15b restore leaves an existing non-empty external volume untouched"
+else
+    fail "R15b existing non-empty external volume was not protected: $(logline actual)"
+fi
+
+# Re-run legacy default so R16–R18 check the log from the full default pass cleanly.
+rm -rf "$VOLROOT"/stack_* "$VOLROOT"/customproj_* "$VOLROOT/.direct-log" "$VOLROOT/.compose-log" "$VOLROOT/.profile-log"
+: >"$TMP/result.log"
+MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$STACK" HOMEHUB_RESTORE_FAILDIR="$FAILDIR" \
+    MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+    bash "$SUT" "$DRIVE" "$TMP/result.log" >"$TMP/sut.out" 2>&1
 case "$(logline finance)" in
     ok\ *) pass "R16 the default table restored finance_snapshots" ;;
     *)     fail "R16 finance: $(logline finance)"; cat "$TMP/result.log" ;;

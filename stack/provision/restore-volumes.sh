@@ -254,7 +254,11 @@ for entry in $TABLE; do
     # on every fresh install, silently, forever. That is the C22 shape exactly,
     # and it is the finding this whole file exists to not repeat.
     # (Adversarial review, 2026-08-29.)
-    if vol_exists "$vol"; then pre_existed=1; else pre_existed=0; fi
+    lookup_vol="$vol"
+    if [ "$svc" = actual ]; then
+        lookup_vol="$(bash "$HERE/finance-service.sh" volume-name --env "$STACK_DIR/.env" --stack-dir "$STACK_DIR")"
+    fi
+    if vol_exists "$lookup_vol" || { [ "$lookup_vol" != "$vol" ] && vol_exists "$vol"; }; then pre_existed=1; else pre_existed=0; fi
 
     # `create` normally gives the volume its Compose name and labels. The
     # MediaArr fallback applies those directly if the data bind is unavailable.
@@ -271,7 +275,10 @@ for entry in $TABLE; do
         printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
         continue
     fi
-    vmp="$(volume_mountpoint "$vol")" || vmp=""
+    vmp="$(volume_mountpoint "$lookup_vol")" || vmp=""
+    if [ -z "$vmp" ] && [ "$lookup_vol" != "$vol" ]; then
+        vmp="$(volume_mountpoint "$vol")" || vmp=""
+    fi
     if [ -z "$vmp" ] || [ ! -d "$vmp" ]; then
         printf 'skip %s volume %s has no mountpoint\n' "$set_name" "$vol" >>"$LOG"
         continue

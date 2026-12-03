@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-03 - WI-311: the hub's OtterTube video library is retired (HomeHub A77), on `claude_online-mpd-b`. Not deployed.**
+- **Settled first:** the knob discrepancy. HomeHub's tracked `config.homehub.psd1` has carried `OTTERTUBE_ENABLED='true'` and `OTTERTUBE_SITE_ENABLED='true'` since 2026-10-26; the update-channel plan's "no `OTTERTUBE_*` key" line was written before that delivery. The HomeHub half (library knob `'false'`, the list removed, line 88 retired) is a patch for a HomeHub session.
+- **Here:** SR-113..116 carry a dated "retired on the household hub" note and SR-117 and SR-126 a dated amendment; the mechanism stays, off by default (the template already ships `OTTERTUBE_ENABLED=false`). `stack/ottertube/README.md` gains "Retiring the library" (disable, remove the scratch copies, check the update channel). SN-051 is Accepted: retiring it is the Owner's act.
+- **Verified:** `tests/test_ottertube.py` and `tests/test_ottertube_updates.py` 132 passed, 5 skipped; `validate_config.py` and the process steps (registry-integrity, derived-stage, privacy, doc-navigability and ten others) pass.
+- **Not done here:** removing the scratch copies on the hub; checking `update.json` from the dev PC; OtterTube on the dev PC with the library gone (its catalogue falls back to the last good copy on an HTTP error, so the dev PC's catalogue URL should be cleared).
+
 **2026-12-01 — Door video configuration on `door-mse-2026-12-01`. Stage `DevStg-Reqs`, LLR-1790 and TC-2300..2301 Drafted.**
 - **Built:** firstboot validates the two Door picture settings and renders them into `kiosk.env`. The shipped source is `broker`. The paired site inventory includes the new OfficeWallNaglight video player (WSN-134). HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md` records the plan.
 - **Verified:** full Python 3.12 suite on Windows passed 7,778, failed 8 and skipped 303. The Door settings and paired inventory passed. The eight failures cover the unchanged camera Caddy rules (two), hub monitoring's `HOMEHUB_AI_LEDGER` example, Codex gauge parity, Windows metrics path separators, MyAir retry counting and the MediaArr and Frigate permissions doubles (two). Firstboot syntax and configuration validation passed.

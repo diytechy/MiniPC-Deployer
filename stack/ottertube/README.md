@@ -17,6 +17,15 @@ the mechanism. The same site also carries OtterTube's **update channel**: the
 signed manifest and the portable exe the desktop app updates itself from
 (`updates/`, below). Default **off**.
 
+> **Retired on the household hub, 2026-12-03.** The Owner retired the hub's
+> video library (HomeHub open-items A77): HomeHub's tracked config now sets
+> `OTTERTUBE_SITE_ENABLED=true` and `OTTERTUBE_ENABLED=false`, so the site, the
+> landing page and the update channel stay, and the download timer, the media
+> server and the image bake are off. The mechanism below stays in this repo,
+> off by default, and SR-113..117 carry the dated note. On a hub that ran the
+> library, follow **Retiring the library** below once; nothing here removes the
+> scratch copies by itself.
+
 ## Two knobs (SR-126)
 
 | Knob | Switches | Readers |
@@ -182,6 +191,26 @@ homehub-ottertube-download.timer homehub-ottertube-media.service` and
 `OTTERTUBE_ENABLED=false`, recreate Caddy. The downloads stay on scratch until
 `sudo rm -rf /srv/scratch/ottertube/{lib,catalog,work,logs}` (data this feature
 made).
+
+**Retiring the library** (the household hub, 2026-12-03, HomeHub A77) is the
+rollback above, made permanent: set `OTTERTUBE_SITE_ENABLED=true` first, then
+`OTTERTUBE_ENABLED=false` in the stack `.env` and in HomeHub's tracked config
+(firstboot 6j then disables the timer and the media server on every boot, so a
+reimage does not bring them back), recreate Caddy, and remove the data this
+feature made:
+
+```bash
+sudo systemctl disable --now homehub-ottertube-download.timer homehub-ottertube-media.service
+sudo rm -rf /srv/scratch/ottertube/{lib,catalog,work,logs}
+sudo rm -f /opt/homehub/stack/ottertube/config/list.json
+curl -s -o /dev/null -w '%{http_code}\n' https://ottertube.<domain>/ottertube/update.json   # 200 (or 404 if none is published)
+```
+
+The catalogue and media routes then answer 502 (no media server); the web
+build, the landing page and the update channel keep serving. An OtterTube that
+still points at the hub's catalogue falls back to its last good copy on the
+HTTP error (OtterTube `app/src/catalog/store.ts`), whose videos then fail, so
+clear the catalogue URL on each client.
 
 **Rollback of everything**: as above, then `OTTERTUBE_SITE_ENABLED=false`,
 recreate Caddy (the block answers 404), re-run the DNS provisioning (the

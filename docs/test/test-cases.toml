@@ -9518,3 +9518,23 @@ parameters = "failures={0..7, very many}; window={inside, after}; outcomes={fail
 expected = """After the window the beat runs 5, 5, 10, 20, 40, 60, 60 and never exceeds 60; inside it is 1 s whatever the failures; a success resets the spacing to 5 s; only the start paths use the backed-off beat; a node younger than the settle is slept on for the remainder before the open, by start and by ensure_off, with OFF still before ON; a settled or absent node is opened at once; relay back at 7 s plus settle plus attack stays under 10 s."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2387]
+verifies = ["SR-029", "LLR-1861"]
+level = "Unit"
+method = "make -C stack/autoinstall/wall/aec check (aec_policy_test.c test_microphone_watchdog)"
+tier = "Smoke"
+parameters = "gap={blocks every 5 ms for 10 s, waits every 250 ms up to 4.75 s, 5 s}; stalls={one then a block, three in a row}; rearm={after a stall}; status={stalled, flowing}"
+expected = """A new capture and a steady run of blocks are flowing with no stall; a 4.75 s gap answers none; a 5 s gap answers reopen once and the next wait none; the first block after it ends the episode once and resets the run; three stalls with no block between answer reopen, reopen, exit; a filter re-arm leaves stalled in place; the status block carries capture stalled with the session count, then flowing."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2388]
+verifies = ["SR-082", "LLR-1860"]
+level = "Unit"
+method = "pytest tests/test_wall_audio_readers_resume.py (the unit and firstboot as text; the real script against recording stand-ins for systemctl, udevadm and sleep)"
+tier = "Smoke"
+parameters = "running={spdif, aec and amp-trigger; none; line-in with a failing restart}; settle={0,10,31,abc,empty}"
+expected = """The unit is a re-runnable oneshot wanted by and after all four sleep targets and after wall-audio-resume, and reads no wall.env; the script only try-restarts, never names the amplifier detector, the call legs or the recorder, and its list equals every other capture-holding unit in the payload; udev settles, then the settle, then one try-restart of exactly the running listed units with one journal line; nothing running restarts nothing; a failed restart exits 1 with a warning; the settle is 0 to 30 s and 3 s otherwise; firstboot installs the script and unit and enables it through enable_unit."""
+automated = "Yes"
+status = "Drafted"

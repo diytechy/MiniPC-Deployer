@@ -58,6 +58,7 @@ truth for what each id means.
 | 2026-11-29 | Park dark backlights across suspend and journal the restored level (branch `resume-backlight-floor-2026-11-29`; SR-184). | LLR-1780..1789; TC-2290..2299 (used: LLR-1780..1782, TC-2290..2293) |
 
 | 2026-12-01 | Door view plays the hub's H.264, panel image half (HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md`, OfficeWallNaglight WSN-134) | LLR-1790; TC-2300..2301 (used: all; SR-017 covers the kiosk configuration) |
-| 2026-12-03 | Kids kiosk: hub-pushed OtterTube builds over SSH and a reinstall from an install-image partition (HomeHub WI-310, open-items A80; branch `claude_online-mpd-b`). Starts above agent A's range (SR-198..207, LLR-1800..1849, TC-2310..2379) | SR-208..209; LLR-1850..1859; TC-2380..2389 (used: SR-208..209, LLR-1850..1859, TC-2380..2386; LLR-1857 and TC-2384 by WI-221 M1..M3, LLR-1858..1859 and TC-2385..2386 by WI-183) |
+| 2026-12-03 | Kids kiosk: hub-pushed OtterTube builds over SSH and a reinstall from an install-image partition (HomeHub WI-310, open-items A80; branch `claude_online-mpd-b`). Starts above agent A's range (SR-198..207, LLR-1800..1849, TC-2310..2379) | SR-208..209; LLR-1850..1859; TC-2380..2389 (used: SR-208..209, LLR-1850..1859, TC-2380..2388; LLR-1857 and TC-2384 by WI-221 M1..M3, LLR-1858..1859 and TC-2385..2386 by WI-183, TC-2387..2388 by WI-220) |
+| 2026-12-03 | Branch `claude_online-mpd-b`, continued: audio readers after resume (HomeHub WI-220) and the items after it; the first range's LLR block was full | LLR-1860..1869; TC-2390..2399 (used: LLR-1860..1861 by WI-220) |
 
 The plan is HomeHub `docs/archive/2026-10-23/IMPLEMENTATION_PLAN_2026-10-22.md`.

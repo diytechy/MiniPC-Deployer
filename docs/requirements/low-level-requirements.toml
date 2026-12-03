@@ -4680,3 +4680,17 @@ title = "Start backoff after the fast window, and a settle before an open"
 detail = """retry_beat(now, started_at, failures) returns ACTUATOR_FAST_RETRY_SECONDS (1 s) inside ACTUATOR_FAST_RETRY_WINDOW (15 s) whatever the failures, and afterwards ACTUATOR_RETRY_SECONDS (5 s) doubled once per consecutive failed start beyond the first, capped at ACTUATOR_BACKOFF_CAP_SECONDS (60 s). The detector loop counts failed starts (the attack start and the unexpected-stop restart) and resets the count on any successful start; those two paths wait start_beat, while the OFF reconcile and the sleep machine keep the unbacked beat. Lcus2Relay.start and ensure_off first stat the device node and, when its change time is younger than RELAY_SETTLE_SECONDS (WALL_AMP_RELAY_SETTLE_SECONDS, default 0.5, 0..5), sleep the remainder before opening; an absent node waits for nothing and the open fails as before."""
 test_refs = "TC-2386"
 status = "Drafted"
+
+[design.LLR-1860]
+sr_refs = ["SR-082"]
+title = "After every resume, the running audio readers are restarted once"
+detail = """wall-audio-readers-resume.service is a oneshot without RemainAfterExit, wanted by and ordered after the suspend, hibernate, hybrid-sleep and suspend-then-hibernate targets, and ordered after sound.target and wall-audio-resume.service (which decides which legs run). Its script runs udevadm settle --timeout=10, sleeps WALL_AUDIO_RESUME_SETTLE_SECONDS (0..30, default 3; anything else is 3 with a journal line; set by a drop-in, never from wall.env), asks systemctl is-active of each listed reader, and passes the running ones to one systemctl try-restart, logging one line that names them, or that none ran; a failed restart exits 1. The list is every unit that runs wall-alsaloop-guard.py, panel-bus-visualizer.py or wall-audio-aec, so the canceller's PartOf mic legs and its restore unit follow it; wall-amp-trigger (owned by wall-sleep.sh across a suspend), wall-bt-call and wall-meeting-recorder are left out. wall-firstboot.sh installs the script beside the other audio helpers and the unit with the audio units, and enables it through enable_unit in every audio mode."""
+test_refs = "TC-2388"
+status = "Drafted"
+
+[design.LLR-1861]
+sr_refs = ["SR-029"]
+title = "The echo canceller's microphone read is bounded by a stall watchdog"
+detail = """wall-audio-aec waits for each microphone block with snd_pcm_wait(250 ms) before snd_pcm_readi, so a stop is seen within a quarter second. A timeout is handed to aec_policy_mic_wait in the pure core: under AEC_MIC_STALL_MS (5000, the capture watchdog's figure) since the last block it answers none; at the bound it sets capture_state stalled, counts the stall, restarts its clock (one verdict per window) and answers reopen, or exit on the AEC_MIC_STALL_EXIT_COUNT-th (3) stall with no block between. On reopen the shell journals one line and restarts the capture pair through the xrun path's restart_capture_pair / restart_capture (a stall is not counted as an xrun); on exit, or a failed restart, it journals and exits 1 so Restart=always takes over. aec_policy_mic_frame, called for every whole block, sets flowing and clears the run, returning true once per episode so the recovery is journalled once. The status block gains capture (flowing or stalled) and capture_stalls_this_session, schema 1, and is enqueued at once on a stall because no block means no periodic publication. A filter re-arm does not touch the watchdog."""
+test_refs = "TC-2387"
+status = "Drafted"

@@ -1860,7 +1860,7 @@ fi
 # wall_capture.py is the same arrangement for the amplifier detector and the
 # merged-bus visualizer, which both import it (the capture stall watchdog,
 # 2026-11-25): without it neither daemon starts.
-for _f in panel-volume-request.py panel-volume-keys.py panel-amp-trigger.py wall-alsaloop-guard.py wall-usb-hub-reset.py wall_audio_state.py wall-bt-call.py panel-bus-visualizer.py wall_capture.py; do
+for _f in panel-volume-request.py panel-volume-keys.py panel-amp-trigger.py wall-alsaloop-guard.py wall-usb-hub-reset.py wall_audio_state.py wall-bt-call.py panel-bus-visualizer.py wall_capture.py wall-audio-readers-resume.sh; do
     if [ -f "$PAYLOAD/$_f" ]; then
         install -m 0755 "$PAYLOAD/$_f" "/usr/local/lib/wall-panel/$_f"
     else
@@ -1945,9 +1945,23 @@ if ! id -u wall-volkeys >/dev/null 2>&1; then
         --shell /usr/sbin/nologin wall-volkeys
 fi
 
-for _u in wall-volume-request.socket wall-volume-request@.service wall-line-in.service wall-volume-keys.service wall-kiosk-loop.service wall-amp-trigger.service          wall-usb-hub-reset@.service          wall-spdif-in.service wall-bus-speaker.service wall-speaker-out.service           wall-bus-headset.service wall-bus-bt-headset.service wall-bus-builtin.service wall-headset-present.service           wall-audio-state.service wall-audio-resume.service           wall-audio-apply.service wall-audio-apply.path           wall-mic-rear.service wall-bt-call.service           wall-bus-visualizer.service; do
+for _u in wall-volume-request.socket wall-volume-request@.service wall-line-in.service wall-volume-keys.service wall-kiosk-loop.service wall-amp-trigger.service          wall-usb-hub-reset@.service          wall-spdif-in.service wall-bus-speaker.service wall-speaker-out.service           wall-bus-headset.service wall-bus-bt-headset.service wall-bus-builtin.service wall-headset-present.service           wall-audio-state.service wall-audio-resume.service wall-audio-readers-resume.service           wall-audio-apply.service wall-audio-apply.path           wall-mic-rear.service wall-bt-call.service           wall-bus-visualizer.service; do
     [ -f "$PAYLOAD/$_u" ] && install -m 0644 "$PAYLOAD/$_u" "/etc/systemd/system/$_u"
 done
+
+# SR-082: after every resume, restart the audio readers that are running, once
+# the USB adapters have come back (2026-11-25: three readers hung around one
+# resume). Enabled in every mode, because it only try-restarts what already
+# runs: in trigger mode that is the kiosk loop and the line-in leg. `enable`
+# without --now: it is wanted by the sleep targets and has nothing to do at
+# boot. wall-amp-trigger is not one of its units; wall-sleep.sh owns it.
+if [ -f /etc/systemd/system/wall-audio-readers-resume.service ] &&
+   [ -x /usr/local/lib/wall-panel/wall-audio-readers-resume.sh ]; then
+    enable_unit "SR-082: audio readers are restarted after every resume (wall-audio-readers-resume)" \
+        wall-audio-readers-resume.service || :
+else
+    warn "audio: wall-audio-readers-resume is not installed; nothing restarts the audio readers after a resume."
+fi
 
 # SR-041: the merged-bus visualizer. ENABLED, unlike the two switch legs, and
 # the difference is deliberate: the legs must not start audio in a position the

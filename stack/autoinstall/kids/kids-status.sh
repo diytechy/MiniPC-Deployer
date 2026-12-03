@@ -14,9 +14,11 @@
 #            2 usage
 #
 # The PIN record is OtterTube's own (desktop/src/main/parent-auth.ts):
-# ~/.config/ottertube/parent-auth.json, whose `pin` is an object once a parent
-# has enrolled and null before. Only the record's presence is read; the hash
-# is never printed.
+# ~/.config/ottertube/parent-auth.json, validated against sanitizeAuthRecord's
+# exact schema and KDF bounds (version 1, finite failures/lockedUntil, scrypt
+# with power-of-two N in 2^10..2^20, r in 1..16, p in 1..4, 16-byte base64 salt,
+# 32-byte base64 hash). Only the verdict is reported; the record is never
+# printed.
 set -u
 
 ROOT=${KIDS_ROOT:-}
@@ -26,8 +28,50 @@ home=$(getent passwd "$KIOSK_USER" | cut -d: -f6)
 dir="$ROOT$home/.config/ottertube"
 
 pin_set() {
-    [ -n "$home" ] && [ -r "$dir/parent-auth.json" ] \
-        && jq -e '(.pin | type) == "object"' "$dir/parent-auth.json" >/dev/null 2>&1
+    [ -n "$home" ] && [ -r "$dir/parent-auth.json" ] || return 1
+    python3 - "$dir/parent-auth.json" <<'PY' >/dev/null 2>&1
+import json, math, re, sys
+
+B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+VALID_N = {1 << k for k in range(10, 21)}
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+def is_int(v):
+    return is_num(v) and v == int(v)
+
+def is_b64_bytes(s, nbytes):
+    return isinstance(s, str) and bool(B64_RE.fullmatch(s)) and ((len(s.rstrip("=")) * 3) // 4) == nbytes
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        o = json.load(fh)
+except Exception:
+    sys.exit(1)
+
+if not isinstance(o, dict):
+    sys.exit(1)
+if not is_num(o.get("version")) or o["version"] != 1:
+    sys.exit(1)
+f = o.get("failures")
+if not is_int(f) or f < 0 or f > 1_000_000:
+    sys.exit(1)
+lu = o.get("lockedUntil")
+if not is_num(lu) or lu < 0:
+    sys.exit(1)
+p = o.get("pin")
+if not isinstance(p, dict) or p.get("algo") != "scrypt":
+    sys.exit(1)
+N, r, par = p.get("N"), p.get("r"), p.get("p")
+if not (is_int(N) and int(N) in VALID_N):
+    sys.exit(1)
+if not (is_int(r) and 1 <= r <= 16 and is_int(par) and 1 <= par <= 4):
+    sys.exit(1)
+if not (is_b64_bytes(p.get("salt"), 16) and is_b64_bytes(p.get("hash"), 32)):
+    sys.exit(1)
+sys.exit(0)
+PY
 }
 
 case "${1:-}" in

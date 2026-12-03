@@ -135,14 +135,43 @@ check "no PIN: kids-status exits 1" 1 "$rc"
 grep -q '^parent PIN: *NOT SET' <<< "$out" && ok "no PIN: kids-status says NOT SET" || bad "kids-status: $out"
 grep -q '^YouTube player: *contained$' <<< "$out" && grep -q '^controls profile: *touch$' <<< "$out" \
     && ok "kids-status reports the two keys the image owns" || bad "kids-status keys: $out"
-echo '{"version":1,"pin":null,"failures":0,"lockedUntil":0}' > "$(dirname "$CFG")/parent-auth.json"
+AUTH="$(dirname "$CFG")/parent-auth.json"
+VALID_SALT="MTIzNDU2Nzg5MDEyMzQ1Ng=="
+VALID_HASH="MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+echo '{"version":1,"pin":null,"failures":0,"lockedUntil":0}' > "$AUTH"
 bash "$KIDS/kids-status.sh" --pin; check "a record with pin null: not set" 1 "$?"
-echo '{"version":1,"pin":{"algo":"scrypt","salt":"AA==","hash":"AA==","N":16384,"r":8,"p":1},"failures":0,"lockedUntil":0}' \
-    > "$(dirname "$CFG")/parent-auth.json"
+
+# M7: malformed records OtterTube's sanitizeAuthRecord rejects must report NOT SET
+# and never print the record.
+for bad_case in \
+    "empty pin object|{\"version\":1,\"pin\":{},\"failures\":0,\"lockedUntil\":0}" \
+    "short salt and hash|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"AA==\",\"hash\":\"AA==\",\"N\":16384,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "wrong version|{\"version\":2,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "wrong algo|{\"version\":1,\"pin\":{\"algo\":\"sha256\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "non-power-of-two N|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":10000,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "out-of-range N|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":512,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "out-of-range r|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":17,\"p\":1},\"failures\":0,\"lockedUntil\":0}" \
+    "out-of-range p|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":8,\"p\":5},\"failures\":0,\"lockedUntil\":0}" \
+    "negative failures|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":8,\"p\":1},\"failures\":-1,\"lockedUntil\":0}" \
+    "negative lockedUntil|{\"version\":1,\"pin\":{\"algo\":\"scrypt\",\"salt\":\"$VALID_SALT\",\"hash\":\"$VALID_HASH\",\"N\":32768,\"r\":8,\"p\":1},\"failures\":0,\"lockedUntil\":-1}" \
+    "corrupt JSON|not-json"; do
+    label="${bad_case%%|*}"
+    payload="${bad_case#*|}"
+    printf '%s\n' "$payload" > "$AUTH"
+    out=$(bash "$KIDS/kids-status.sh"); rc=$?
+    check "M7 malformed ($label): kids-status exits 1" 1 "$rc"
+    grep -q '^parent PIN: *NOT SET' <<< "$out" && ok "M7 malformed ($label): says NOT SET" || bad "M7 malformed ($label): $out"
+    ! grep -qF "$VALID_SALT" <<< "$out" && ! grep -qF "$VALID_HASH" <<< "$out" && ! grep -q 'scrypt' <<< "$out" \
+        && ok "M7 malformed ($label): never prints record" || bad "M7 malformed ($label): leaked record: $out"
+done
+
+printf '{"version":1,"pin":{"algo":"scrypt","salt":"%s","hash":"%s","N":32768,"r":8,"p":1},"failures":0,"lockedUntil":0}\n' \
+    "$VALID_SALT" "$VALID_HASH" > "$AUTH"
 out=$(bash "$KIDS/kids-status.sh"); rc=$?
-check "a PIN record: kids-status exits 0" 0 "$rc"
-grep -q '^parent PIN: *set$' <<< "$out" && ok "a PIN record: kids-status says set" || bad "kids-status: $out"
-grep -q 'AA==' <<< "$out" && bad "kids-status printed the record" || ok "kids-status never prints the record"
+check "a valid PIN record: kids-status exits 0" 0 "$rc"
+grep -q '^parent PIN: *set$' <<< "$out" && ok "a valid PIN record: kids-status says set" || bad "kids-status: $out"
+! grep -qF "$VALID_SALT" <<< "$out" && ! grep -qF "$VALID_HASH" <<< "$out" && ! grep -q 'scrypt' <<< "$out" \
+    && ok "kids-status never prints the record" || bad "kids-status printed the record: $out"
 firstboot
 grep -q 'parent PIN: set' "$W/fb.log" && ! grep -q 'NO PARENT PIN' "$W/fb.log" && ok "a PIN set: firstboot does not warn" || bad "firstboot with a PIN: $(grep -i pin "$W/fb.log")"
 

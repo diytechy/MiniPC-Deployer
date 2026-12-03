@@ -9604,8 +9604,8 @@ verifies = ["SR-138", "SR-139", "LLR-1415", "LLR-1416", "LLR-1417", "LLR-1857"]
 level = "Shell integration"
 method = "Run stack/autoinstall/kids/tests/kids-firstboot.test.sh as an ordinary user: the real kids-firstboot.sh against a scratch tree (KIDS_ROOT), the rendered login shell started on a Python pty."
 tier = "Full"
-parameters = "config.json={absent;OtterTube's with a parent's keys;not JSON}; catalogue={set;unset}; terminal={its own;another}; signal={SIGINT;SIGQUIT;SIGTSTP;their keys}; parent-auth={absent;pin null;pin record}"
-expected = """The contained player and touch controls are set in a fresh and an existing config.json, every other key and a parent's catalogue kept, kiosk-owned 0600, no temp file left; a non-JSON file is left and reported; the login shell starts the session only on its own terminal, the interrupt key is undefined, the three signals and their keys leave the session running and nothing typed reaches a shell; the profile.d hook is gone; with no PIN firstboot warns and kids-status says NOT SET (exit 1); with a PIN record it says set (exit 0) and never prints the record."""
+parameters = "config.json={absent;OtterTube's with a parent's keys;not JSON}; catalogue={set;unset}; terminal={its own;another}; signal={SIGINT;SIGQUIT;SIGTSTP;their keys}; parent-auth={absent;pin null;malformed records;valid scrypt PIN record}"
+expected = """The contained player and touch controls are set in a fresh and an existing config.json, every other key and a parent's catalogue kept, kiosk-owned 0600, no temp file left; a non-JSON file is left and reported; the login shell starts the session only on its own terminal, the interrupt key is undefined, the three signals and their keys leave the session running and nothing typed reaches a shell; the profile.d hook is gone; with no PIN or any malformed parent-auth record firstboot warns and kids-status says NOT SET (exit 1); with a valid scrypt PIN record it says set (exit 0) and never prints the record."""
 automated = "Yes"
 status = "Drafted"
 

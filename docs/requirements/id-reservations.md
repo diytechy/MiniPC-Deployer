@@ -59,5 +59,7 @@ truth for what each id means.
 
 | 2026-12-01 | Door view plays the hub's H.264, panel image half (HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md`, OfficeWallNaglight WSN-134) | LLR-1790; TC-2300..2301 (used: all; SR-017 covers the kiosk configuration) |
 | 2026-12-03 | Cloud build agent A, branch `claude_online-mpd-a` (HomeHub WI-073, WI-176, WI-068, WI-188, WI-214, WI-289, WI-222) | SN-058..059; SR-198..207; LLR-1800..1849; TC-2310..2379; IF-094..097 (used: LLR-1800, TC-2310 for WI-073; LLR-1801..1802, TC-2311..2312 for WI-176; LLR-1803, TC-2313..2315 for WI-068; SR-198, LLR-1804..1805, TC-2316..2320 for WI-188; LLR-1806, TC-2321..2322 for WI-214; LLR-1807, TC-2323..2324 for WI-289) |
+| 2026-12-03 | Kids kiosk: hub-pushed OtterTube builds over SSH and a reinstall from an install-image partition (HomeHub WI-310, open-items A80; branch `claude_online-mpd-b`). Starts above agent A's range (SR-198..207, LLR-1800..1849, TC-2310..2379) | SR-208..209; LLR-1850..1859; TC-2380..2389 (used: SR-208..209, LLR-1850..1859, TC-2380..2389; LLR-1857 and TC-2384 by WI-221 M1..M3, LLR-1858..1859 and TC-2385..2386 by WI-183, TC-2387..2388 by WI-220, TC-2389 by WI-072) |
+| 2026-12-03 | Branch `claude_online-mpd-b`, continued: audio readers after resume (HomeHub WI-220) and the items after it; the first range's LLR block was full | LLR-1860..1869; TC-2390..2399 (used: LLR-1860..1861 by WI-220, LLR-1862 and TC-2390 by WI-304) |
 
 The plan is HomeHub `docs/archive/2026-10-23/IMPLEMENTATION_PLAN_2026-10-22.md`.

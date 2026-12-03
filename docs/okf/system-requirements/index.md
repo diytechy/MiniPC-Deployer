@@ -188,3 +188,5 @@ resource: "generated"
 | [SR-196](SR-196.md) | Root's wake check accepts the follow rule's two sources (localPresence, devpcDisplay) |
 | [SR-197](SR-197.md) | AI-usage feeder: the Antigravity source (agy run by its own collector unit; two pools, fo… |
 | [SR-198](SR-198.md) | Each hub unit loads only the stack .env keys its program reads, and the AI tools inherit … |
+| [SR-208](SR-208.md) | The hub pushes a signed OtterTube build to the kids kiosk, and only that build installs |
+| [SR-209](SR-209.md) | The kids kiosk reinstalls itself from an install-image partition that survives the reinst… |

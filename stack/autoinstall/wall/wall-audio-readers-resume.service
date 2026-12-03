@@ -1,0 +1,35 @@
+# wall-audio-readers-resume.service — restart the running audio readers after
+# every resume, once the USB adapters have come back (2026-11-25: three readers
+# hung around one resume; the S/PDIF alsaloop was relaunched a second after it
+# and spun for hours).
+#
+# Modelled on wall-audio-resume.service, and ordered AFTER it: that unit
+# decides which legs run, this one only re-opens the devices under the legs
+# that already do. No RemainAfterExit, so every resume runs it again. Wanted by
+# the sleep targets and ordered after them, which is systemd's "on resume".
+#
+# wall-amp-trigger is not in its list: wall-sleep.sh owns that unit across a
+# suspend, with a verified relay OFF. The list and the reasons are in the
+# script.
+#
+# Implements: SR-082, LLR-1860
+
+[Unit]
+Description=Wall panel: restart the running audio readers after resume
+Documentation=file:///opt/wall-panel/docs/design/audio-routing-2026-09-13.md
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+After=sound.target wall-audio-resume.service
+
+[Service]
+Type=oneshot
+# The settle wait is the script's default (3 s). wall.env is NOT read here: it
+# holds secrets this unit has no use for. Override with a drop-in setting
+# Environment=WALL_AUDIO_RESUME_SETTLE_SECONDS=N if the adapters need longer.
+ExecStart=/usr/local/lib/wall-panel/wall-audio-readers-resume.sh
+TimeoutStartSec=90
+SyslogIdentifier=wall-audio-readers-resume
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

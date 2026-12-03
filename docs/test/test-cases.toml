@@ -6284,7 +6284,7 @@ level = "Container"
 method = "Run vmtest/test-kids-session.sh (section TC-1623)."
 tier = "Smoke"
 parameters = "kids.env={touch output, app, catalogue}; config.json={absent,present}"
-expected = """kids-firstboot.sh exits 0 and writes its marker; kiosk.env is 0644 with the touch output; config.json carries the catalogue, owned by kiosk, 0600; the tty1 autologin drop-in names kiosk; a re-run leaves an existing config.json unchanged."""
+expected = """kids-firstboot.sh exits 0 and writes its marker; kiosk.env is 0644 with the touch output; config.json carries the catalogue, the contained player and touch controls, owned by kiosk, 0600; the tty1 autologin drop-in names kiosk; a re-run leaves an existing config.json unchanged."""
 automated = "Yes"
 status = "Drafted"
 
@@ -9556,5 +9556,115 @@ method = """Read the finance-auditor service from the committed compose template
 tier = "Smoke"
 parameters = "template literals"
 expected = """depends_on is exactly sure-web optional service_healthy plus tracker required service_healthy; no ACTUAL_URL, ACTUAL_SYNC_ID or ACTUAL_PASSWORD setting and no Actual volume; DATA_SOURCE defaults to sure in compose and .env.example."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2380]
+verifies = ["SR-208", "LLR-1850", "LLR-1851", "LLR-1852"]
+level = "Shell integration"
+method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2380 section) as an ordinary user; a copy of sleep(1) plays OtterTube under a stand-in app loop."
+tier = "Full"
+parameters = "key={unset;other;configured}; manifest={good;edited;dirty}; tarball={altered;entry outside app/;sandbox 0755}; session={running;absent}; verb={install;status;rollback}"
+expected = """Each refusal exits 2 with the running build unchanged and nothing outside app/ written; a good build exits 0, reports 'running <version> <commit7>' and is the process running; the previous build is kept as app.old; rollback restores it; with no app loop the install exits 3 and stays installed."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2381]
+verifies = ["SR-209", "LLR-1853", "LLR-1854"]
+level = "Shell integration"
+method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2381 section) on a scratch tree with a stand-in partition UUID."
+tier = "Full"
+parameters = "iso={absent;wrong sha256;good}; uuid={valid;malformed}; reflash={no image;without --yes;with --yes}"
+expected = """A wrong SHA-256 is refused and copies nothing; a good ISO lands byte for byte; the GRUB script, run as update-grub would, prints an entry with id kids-reinstall that searches the stated UUID and boots iso-scan/filename=/kids-kiosk.iso with the quoted /cdrom/nocloud-reinstall/ seed; GRUB_DEFAULT=saved is written; with the ISO gone the entry is removed; reflash refuses without --yes or an image."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2382]
+verifies = ["SR-208", "SR-209", "LLR-1855"]
+level = "Shell integration"
+method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2382 section): kids-push.sh against stub ssh and scp that log and answer."
+tier = "Full"
+parameters = "verb={app;image;reflash}; reported={pushed build;another build}; host={name;option-like}; reflash-exit={0;255}"
+expected = """The manifest, .sig and tarball are copied to the remote temp folder, installed through sudo -n and the folder removed; another build reported running exits 1; an option-like host is refused; reflash needs --yes and counts 255 as the reboot; an image goes with its SHA-256."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2383]
+verifies = ["SR-209", "LLR-1856"]
+level = "Unit, config"
+method = "pytest tests/test_kids_image.py"
+tier = "Smoke"
+parameters = "seed={pinned;reinstall;confirm}; broken={layout;no label;interactive}"
+expected = """The pinned seed declares four GPT partitions with the kids-image ext4 at /var/lib/kids-image and the disk selector at its fixed indentation; the reinstall seed preserves every partition, wipes and reformats all but the image's, and equals the pinned seed outside storage; each broken shape is refused; the confirm-seed awk drops only the selector."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2384]
+verifies = ["SR-138", "SR-139", "LLR-1415", "LLR-1416", "LLR-1417", "LLR-1857"]
+level = "Shell integration"
+method = "Run stack/autoinstall/kids/tests/kids-firstboot.test.sh as an ordinary user: the real kids-firstboot.sh against a scratch tree (KIDS_ROOT), the rendered login shell started on a Python pty."
+tier = "Full"
+parameters = "config.json={absent;OtterTube's with a parent's keys;not JSON}; catalogue={set;unset}; terminal={its own;another}; signal={SIGINT;SIGQUIT;SIGTSTP;their keys}; parent-auth={absent;pin null;pin record}"
+expected = """The contained player and touch controls are set in a fresh and an existing config.json, every other key and a parent's catalogue kept, kiosk-owned 0600, no temp file left; a non-JSON file is left and reported; the login shell starts the session only on its own terminal, the interrupt key is undefined, the three signals and their keys leave the session running and nothing typed reaches a shell; the profile.d hook is gone; with no PIN firstboot warns and kids-status says NOT SET (exit 1); with a PIN record it says set (exit 0) and never prints the record."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2385]
+verifies = ["SR-026", "LLR-1858"]
+level = "Unit"
+method = "pytest tests/test_wall_amp_relay_backoff.py -k tc2385 (the real set_state with scripted status replies)"
+tier = "Smoke"
+parameters = "replies={wrong then right; always wrong; right first}"
+expected = """Wrong then right succeeds after two reads with one 0.15 s retry pause and one command written; always wrong raises EPROTO after three reads; right first reads once and waits only the command settle."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2386]
+verifies = ["SR-026", "LLR-1859"]
+level = "Unit"
+method = "pytest tests/test_wall_amp_relay_backoff.py -k tc2386 (retry_beat, the loop's wiring, Lcus2Relay with a fake node and clock)"
+tier = "Smoke"
+parameters = "failures={0..7, very many}; window={inside, after}; outcomes={fail x3 then success then fail}; node={0.1 s old, 0.2 s old, 30 s old, absent}"
+expected = """After the window the beat runs 5, 5, 10, 20, 40, 60, 60 and never exceeds 60; inside it is 1 s whatever the failures; a success resets the spacing to 5 s; only the start paths use the backed-off beat; a node younger than the settle is slept on for the remainder before the open, by start and by ensure_off, with OFF still before ON; a settled or absent node is opened at once; relay back at 7 s plus settle plus attack stays under 10 s."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2387]
+verifies = ["SR-029", "LLR-1861"]
+level = "Unit"
+method = "make -C stack/autoinstall/wall/aec check (aec_policy_test.c test_microphone_watchdog)"
+tier = "Smoke"
+parameters = "gap={blocks every 5 ms for 10 s, waits every 250 ms up to 4.75 s, 5 s}; stalls={one then a block, three in a row}; rearm={after a stall}; status={stalled, flowing}"
+expected = """A new capture and a steady run of blocks are flowing with no stall; a 4.75 s gap answers none; a 5 s gap answers reopen once and the next wait none; the first block after it ends the episode once and resets the run; three stalls with no block between answer reopen, reopen, exit; a filter re-arm leaves stalled in place; the status block carries capture stalled with the session count, then flowing."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2388]
+verifies = ["SR-082", "LLR-1860"]
+level = "Unit"
+method = "pytest tests/test_wall_audio_readers_resume.py (the unit and firstboot as text; the real script against recording stand-ins for systemctl, udevadm and sleep)"
+tier = "Smoke"
+parameters = "running={spdif, aec and amp-trigger; none; line-in with a failing restart}; settle={0,10,31,abc,empty}"
+expected = """The unit is a re-runnable oneshot wanted by and after all four sleep targets and after wall-audio-resume, and reads no wall.env; the script only try-restarts, never names the amplifier detector, the call legs or the recorder, and its list equals every other capture-holding unit in the payload; udev settles, then the settle, then one try-restart of exactly the running listed units with one journal line; nothing running restarts nothing; a failed restart exits 1 with a warning; the settle is 0 to 30 s and 3 s otherwise; firstboot installs the script and unit and enables it through enable_unit."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2389]
+verifies = ["SR-012", "LLR-1570"]
+level = "Unit"
+method = "Run tests/test_immich_library.py -k tc2389 under pytest (the compose file, the autoinstall seed, restore-volumes.sh and the provisioning scripts as text)."
+tier = "Smoke"
+parameters = """premise={immich_db a plain named volume, whole-disk lvm layout, not in restore-volumes' default table}; provisioning={no .immich marker written}"""
+expected = """immich-db mounts the named volume immich_db at /var/lib/postgresql/data and the volume is declared with no driver or options; the autoinstall storage section is the lvm layout with no explicit config; no entry of restore-volumes.sh's DEFAULT_TABLE names Immich; no uncommented line of firstboot.sh or stack/provision/*.sh names .immich. Mutation-checked: an Immich entry in the table, immich_db made external, a direct layout and a marker write each turn it red. Immich's own start-up behaviour is read from its source, not run here."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2390]
+verifies = ["SR-018", "LLR-1862"]
+level = "Integration"
+method = "Run stack/samba/tests/library-guard-red-run.test.sh through stack/run-hermetic-tests.sh (the real --report against fixture mountinfo and sysfs, a stub smbclient, no feed URL)"
+tier = "Smoke"
+parameters = "drives={all up; library absent x3; all up; media absent; backup stale; library and media absent}; count file={garbled, unwritable}; identity file={present, absent}"
+expected = """All green gives 0; three library reds give 3 with a line naming the drive and a red report; the next all-green check resets to 0 and names the run's length; an absent media drive gives 1 with share health still clear; a stale backup drive continues the run to 2; two drives down in one check add one; a garbled count restarts at 1; an unwritable count leaves the report as it was and warns; with no identity file only the library counts."""
 automated = "Yes"
 status = "Drafted"

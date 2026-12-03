@@ -124,7 +124,41 @@ void aec_policy_init(aec_policy *policy, const aec_profile *profile, int64_t now
     policy->last_block_ms = now_ms;
     policy->level_updated_ms = now_ms;
     policy->mic_peak_dbfs_1min = AEC_SIGNAL_FLOOR_DBFS;
+    /* The microphone gets a whole stall window from the moment of opening, as
+     * wall_capture.py's reader does from its open. A filter re-arm does not
+     * touch any of this: an xrun is a frame problem, a stall is the absence of
+     * frames, and the two are counted apart. */
+    policy->capture_state = AEC_CAPTURE_FLOWING;
+    policy->last_mic_frame_ms = now_ms;
     aec_policy_rearm(policy, now_ms);
+}
+
+/* The microphone watchdog. Implements: SR-029, LLR-1861 */
+bool aec_policy_mic_frame(aec_policy *policy, int64_t now_ms)
+{
+    bool recovered = policy->capture_state == AEC_CAPTURE_STALLED;
+    policy->capture_state = AEC_CAPTURE_FLOWING;
+    policy->consecutive_stalls = 0;
+    policy->last_mic_frame_ms = now_ms;
+    return recovered;
+}
+
+aec_stall_action aec_policy_mic_wait(aec_policy *policy, int64_t now_ms)
+{
+    if (now_ms - policy->last_mic_frame_ms < AEC_MIC_STALL_MS) return AEC_STALL_NONE;
+    policy->capture_state = AEC_CAPTURE_STALLED;
+    policy->consecutive_stalls += 1;
+    policy->stalls_this_session += 1;
+    /* The next verdict is a whole window after THIS one, so the reopen gets
+     * the same grace the first open had. */
+    policy->last_mic_frame_ms = now_ms;
+    return policy->consecutive_stalls >= AEC_MIC_STALL_EXIT_COUNT
+        ? AEC_STALL_EXIT : AEC_STALL_REOPEN;
+}
+
+const char *aec_capture_state_name(aec_capture_state state)
+{
+    return state == AEC_CAPTURE_STALLED ? "stalled" : "flowing";
 }
 
 void aec_policy_xrun(aec_policy *policy, int64_t now_ms)
@@ -524,6 +558,8 @@ size_t aec_policy_status(const aec_policy *policy, const char *updated_utc,
         "  \"xruns_this_session\": %d,\n"
         "  \"drift_ppm\": %.2f,\n"
         "  \"drift_correction\": \"%s\",\n"
+        "  \"capture\": \"%s\",\n"
+        "  \"capture_stalls_this_session\": %d,\n"
         "  \"microphone\": {\n"
         "    \"level\": %.4f,\n"
         "    \"source\": \"aec_post_filter\",\n"
@@ -544,6 +580,7 @@ size_t aec_policy_status(const aec_policy *policy, const char *updated_utc,
         policy->adapting ? "running" : "stopped",
         (int)policy->resets_this_session, (int)policy->xruns_this_session,
         policy->drift_ppm, aec_drift_state_name(policy->drift_state),
+        aec_capture_state_name(policy->capture_state), (int)policy->stalls_this_session,
         policy->level_valid ? policy->level : 0.0,
         level_state, policy->level_valid ? "true" : "false",
         AEC_LEVEL_REFERENCE_DBFS, (long long)policy->level_updated_ms,

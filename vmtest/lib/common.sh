@@ -139,8 +139,19 @@ path, mode = sys.argv[1], sys.argv[2]
 ai = yaml.safe_load(open(path))
 ai = ai.get("autoinstall", ai)
 
-layout = ((ai.get("storage") or {}).get("layout") or {})
-match = layout.get("match")
+storage = ai.get("storage") or {}
+where = "storage.layout.match"
+if isinstance(storage.get("config"), list):
+    # An explicit partition list (the kids kiosk, SR-209): the pin is the match
+    # of its one disk. More than one disk is a second unpinned wipe target, so
+    # it is refused rather than judged disk by disk.
+    disks = [a for a in storage["config"] if isinstance(a, dict) and a.get("type") == "disk"]
+    if len(disks) != 1:
+        sys.exit(f"storage.config declares {len(disks)} disks; this build pins exactly one.")
+    match = disks[0].get("match")
+    where = "storage.config disk match"
+else:
+    match = (storage.get("layout") or {}).get("match")
 
 if not isinstance(match, dict) or not match:
     sys.exit(
@@ -164,7 +175,7 @@ elif mode == "production":
 else:
     sys.exit(f"unknown mode {mode!r}")
 
-print(f"storage pin OK ({mode}): storage.layout.match = {match}")
+print(f"storage pin OK ({mode}): {where} = {match}")
 PY
     log "storage pin validated structurally ($mode) — not by grep"
 }

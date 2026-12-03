@@ -208,6 +208,22 @@ ACTUATOR_RETRY_SECONDS = 5.0
 # restricted to the relay, which is the only actuator there is.
 ACTUATOR_FAST_RETRY_SECONDS = 1.0
 ACTUATOR_FAST_RETRY_WINDOW = 15.0
+# After the fast window, repeated START failures back off (panel follow-up F7):
+# 5, 10, 20, 40, then 60 s, back to 5 s after any success. A relay that keeps
+# refusing must not be reopened, and its contacts hammered, every five seconds
+# for the life of the panel. Only starts back off: the OFF reconcile keeps the
+# flat beat, because reaching a verified OFF is the safety side.
+ACTUATOR_BACKOFF_CAP_SECONDS = 60.0
+# A status read that disagrees with the state just written is read again this
+# many more times, this far apart, before it counts as a mismatch (F7): the
+# board's reply can trail the contact by a moment.
+LCUS2_READBACK_RETRIES = 2
+LCUS2_READBACK_RETRY_SECONDS = 0.15
+# A device node younger than this is left to settle before the first open (F7).
+# The CH340 is re-probed on the same hub as the adapter, and a node that has
+# just appeared can refuse or garble the first exchange. Small, because every
+# tenth of a second here comes out of the ten-second recovery budget.
+RELAY_SETTLE_SECONDS = _env("WALL_AMP_RELAY_SETTLE_SECONDS", 0.5, lo=0.0, hi=5.0)
 # How long a service START waits for the relay's device node before giving up.
 #
 # ITEM 25 (2026-09-13): this service is now stopped and restarted by the USB
@@ -711,11 +727,12 @@ class Lcus2SerialTransport:
     the measured ASCII reply reports the requested state.
     """
 
-    def __init__(self, device, baud=9600, timeout=0.75):
+    def __init__(self, device, baud=9600, timeout=0.75, sleep=time.sleep):
         if baud != 9600:
             raise ConfigurationError("LCUS-2 protocol is fixed at 9600 baud")
         self.device = device
         self.timeout = timeout
+        self.sleep = sleep
         self.fd = None
         self._termios = None
         self._open()
@@ -801,8 +818,16 @@ class Lcus2SerialTransport:
         # The physical COM4 bench used a 250 ms command settle before querying.
         # Keep the same conservative interval; switching happens only at audio
         # attack/hold boundaries, never on a latency-sensitive path.
-        time.sleep(0.25)
+        self.sleep(0.25)
         states = self.read_status(deadline)
+        # F7: a disagreeing reply is read again before it is believed. Each
+        # re-read gets its own deadline: the first one may have used the whole
+        # of the write's.
+        for _ in range(LCUS2_READBACK_RETRIES):
+            if states[channel] is enabled:
+                break
+            self.sleep(LCUS2_READBACK_RETRY_SECONDS)
+            states = self.read_status(time.monotonic() + self.timeout)
         if states[channel] is not enabled:
             raise OSError(errno.EPROTO, "LCUS-2 did not apply channel %d" % channel)
 
@@ -817,13 +842,19 @@ class Lcus2Relay:
 
     def __init__(self, device, channel=1, timeout=0.75,
                  heartbeat_seconds=5.0, transport_factory=None,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic, settle_seconds=None,
+                 stat=os.stat, wallclock=time.time, sleep=time.sleep):
         self.device = device
         self.channel = channel
         self.timeout = timeout
         self.heartbeat_seconds = heartbeat_seconds
         self.transport_factory = transport_factory or Lcus2SerialTransport
         self.monotonic = monotonic
+        self.settle_seconds = (RELAY_SETTLE_SECONDS if settle_seconds is None
+                               else settle_seconds)
+        self._stat = stat
+        self._wallclock = wallclock
+        self._sleep = sleep
         self._transport = None
         self._running = False
         self._checked_at = -1e9
@@ -841,10 +872,26 @@ class Lcus2Relay:
             except OSError:
                 pass
 
+    def _settle(self):
+        """Before an open, let a node that has only just appeared settle (F7).
+
+        The node's own change time is the evidence, so the first open after a
+        service start that the node's arrival triggered waits too, with no
+        state carried between attempts. An absent node waits for nothing: the
+        open then fails exactly as before.
+        """
+        try:
+            age = self._wallclock() - self._stat(self.device).st_ctime
+        except OSError:
+            return
+        if 0.0 <= age < self.settle_seconds:
+            self._sleep(self.settle_seconds - age)
+
     def start(self):
         if self.running:
             return True
         try:
+            self._settle()
             self._transport = self.transport_factory(self.device, 9600, self.timeout)
             # A CH340 open is not proof of the relay's state. Verify OFF first,
             # then ON, and never alter the module's other channel.
@@ -868,6 +915,7 @@ class Lcus2Relay:
         """
         transport = None
         try:
+            self._settle()
             transport = self.transport_factory(self.device, 9600, self.timeout)
             transport.set_state(self.channel, False)
             return True
@@ -1040,16 +1088,20 @@ def record_safe_state(verified, now=None):
         log("could not update amplifier safe-state proof: %s" % exc)
 
 
-def retry_beat(now, started_at):
+def retry_beat(now, started_at, failures=0):
     """How long to wait between actuator attempts, at this moment.
 
     One second while the re-enumeration this service was restarted for could
-    still be settling, five afterwards. Pure, so the timing that the ten-second
+    still be settling. Afterwards five seconds, doubling with each consecutive
+    failed start beyond the first (`failures`), capped at
+    ACTUATOR_BACKOFF_CAP_SECONDS: 5, 5, 10, 20, 40, 60. The caller resets
+    `failures` on a success. Pure, so the timing that the ten-second
     acceptance depends on is testable without a relay.
     """
     if now - started_at < ACTUATOR_FAST_RETRY_WINDOW:
         return ACTUATOR_FAST_RETRY_SECONDS
-    return ACTUATOR_RETRY_SECONDS
+    doublings = min(max(0, failures - 1), 8)
+    return min(ACTUATOR_RETRY_SECONDS * (2 ** doublings), ACTUATOR_BACKOFF_CAP_SECONDS)
 
 
 def ensure_off_bounded(actuator, wait_seconds=None, monotonic=time.monotonic,
@@ -1629,6 +1681,8 @@ def main():
     below_since = None
     changed_at = started_off
     last_actuator_attempt = -1e9
+    # Consecutive failed starts, for the backoff after the fast window (F7).
+    start_failures = 0
     last_off_attempt = -1e9
     started_at = time.monotonic()
 
@@ -1671,7 +1725,7 @@ def main():
 
     def maintain_relay(at, beat_seconds):
         """The heartbeat and the unexpected-stop restart, for either owner."""
-        nonlocal on, safe, changed_at, last_actuator_attempt
+        nonlocal on, safe, changed_at, last_actuator_attempt, start_failures
         if (on and not actuator.maintain(at)
                 and at - last_actuator_attempt >= beat_seconds):
             last_actuator_attempt = at
@@ -1682,10 +1736,12 @@ def main():
             if settle:
                 sleeper.hold_for_relay()
             if actuator.start():
+                start_failures = 0
                 changed_at = at
                 if settle:
                     sleeper.relay_closed(at)
             else:
+                start_failures += 1
                 on = False
                 # The relay is in an unknown physical state: the loop above
                 # keeps commanding OFF until one is verified.
@@ -1721,6 +1777,9 @@ def main():
         # regardless and keeps trying to reach the safe state on the actuator
         # retry beat for as long as the amplifier is supposed to be off.
         beat = retry_beat(now, started_at)
+        # Starts back off after the fast window (F7); the OFF reconcile above
+        # and the sleep machine keep the flat beat.
+        start_beat = retry_beat(now, started_at, start_failures)
         if not on and not safe and now - last_off_attempt >= beat:
             last_off_attempt = now
             safe = stop_and_record(actuator) is not False
@@ -1754,12 +1813,12 @@ def main():
             # suspended, so audio playing while dark cannot close it. The
             # heartbeat still serves a relay that is ON.
             above_since = below_since = None
-            maintain_relay(now, beat)
+            maintain_relay(now, start_beat)
         elif not on:
             if loud:
                 above_since = above_since or now
                 if now - above_since >= ATTACK_SECONDS and now - changed_at >= MIN_OFF_SECONDS:
-                    if now - last_actuator_attempt >= beat:
+                    if now - last_actuator_attempt >= start_beat:
                         record_safe_state(False)
                         # Read here and not from sleep_facts: those are up to
                         # half a second old, and a move to Speaker is exactly
@@ -1768,6 +1827,7 @@ def main():
                         if settle:
                             sleeper.hold_for_relay()
                         if actuator.start():
+                            start_failures = 0
                             on = True
                             safe = False
                             changed_at = now
@@ -1780,6 +1840,7 @@ def main():
                             # Stay off and say so rather than reporting a state
                             # we could not reach; retry on a timer, not every block.
                             last_actuator_attempt = now
+                            start_failures += 1
             else:
                 above_since = None
         else:
@@ -1799,7 +1860,7 @@ def main():
                         log("amplifier OFF could not be verified; will retry")
             else:
                 below_since = None
-            maintain_relay(now, beat)
+            maintain_relay(now, start_beat)
 
         stopping.wait(FADE_STEP_SECONDS if sleeper.ramping else BLOCK_SECONDS)
 

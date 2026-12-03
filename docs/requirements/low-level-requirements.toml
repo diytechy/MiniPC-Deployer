@@ -2926,22 +2926,22 @@ status = "Drafted"
 [design.LLR-1415]
 sr_refs = ["SR-138"]
 title = "Firstboot renders the session config"
-detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); seeds the kiosk user's ~/.config/ottertube/config.json ({catalog}) 0600 only when the file is absent and a catalogue is set."""
-test_refs = "TC-1623"
+detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); merges into the kiosk user's ~/.config/ottertube/config.json (created if absent) the keys the image owns, youtubePlayer "contained" and settings.controlsProfile "touch", keeping every other key and writing catalog only when it is set and the file has none, through a temp file in the same folder renamed over it, kiosk-owned 0600; a file that is not a JSON object is left as it is and reported."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1416]
 sr_refs = ["SR-138"]
 title = "Firstboot hands tty1 to the kiosk"
-detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and /etc/profile.d/zz-kids-kiosk.sh, which execs kids-kiosk.sh for that user on tty1 outside Wayland; runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the hook changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
-test_refs = "TC-1623"
+detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and the kiosk's login shell /usr/local/sbin/kids-kiosk-shell (0755), whose first lines are trap '' INT QUIT TSTP and stty intr undef quit undef susp undef, which exits 1 on any terminal but tty1 and otherwise execs kids-kiosk.sh; removes the old /etc/profile.d/zz-kids-kiosk.sh; on the box (not under KIDS_ROOT) sets that shell on the kiosk account with usermod when it differs (user-data also creates the account with it); runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the login shell changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1417]
 sr_refs = ["SR-139"]
 title = "The session: sway, its config, the app loop"
-detail = """kids-kiosk.sh sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
-test_refs = "TC-1624"
+detail = """kids-kiosk.sh ignores SIGINT, SIGQUIT and SIGTSTP (trap '' INT QUIT TSTP) so its restart gap and crash screen cannot be ended from the keyboard, sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
+test_refs = "TC-1624;TC-2384"
 status = "Drafted"
 
 [design.LLR-1418]
@@ -3829,8 +3829,8 @@ status = "Drafted"
 [design.LLR-1570]
 sr_refs = ["SR-012"]
 title = "Immich reads one photo tree read-only as an External Library"
-detail = """immich-server mounts ${IMMICH_EXTERNAL_LIBRARY_DIR:-${MEDIA_ROOT}/photos} at /external/library read-only (HomeHub A17(i): Immich views the library, it does not own it, so it can neither delete an original nor write a sidecar there). The default is the public layout's photo folder (PhotoPrism's originals) and never Immich's own ${MEDIA_ROOT}/immich store, so an empty knob cannot offer Immich its own thumbnails and encoded videos as a library; the upload store at /data stays writable. The mount imports nothing until the library is registered in Immich's UI at /external/library (HomeHub C49). .env.example carries the knob once, empty. Known limit, shared with Jellyfin's mount: a library drive missing at container start gives Immich an empty directory (Docker, and firstboot 4a-pre-2, create missing bind sources without a mount check), so a scan then marks its photos offline; the photos are untouched and a rescan restores them once the drive is back."""
-test_refs = "TC-1820"
+detail = """immich-server mounts ${IMMICH_EXTERNAL_LIBRARY_DIR:-${MEDIA_ROOT}/photos} at /external/library read-only (HomeHub A17(i): Immich views the library, it does not own it, so it can neither delete an original nor write a sidecar there). The default is the public layout's photo folder (PhotoPrism's originals) and never Immich's own ${MEDIA_ROOT}/immich store, so an empty knob cannot offer Immich its own thumbnails and encoded videos as a library; the upload store at /data stays writable. The mount imports nothing until the library is registered in Immich's UI at /external/library (HomeHub C49). .env.example carries the knob once, empty. Known limit, shared with Jellyfin's mount: a library drive missing at container start gives Immich an empty directory (Docker, and firstboot 4a-pre-2, create missing bind sources without a mount check), so a scan then marks its photos offline; the photos are untouched and a rescan restores them once the drive is back. **AMENDED 2026-12-03:** Known limit, Immich's own store at /data: Immich (v3.4.1, StorageService.onBootstrap) writes a `.immich` marker into each of its folders, creating an empty or absent folder, while its database holds no "checked" flag for that folder, and once the flag is set it refuses to start when a marker is missing (a restart loop that `docker ps` shows as Up). The loop therefore needs an Immich database that survived with an emptied or unmounted store (a library drive missing at container start, or a store moved under a kept database), and refusing then is Immich's guard doing its job. A reimage does not produce it: immich_db is a named volume on the system disk, which the installer's whole-disk layout rebuilds, and restore-volumes.sh's default table does not restore it (an operator who adds it to HOMEHUB_RESTORE_VOLUMES brings the case back). So firstboot 4a-pre-2 still pre-creates ${MEDIA_ROOT}/immich, and provisioning writes no marker, which would defeat the guard."""
+test_refs = "TC-1820;TC-2389"
 status = "Drafted"
 
 [design.LLR-1575]
@@ -4637,4 +4637,95 @@ sr_refs = ["SR-099"]
 title = "Actual Budget is neither run nor offered; its data and the auditor's build pin are left alone"
 detail = """docker-compose.yml has no actual service and declares neither actual_data nor finance_actual_data (an undeclared volume is one `down -v` cannot remove), and caddy's environment has no ACTUAL_HOST; the Caddyfile has no actual.admin site and no {$ACTUAL_HOST} redirect; homepage/services.yaml has no Actual entry; provision-actual.sh is deleted and firstboot.sh no longer calls it; healthcheck.sh has no Actual check and provision-technitium.sh adds no actual record (an old one stays in the zone until removed by hand); restore-volumes.sh's DEFAULT_TABLE has no actual set; .env.example drops ACTUAL_SUBDOMAIN, ACTUAL_PORT, FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD and keeps ACTUAL_IMAGE_TAG, which ensure-local-images.sh still passes as the auditor's ACTUAL_API_VERSION build argument; the finance-auditor service passes no ACTUAL_* setting and mounts no Actual volume. The sim overlay and its gate follow (no actual alias or site; the admin walk uses dns.admin)."""
 test_refs = "TC-2323;TC-2324"
+status = "Drafted"
+
+[design.LLR-1850]
+sr_refs = ["SR-208"]
+title = "kids-app-update: verify before reading, then check the shape"
+detail = """stack/autoinstall/kids/kids-app-update.sh install <dir>: refuses (exit 2, nothing changed) with no KIDS_UPDATE_PUBKEY in /etc/kids-kiosk/kids.env, a key that is not base64, or a .sig that is not 88 base64 characters; verifies the .sig over the manifest's exact bytes with openssl pkeyutl -verify -rawin BEFORE parsing it; then requires schema 1, product OtterTube, version x.y.z, a 40-hex commit, dirty false, a positive integer size under 600 MiB, a 64-hex sha256 and file equal to ottertube-<commit7>-linux-x64.tar.gz; then the tarball's size and SHA-256; then every tar entry app or under app/ with no '..'."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1851]
+sr_refs = ["SR-208"]
+title = "kids-app-update: stage, swap, restart, confirm; status and rollback"
+detail = """Unpacks with -p into a staging folder beside /opt/kids-kiosk/app; requires an executable app/ottertube-desktop, a setuid chrome-sandbox owned by root (the owner half skipped only with KIDS_ROOT and KIDS_TEST_UNPRIVILEGED) and app/build-info.json naming the manifest's commit. Renames app to app.old (dropping an older app.old) and staging to app, restoring app on a failed rename. Stops every kiosk-user process whose /proc exe is app/, app.old/ or app.bad/ ottertube-desktop and waits up to KIDS_UPDATE_WAIT_SECS (60) for one whose exe is the installed path, then prints 'kids-app-update: running <version> <commit7> (pid N)'; not seen: exit 3, the build stays installed. status prints installed, previous and running; rollback swaps app and app.old the same way."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1852]
+sr_refs = ["SR-208"]
+title = "make-kids-update.sh signs a clean export for the kiosk"
+detail = """vmtest/make-kids-update.sh --tarball <ottertube-<c7>-linux-x64.tar.gz> --key <ed25519 PEM> [--out]: reads app/build-info.json from the tarball, refuses a product other than OtterTube, a version not x.y.z, a commit not 40 hex or not the file name's c7, or a dirty build; writes update-linux-x64.json (schema 1, compact) and update-linux-x64.json.sig (base64 of openssl pkeyutl -sign -rawin over its exact bytes). The private key is a path the operator supplies and never enters the repo."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1853]
+sr_refs = ["SR-209"]
+title = "kids-image install: a verified, atomic copy onto the image partition"
+detail = """stack/autoinstall/kids/kids-image.sh install <iso> <sha256>: refuses (exit 2) a malformed SHA-256, an unmounted /var/lib/kids-image, an ISO whose SHA-256 differs, an ISO without /nocloud-reinstall/user-data (checked with xorriso when installed), or too little room; copies to kids-kiosk.iso.new, re-checks the copy's SHA-256, renames it over kids-kiosk.iso, records kids-kiosk.iso.sha256, then renders the GRUB entry."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1854]
+sr_refs = ["SR-209"]
+title = "kids-image grub and reflash: an entry that is never the default"
+detail = """grub: with kids-kiosk.iso present, writes /etc/grub.d/42_kids_reinstall (menuentry --id kids-reinstall: search --fs-uuid of the partition, loopback, linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---, initrd) and /etc/default/grub.d/42-kids-image.cfg (GRUB_DEFAULT=saved), then update-grub; with none, removes the entry. reflash refuses without --yes, without an image or without the entry, else grub-reboot kids-reinstall and reboot. kids-firstboot.sh runs grub (failure is a warning), so a kiosk reinstalled from the partition gets its entry back. user-data installs both scripts in /usr/local/sbin and step 7 requires them and /var/lib/kids-image."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1855]
+sr_refs = ["SR-208", "SR-209"]
+title = "kids-push.sh: the hub side over SSH"
+detail = """stack/autoinstall/kids/kids-push.sh app|image|reflash|status --host <kiosk> [--user kidsops] [--identity]: refuses a host or user that could be read as an ssh option; ssh with BatchMode; copies into a remote mktemp -d /tmp/kids-push.* (any other answer refused) and removes it on exit; app sends the manifest, .sig and named tarball, runs sudo -n kids-app-update install and fails unless the kiosk reports the manifest's version and commit7 running; image sends the ISO and its local SHA-256 to kids-image install; reflash requires --yes, checks reachability first and accepts ssh's 255 from the reboot; status runs both status verbs."""
+test_refs = "TC-2382"
+status = "Drafted"
+
+[design.LLR-1856]
+sr_refs = ["SR-209"]
+title = "Explicit partitions and a generated reinstall seed"
+detail = """kids/user-data storage is an explicit GPT config: ESP 1G (fat32, /boot/efi, grub_device), /boot 2G ext4, the image partition 8G ext4 labelled kids-image at /var/lib/kids-image, and / ext4 for the rest, the disk pinned by match at six spaces with its selector at eight (the confirm seed's awk, lib/kids.sh's sim pin and HomeHub's materialiser edit it by that indentation). vmtest/lib/kids_reinstall_seed.py writes /nocloud-reinstall/user-data from the pinned seed: disk preserved with no wipe, every partition preserved, all but the image's wiped (superblock), every format but the image's made anew; it refuses a layout:, a seed without exactly one kids-image format mounted at /var/lib/kids-image, an interactive seed, or any difference outside storage. build-repacked-iso.sh maps it for --target kids only and refuses a kids ISO without it. vmtest/lib/common.sh assert_storage_pin judges an explicit config by the match of its one disk, refusing more than one disk."""
+test_refs = "TC-2383"
+status = "Drafted"
+
+[design.LLR-1857]
+sr_refs = ["SR-138"]
+title = "kids-status and the no-PIN warning"
+detail = """stack/autoinstall/kids/kids-status.sh, installed as /usr/local/sbin/kids-status and run through sudo: reads the kiosk account's ~/.config/ottertube/parent-auth.json (OtterTube's record) and counts a PIN set only when its pin is a JSON object; prints parent PIN set or NOT SET, the config's youtubePlayer, settings.controlsProfile and External sites (reported, a parent's choice), never the record; exits 0 with a PIN, 1 without; --pin gives the exit code alone. kids-firstboot.sh step 8 runs it and logs a WARNING line naming the open parent area when no PIN is set, without failing the run."""
+test_refs = "TC-2384"
+status = "Drafted"
+
+[design.LLR-1858]
+sr_refs = ["SR-026"]
+title = "LCUS-2 readback is re-read before a mismatch is declared"
+detail = """Lcus2SerialTransport.set_state writes the command once, waits 0.25 s, reads the status, and while the configured channel disagrees with the state written re-reads it up to LCUS2_READBACK_RETRIES (2) more times, LCUS2_READBACK_RETRY_SECONDS (0.15) apart, each read with a fresh deadline of the transport timeout; it never re-sends the command. Only a reply that still disagrees after the re-reads raises EPROTO, so every caller's verification (OFF before ON, heartbeat, verified OFF) is unchanged."""
+test_refs = "TC-2385"
+status = "Drafted"
+
+[design.LLR-1859]
+sr_refs = ["SR-026"]
+title = "Start backoff after the fast window, and a settle before an open"
+detail = """retry_beat(now, started_at, failures) returns ACTUATOR_FAST_RETRY_SECONDS (1 s) inside ACTUATOR_FAST_RETRY_WINDOW (15 s) whatever the failures, and afterwards ACTUATOR_RETRY_SECONDS (5 s) doubled once per consecutive failed start beyond the first, capped at ACTUATOR_BACKOFF_CAP_SECONDS (60 s). The detector loop counts failed starts (the attack start and the unexpected-stop restart) and resets the count on any successful start; those two paths wait start_beat, while the OFF reconcile and the sleep machine keep the unbacked beat. Lcus2Relay.start and ensure_off first stat the device node and, when its change time is younger than RELAY_SETTLE_SECONDS (WALL_AMP_RELAY_SETTLE_SECONDS, default 0.5, 0..5), sleep the remainder before opening; an absent node waits for nothing and the open fails as before."""
+test_refs = "TC-2386"
+status = "Drafted"
+
+[design.LLR-1860]
+sr_refs = ["SR-082"]
+title = "After every resume, the running audio readers are restarted once"
+detail = """wall-audio-readers-resume.service is a oneshot without RemainAfterExit, wanted by and ordered after the suspend, hibernate, hybrid-sleep and suspend-then-hibernate targets, and ordered after sound.target and wall-audio-resume.service (which decides which legs run). Its script runs udevadm settle --timeout=10, sleeps WALL_AUDIO_RESUME_SETTLE_SECONDS (0..30, default 3; anything else is 3 with a journal line; set by a drop-in, never from wall.env), asks systemctl is-active of each listed reader, and passes the running ones to one systemctl try-restart, logging one line that names them, or that none ran; a failed restart exits 1. The list is every unit that runs wall-alsaloop-guard.py, panel-bus-visualizer.py or wall-audio-aec, so the canceller's PartOf mic legs and its restore unit follow it; wall-amp-trigger (owned by wall-sleep.sh across a suspend), wall-bt-call and wall-meeting-recorder are left out. wall-firstboot.sh installs the script beside the other audio helpers and the unit with the audio units, and enables it through enable_unit in every audio mode."""
+test_refs = "TC-2388"
+status = "Drafted"
+
+[design.LLR-1861]
+sr_refs = ["SR-029"]
+title = "The echo canceller's microphone read is bounded by a stall watchdog"
+detail = """wall-audio-aec waits for each microphone block with snd_pcm_wait(250 ms) before snd_pcm_readi, so a stop is seen within a quarter second. A timeout is handed to aec_policy_mic_wait in the pure core: under AEC_MIC_STALL_MS (5000, the capture watchdog's figure) since the last block it answers none; at the bound it sets capture_state stalled, counts the stall, restarts its clock (one verdict per window) and answers reopen, or exit on the AEC_MIC_STALL_EXIT_COUNT-th (3) stall with no block between. On reopen the shell journals one line and restarts the capture pair through the xrun path's restart_capture_pair / restart_capture (a stall is not counted as an xrun); on exit, or a failed restart, it journals and exits 1 so Restart=always takes over. aec_policy_mic_frame, called for every whole block, sets flowing and clears the run, returning true once per episode so the recovery is journalled once. The status block gains capture (flowing or stalled) and capture_stalls_this_session, schema 1, and is enqueued at once on a stall because no block means no periodic publication. A filter re-arm does not touch the watchdog."""
+test_refs = "TC-2387"
+status = "Drafted"
+
+[design.LLR-1862]
+sr_refs = ["SR-018"]
+title = "The share monitor counts consecutive red checks across every external drive"
+detail = """After the --report verdict is final (after any reattach and the Samba read), library-guard.sh checks each other mountpoint in IDENTITY_FILE with the same mountinfo and sysfs test as --check (in a subshell, zero disk I/O; healthy means mounted with its kernel device present). A check is red when shareHealth is red or any of those drives is absent, stale or unreadable; the count in GUARD_STATE_DIR/consecutive-red (default /var/lib/homehub-library-guard, the health unit's StateDirectory) is then incremented, and otherwise set to 0 with a line saying how long the run was. Every run journals the count and, while it is above 0, the drives red now, also at daemon.warning. A missing, garbled or unreadable count restarts from 0; a count that cannot be written is a journal warning. With no identity file only the library counts. shareHealth, the exit status and the posted body are unchanged."""
+test_refs = "TC-2390"
 status = "Drafted"

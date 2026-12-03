@@ -704,6 +704,75 @@ static void test_level_and_status(void)
     ok(!strcmp(aec_drift_state_name(AEC_DRIFT_UNMEASURABLE), "unmeasurable"), "drift words");
 }
 
+/* The microphone watchdog: wall_capture.py's contract, in the canceller.
+ * Verifies: TC-2387. */
+static void test_microphone_watchdog(void)
+{
+    aec_profile profile = fixture_profile();
+    aec_policy policy;
+    aec_policy_init(&policy, &profile, 1000);
+    ok(policy.capture_state == AEC_CAPTURE_FLOWING, "watchdog: a new capture is flowing");
+
+    /* Frames arriving keep it flowing, however long the run. */
+    int64_t now = 1000;
+    int episodes_ended = 0;
+    for (int block = 0; block < 2000; block++) {
+        now += 5;
+        if (aec_policy_mic_frame(&policy, now)) episodes_ended++;
+        if (aec_policy_mic_wait(&policy, now) != AEC_STALL_NONE) episodes_ended += 100;
+    }
+    ok(episodes_ended == 0, "watchdog: frames on a flowing capture end no episode and start none");
+    ok(policy.capture_state == AEC_CAPTURE_FLOWING && policy.stalls_this_session == 0,
+       "watchdog: 10 s of frames stay flowing with no stall");
+
+    /* A gap shorter than the bound does not stall, however many waits time out in it. */
+    int64_t last = now;
+    for (int64_t t = last + 250; t < last + AEC_MIC_STALL_MS; t += 250)
+        if (aec_policy_mic_wait(&policy, t) != AEC_STALL_NONE) { ok(0, "watchdog: a short gap stalled"); break; }
+    ok(policy.capture_state == AEC_CAPTURE_FLOWING, "watchdog: a gap of 4.75 s does not stall");
+
+    /* At the bound: one stall, one reopen, and not again on the next wait. */
+    ok(aec_policy_mic_wait(&policy, last + AEC_MIC_STALL_MS) == AEC_STALL_REOPEN,
+       "watchdog: a gap of 5 s stalls and asks for a reopen");
+    ok(policy.capture_state == AEC_CAPTURE_STALLED && policy.stalls_this_session == 1,
+       "watchdog: the state is stalled and the stall is counted");
+    ok(aec_policy_mic_wait(&policy, last + AEC_MIC_STALL_MS + 250) == AEC_STALL_NONE,
+       "watchdog: the stall is declared once, not on every later wait");
+
+    /* A frame after the reopen clears it, and says so once. */
+    ok(aec_policy_mic_frame(&policy, last + AEC_MIC_STALL_MS + 300),
+       "watchdog: the first frame after a reopen ends the episode");
+    ok(policy.capture_state == AEC_CAPTURE_FLOWING && policy.consecutive_stalls == 0,
+       "watchdog: and the capture is flowing again");
+    ok(!aec_policy_mic_frame(&policy, last + AEC_MIC_STALL_MS + 305),
+       "watchdog: the next frame ends nothing");
+
+    /* Repeated stalls with no frame between them: reopen, reopen, exit. */
+    int64_t base = last + AEC_MIC_STALL_MS + 305;
+    aec_stall_action first = aec_policy_mic_wait(&policy, base + AEC_MIC_STALL_MS);
+    aec_stall_action second = aec_policy_mic_wait(&policy, base + 2 * AEC_MIC_STALL_MS);
+    aec_stall_action third = aec_policy_mic_wait(&policy, base + 3 * AEC_MIC_STALL_MS);
+    ok(first == AEC_STALL_REOPEN && second == AEC_STALL_REOPEN && third == AEC_STALL_EXIT,
+       "watchdog: three stalls in a row reopen twice, then ask for an exit");
+    ok(policy.stalls_this_session == 4, "watchdog: every stall of the session is counted");
+
+    /* A filter re-arm (an xrun) neither clears nor fakes a stall. */
+    aec_policy_xrun(&policy, base + 3 * AEC_MIC_STALL_MS + 1);
+    aec_policy_rearm(&policy, base + 3 * AEC_MIC_STALL_MS + 1);
+    ok(policy.capture_state == AEC_CAPTURE_STALLED, "watchdog: a filter re-arm does not clear a stall");
+
+    /* The status block says it in wall_capture.py's words. */
+    char status[4096];
+    size_t size = aec_policy_status(&policy, "2026-12-03T00:00:00Z", status, sizeof(status));
+    ok(size > 0 && strstr(status, "\"capture\": \"stalled\"") != NULL
+       && strstr(status, "\"capture_stalls_this_session\": 4") != NULL,
+       "watchdog: the status block publishes stalled and the session count");
+    aec_policy_mic_frame(&policy, base + 3 * AEC_MIC_STALL_MS + 2);
+    size = aec_policy_status(&policy, "2026-12-03T00:00:00Z", status, sizeof(status));
+    ok(size > 0 && strstr(status, "\"capture\": \"flowing\"") != NULL,
+       "watchdog: and flowing once frames return");
+}
+
 int main(void)
 {
     test_normalization();
@@ -719,6 +788,7 @@ int main(void)
     test_xrun();
     test_detection_latency_is_bounded();
     test_level_and_status();
+    test_microphone_watchdog();
     printf("\n%d PASS  %d FAIL\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -90,3 +90,58 @@ def test_upload_store_stays_writable_tc1820(immich_volumes):
 def test_knob_is_in_the_template_exactly_once_and_empty_tc1820():
     template = ENVEX.read_text(encoding="utf-8")
     assert re.findall(rf"(?m)^{KNOB}=(.*)$", template) == [""]
+
+
+# ── TC-2389: why a reimage cannot bring back the 2026-08 restart loop ─────────
+#
+# Immich v3.4.1's StorageService.onBootstrap (server/src/services/
+# storage.service.ts) keeps a per-folder "checked" flag in its database
+# (system_metadata, key SystemFlags.mountChecks). With no flag it calls
+# createMountFile, which makes the folder (recursively) and writes `.immich`
+# into it, empty or absent alike; with the flag set it only verifies, and a
+# missing `.immich` is an ImmichStartupError, which is the loop HomeHub WI-072
+# recorded. So the loop needs a database that survived with an emptied or
+# unmounted store. These assert the premise that a reimage gives Immich a fresh
+# database: immich_db is a named Docker volume, the installer's layout rebuilds
+# the system disk (and with it /var/lib/docker), and restore-volumes does not
+# bring the database back. They cannot show what a live hub does on its next
+# reimage.
+
+USER_DATA = STACK / "autoinstall" / "user-data"
+RESTORE = STACK / "provision" / "restore-volumes.sh"
+FIRSTBOOT = STACK / "autoinstall" / "firstboot.sh"
+
+
+def _code(path):
+    return "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
+                     if not line.lstrip().startswith("#"))
+
+
+def test_immichs_database_is_a_named_volume_on_the_system_disk_tc2389():
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert "immich_db:/var/lib/postgresql/data" in compose["services"]["immich-db"]["volumes"]
+    # Declared with no driver or options: a plain local volume under
+    # /var/lib/docker, not a bind onto a data drive that outlives a reimage.
+    assert compose["volumes"]["immich_db"] is None
+
+
+def test_a_reimage_rebuilds_the_system_disk_tc2389():
+    storage = yaml.safe_load(USER_DATA.read_text(encoding="utf-8"))["autoinstall"]["storage"]
+    assert storage["layout"]["name"] == "lvm"
+    assert "config" not in storage, "an explicit layout could preserve /var/lib/docker"
+
+
+def test_restore_volumes_does_not_bring_the_database_back_tc2389():
+    table = re.search(r"^DEFAULT_TABLE='([^']*)'", RESTORE.read_text(encoding="utf-8"), re.M)
+    assert table, "restore-volumes.sh's DEFAULT_TABLE moved; update this test"
+    entries = table.group(1).split()
+    assert entries, "the table parsed empty"
+    for entry in entries:
+        assert "immich" not in entry, entry
+
+
+def test_provisioning_writes_no_immich_marker_tc2389():
+    # A marker written by provisioning would defeat Immich's guard on a store
+    # that has really gone missing (WI-072's brief, point 4).
+    for path in [FIRSTBOOT, *sorted((STACK / "provision").glob("*.sh"))]:
+        assert ".immich" not in _code(path), path

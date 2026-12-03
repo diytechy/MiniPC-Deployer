@@ -595,6 +595,19 @@ resource: "generated"
 | [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
 | [LLR-1806](LLR-1806.md) | The retired Gemini source: refused by name, its keeper removed, its CLI row gone |
 | [LLR-1807](LLR-1807.md) | Actual Budget is neither run nor offered; its data and the auditor's build pin are left a… |
+| [LLR-1850](LLR-1850.md) | kids-app-update: verify before reading, then check the shape |
+| [LLR-1851](LLR-1851.md) | kids-app-update: stage, swap, restart, confirm; status and rollback |
+| [LLR-1852](LLR-1852.md) | make-kids-update.sh signs a clean export for the kiosk |
+| [LLR-1853](LLR-1853.md) | kids-image install: a verified, atomic copy onto the image partition |
+| [LLR-1854](LLR-1854.md) | kids-image grub and reflash: an entry that is never the default |
+| [LLR-1855](LLR-1855.md) | kids-push.sh: the hub side over SSH |
+| [LLR-1856](LLR-1856.md) | Explicit partitions and a generated reinstall seed |
+| [LLR-1857](LLR-1857.md) | kids-status and the no-PIN warning |
+| [LLR-1858](LLR-1858.md) | LCUS-2 readback is re-read before a mismatch is declared |
+| [LLR-1859](LLR-1859.md) | Start backoff after the fast window, and a settle before an open |
+| [LLR-1860](LLR-1860.md) | After every resume, the running audio readers are restarted once |
+| [LLR-1861](LLR-1861.md) | The echo canceller's microphone read is bounded by a stall watchdog |
+| [LLR-1862](LLR-1862.md) | The share monitor counts consecutive red checks across every external drive |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

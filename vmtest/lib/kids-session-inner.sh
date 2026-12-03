@@ -36,6 +36,8 @@ grep -qx 'KIDS_TOUCH_OUTPUT=HEADLESS-1' /etc/kids-kiosk/kiosk.env && [ "$(stat -
 cfg=/home/kiosk/.config/ottertube/config.json
 [ "$(jq -r .catalog "$cfg" 2>/dev/null)" = "$CATALOG" ] && [ "$(stat -c '%U %a' "$cfg")" = "kiosk 600" ] \
     && ok "TC-1623 OtterTube config.json seeded, kiosk 0600" || bad "TC-1623 config.json wrong: $(stat -c '%U %a' "$cfg" 2>&1) $(cat "$cfg" 2>&1)"
+[ "$(jq -r '"\(.youtubePlayer) \(.settings.controlsProfile)"' "$cfg" 2>/dev/null)" = "contained touch" ] \
+    && ok "TC-1623 config.json carries the contained player and touch controls (WI-221 M3)" || bad "TC-1623 owned keys missing: $(cat "$cfg" 2>&1)"
 grep -q -- '--autologin kiosk' /etc/systemd/system/getty@tty1.service.d/kids-autologin.conf \
     && ok "TC-1623 tty1 autologin drop-in" || bad "TC-1623 no autologin drop-in"
 echo '{"catalog":"https://parent.example.test/x.json"}' > "$cfg"

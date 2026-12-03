@@ -106,6 +106,12 @@
  * thread and `/run` is tmpfs, so this does not trade audio scheduling for UI
  * responsiveness. */
 #define STATUS_INTERVAL_MS 100
+/* HOW LONG ONE WAIT FOR THE MICROPHONE LASTS before the loop looks again at the
+ * stall clock, the stop flag, the tap retry and the mute file. A quarter of a
+ * second, as in wall_capture.py: it bounds how late a stall or a stop is seen
+ * and is no latency on the audio, which is read as soon as a block is there.
+ * The stall verdict itself (AEC_MIC_STALL_MS) is the policy core's. */
+#define MIC_WAIT_MS 250
 /* At least four blocks, so a ratio change can never starve the reference ring
  * mid-block (spike 6.5, block accounting). */
 #define REF_RING_BLOCKS 8
@@ -736,6 +742,56 @@ static int live(aec_engine *engine, const char *mic_name, const char *tap_name,
                 engine->status_due_ms = 0;
             }
         }
+        /* THE MICROPHONE READ IS BOUNDED (2026-11-25). The PCM is opened in
+         * blocking mode, and a device that stops delivering WITHOUT an error --
+         * the shape three readers on this panel hung in around a resume that
+         * night -- would hold a bare snd_pcm_readi() forever, with SIGTERM
+         * retried underneath it. So the loop waits for a block with a timeout
+         * first; a timeout is handed to the policy core, which alone decides
+         * when no frame means a stalled capture. A wait that returns an error
+         * falls through: the read below returns the same error at once and the
+         * xrun path handles it. */
+        int ready = snd_pcm_wait(mic_pcm, MIC_WAIT_MS);
+        if (ready == 0) {
+            int64_t wait_now = monotonic_ms();
+            aec_stall_action stall = aec_policy_mic_wait(&engine->policy, wait_now);
+            if (stall == AEC_STALL_NONE) continue;
+            /* Published now: no block means engine_block() publishes nothing. */
+            (void)aec_status_publisher_try_enqueue(&engine->publisher, &engine->policy);
+            if (stall == AEC_STALL_EXIT) {
+                journal("aec: no microphone frame from %s for %d s, %d times in a row; "
+                        "exiting so the unit's Restart= takes over", mic_name,
+                        AEC_MIC_STALL_MS / 1000, (int)engine->policy.consecutive_stalls);
+                status = 1;
+                break;
+            }
+            journal("aec: no microphone frame from %s for %d s; restarting both "
+                    "captures (stall %d of %d before an exit)", mic_name,
+                    AEC_MIC_STALL_MS / 1000, (int)engine->policy.consecutive_stalls,
+                    AEC_MIC_STALL_EXIT_COUNT);
+            /* The xrun path's restart, unchanged: both streams dropped and
+             * started together so the alignment is re-derived, not assumed. */
+            if (tap_pcm) {
+                if (!restart_capture_pair(mic_pcm, mic_name, tap_pcm, tap_name)) {
+                    snd_pcm_close(tap_pcm);
+                    tap_pcm = NULL;
+                    tap_retry_ms = monotonic_ms() + TAP_RETRY_MS;
+                    if (!restart_capture(mic_pcm, mic_name)) {
+                        status = 1;
+                        break;
+                    }
+                }
+            } else if (!restart_capture(mic_pcm, mic_name)) {
+                status = 1;
+                break;
+            }
+            engine->reference_fill = 0;
+            engine_reset_filter(engine);
+            aec_policy_xrun(&engine->policy, monotonic_ms());
+            engine->policy.xruns_this_session -= 1;  /* a stall, counted as one */
+            tap_base.usable = mic_base.usable = false;
+            continue;
+        }
         snd_pcm_sframes_t got = snd_pcm_readi(mic_pcm, mic_stereo, AEC_FRAME_SIZE);
         if (got < 0) {
             /* AN XRUN ON EITHER STREAM IS A STEP CHANGE IN OFFSET, which the
@@ -767,6 +823,12 @@ static int live(aec_engine *engine, const char *mic_name, const char *tap_name,
             continue;
         }
         if (got != AEC_FRAME_SIZE) continue;
+        if (aec_policy_mic_frame(&engine->policy, monotonic_ms())) {
+            journal("aec: microphone frames from %s are flowing again after %d "
+                    "stall(s) this session", mic_name,
+                    (int)engine->policy.stalls_this_session);
+            engine->status_due_ms = 0;
+        }
         for (size_t frame = 0; frame < AEC_FRAME_SIZE; frame++) {
             int32_t sum = (int32_t)mic_stereo[frame * 2] +
                           (int32_t)mic_stereo[frame * 2 + 1];

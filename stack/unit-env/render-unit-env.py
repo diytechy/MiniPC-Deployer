@@ -47,9 +47,13 @@ Contract:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import hashlib
 import os
 import re
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -102,8 +106,10 @@ def render_text(unit: str, keys: list, lines: dict) -> str:
 def write_private(path: Path, text: str) -> bool:
     """Write `text` to `path` atomically, 0600 (root:root when run as root).
 
-    Returns False and leaves the file alone when it already holds exactly this
-    text, so an unchanged render touches nothing."""
+    Uses a unique same-directory temporary file so concurrent writers never
+    truncate or race over a shared staging path. Returns False and leaves the
+    file alone when it already holds exactly this text, so an unchanged render
+    touches nothing."""
     data = text.encode("utf-8")
     try:
         if path.read_bytes() == data and (os.name != "posix" or
@@ -111,18 +117,27 @@ def write_private(path: Path, text: str) -> bool:
             return False
     except OSError:
         pass
-    tmp = path.with_name("." + path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            os.fchown(fd, 0, 0)
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(path))
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.fchown(fd, 0, 0)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return True
 
 
@@ -133,6 +148,48 @@ def make_private_dir(path: Path) -> None:
         os.chmod(str(path), 0o700)
         if os.geteuid() == 0:
             os.chown(str(path), 0, 0)
+
+
+@contextmanager
+def render_lock(out_dir: Path):
+    """Serialize renders targeting `out_dir` across the read and publish steps.
+
+    On POSIX, locks `out_dir`'s own directory fd via flock(2) so no extra lock
+    file is left inside `out_dir` or `/etc`. On Windows (unit tests), locks a
+    per-directory file in the system temp directory via msvcrt.locking."""
+    make_private_dir(out_dir)
+    if os.name == "posix":
+        import fcntl
+        fd = os.open(str(out_dir), os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+    else:
+        import msvcrt
+        tag = hashlib.sha256(str(out_dir.resolve()).encode("utf-8")).hexdigest()[:16]
+        lock_path = Path(tempfile.gettempdir()) / ("homehub-unit-env-%s.lock" % tag)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.02)
+            yield
+        finally:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            os.close(fd)
 
 
 def main(argv=None) -> int:
@@ -151,21 +208,21 @@ def main(argv=None) -> int:
         print("render-unit-env: no %s.env-keys under %s (known: %s)"
               % (", ".join(unknown), stack_dir, ", ".join(units)), file=sys.stderr)
         return 2
-    try:
-        lists = {u: read_key_list(units[u]) for u in (args.unit or units)}
-        text = env_file.read_bytes().decode("utf-8", errors="replace")
-    except (OSError, ValueError) as exc:
-        print("render-unit-env: REFUSED, nothing written: %s" % exc, file=sys.stderr)
-        return 1
-    lines = assignment_lines(text)
     out_dir = Path(args.out_dir)
-    make_private_dir(out_dir)
-    for unit, keys in lists.items():
-        path = out_dir / (unit + ".env")
-        changed = write_private(path, render_text(unit, keys, lines))
-        print("render-unit-env: %s %s (%d of %d keys set)"
-              % ("wrote" if changed else "unchanged", path,
-                 sum(1 for k in keys if k in lines), len(keys)))
+    with render_lock(out_dir):
+        try:
+            lists = {u: read_key_list(units[u]) for u in (args.unit or units)}
+            text = env_file.read_bytes().decode("utf-8", errors="replace")
+        except (OSError, ValueError) as exc:
+            print("render-unit-env: REFUSED, nothing written: %s" % exc, file=sys.stderr)
+            return 1
+        lines = assignment_lines(text)
+        for unit, keys in lists.items():
+            path = out_dir / (unit + ".env")
+            changed = write_private(path, render_text(unit, keys, lines))
+            print("render-unit-env: %s %s (%d of %d keys set)"
+                  % ("wrote" if changed else "unchanged", path,
+                     sum(1 for k in keys if k in lines), len(keys)))
     return 0
 
 

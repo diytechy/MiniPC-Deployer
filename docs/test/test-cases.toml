@@ -9494,8 +9494,8 @@ verifies = ["SR-198", "LLR-1804"]
 level = "Integration"
 method = "Run stack/unit-env/render-unit-env.py against a fixture stack .env with fake secrets into a temporary directory (tests/test_unit_env.py)."
 tier = "Smoke"
-parameters = """fixture lines={comment;quoted value with spaces;repeated key;CRLF;indented;value with escaped quotes and #}; run={all units;--unit one;--unit unknown;missing stack .env;re-render after a key is removed}"""
-expected = """Each file holds only its unit's keys, each the stack .env's last line for it byte for byte, and parses to the same values as read_env_text; files are 0600 in a 0700 directory; --unit renders one file; an unknown unit exits 2; a missing stack .env exits 1 and writes nothing; a re-render drops a removed key."""
+parameters = """fixture lines={comment;quoted value with spaces;repeated key;CRLF;indented;value with escaped quotes and #}; run={all units;--unit one;--unit unknown;missing stack .env;re-render after a key is removed;overlapping writes;concurrent processes across read+publish}"""
+expected = """Each file holds only its unit's keys, each the stack .env's last line for it byte for byte, and parses to the same values as read_env_text; files are 0600 in a 0700 directory; --unit renders one file; an unknown unit exits 2; a missing stack .env exits 1 and writes nothing; a re-render drops a removed key; overlapping writes use distinct same-directory temp files and leave no stray temp files; concurrent renderers serialize across read and publish so no stale or truncated file is written."""
 automated = "Yes"
 status = "Drafted"
 

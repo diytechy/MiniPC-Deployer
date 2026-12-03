@@ -240,6 +240,81 @@ def test_tc2318_a_rerender_drops_a_key_removed_from_the_stack_env_llr1804(tmp_pa
     assert "SLEEP_ENABLED" not in (out / "homehub-sleep.env").read_text()
 
 
+def test_tc2318_write_private_uses_unique_same_dir_temp_files_llr1804(tmp_path, monkeypatch):
+    """M8: overlapping writes to the same unit must not share a fixed .tmp filename."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("render_unit_env", RENDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    target = tmp_path / "homehub-sleep.env"
+    seen_tmps = []
+    real_replace = os.replace
+    nested_done = False
+
+    def overlapping_replace(src, dst):
+        nonlocal nested_done
+        seen_tmps.append(Path(src))
+        if not nested_done:
+            nested_done = True
+            # While the first write's staging file is ready to replace, run a second write.
+            mod.write_private(target, "SLEEP_ENABLED=second\n")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", overlapping_replace)
+    assert mod.write_private(target, "SLEEP_ENABLED=first\n") is True
+    assert len(seen_tmps) == 2
+    assert seen_tmps[0] != seen_tmps[1], "concurrent writes collided on the same temp path"
+    assert all(p.parent == tmp_path for p in seen_tmps)
+    assert [p.name for p in tmp_path.iterdir()] == ["homehub-sleep.env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock serialization test runs on POSIX")
+def test_tc2318_concurrent_renders_serialize_across_read_and_publish_llr1804(tmp_path):
+    """M8: a second renderer waits across read+publish and never publishes a stale or truncated file."""
+    import fcntl
+    import time
+
+    envf = tmp_path / "stack.env"
+    envf.write_bytes(b"SLEEP_ENABLED=v1\n")
+    out = tmp_path / "out"
+    out.mkdir(mode=0o700)
+
+    lock_fd = os.open(str(out), os.O_RDONLY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        proc = subprocess.Popen(
+            [sys.executable, str(RENDER), "--env-file", str(envf),
+             "--out-dir", str(out), "--unit", "homehub-sleep"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(0.25)
+        assert proc.poll() is None, "renderer did not block on the output directory lock"
+        envf.write_bytes(b"SLEEP_ENABLED=v2\n")
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+    stdout, stderr = proc.communicate(timeout=15)
+    assert proc.returncode == 0, stderr
+    rendered = (out / "homehub-sleep.env").read_text(encoding="utf-8")
+    assert "SLEEP_ENABLED=v2\n" in rendered and "v1" not in rendered
+
+    # Parallel burst: 10 renderers targeting the same directory all succeed and leave no temp files.
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(RENDER), "--env-file", str(envf),
+             "--out-dir", str(out), "--unit", "homehub-sleep"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(10)
+    ]
+    for p in procs:
+        _, err = p.communicate(timeout=15)
+        assert p.returncode == 0, err
+    assert [p.name for p in out.iterdir()] == ["homehub-sleep.env"]
+
+
 # -- TC-2319: an AI tool sees none of the service's own environment ------------
 
 @pytest.mark.skipif(os.name != "posix", reason="the service runs on Linux")

@@ -4663,14 +4663,14 @@ status = "Drafted"
 [design.LLR-1853]
 sr_refs = ["SR-209"]
 title = "kids-image install: a verified, atomic copy onto the image partition"
-detail = """stack/autoinstall/kids/kids-image.sh install <iso> <sha256>: refuses (exit 2) a malformed SHA-256, an unmounted /var/lib/kids-image, an ISO whose SHA-256 differs, an ISO without /nocloud-reinstall/user-data (checked with xorriso when installed), or too little room; copies to kids-kiosk.iso.new, re-checks the copy's SHA-256, renames it over kids-kiosk.iso, records kids-kiosk.iso.sha256, then renders the GRUB entry."""
+detail = """stack/autoinstall/kids/kids-image.sh install <iso> <sha256>: refuses (exit 2) a symlink or missing ISO, a malformed SHA-256, an unmounted /var/lib/kids-image, an ISO whose SHA-256 differs, or too little room; copies to kids-kiosk.iso.new, re-checks the staged copy's SHA-256 and runs stack/autoinstall/kids/kids-image-verify.py (/usr/local/sbin/kids-image-verify, using xorriso and python3-yaml, both shipped in kids/packages.list) to confirm /nocloud-reinstall/user-data is an unattended kids-kiosk seed preserving the disk, all partitions and the kids-image ext4 format/mount (refusing if xorriso or the verifier is unavailable); only then renames it over kids-kiosk.iso, records kids-kiosk.iso.sha256 and renders the GRUB entry."""
 test_refs = "TC-2381"
 status = "Drafted"
 
 [design.LLR-1854]
 sr_refs = ["SR-209"]
 title = "kids-image grub and reflash: an entry that is never the default"
-detail = """grub: with kids-kiosk.iso present, writes /etc/grub.d/42_kids_reinstall (menuentry --id kids-reinstall: search --fs-uuid of the partition, loopback, linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---, initrd) and /etc/default/grub.d/42-kids-image.cfg (GRUB_DEFAULT=saved), then update-grub; with none, removes the entry. reflash refuses without --yes, without an image or without the entry, else grub-reboot kids-reinstall and reboot. kids-firstboot.sh runs grub (failure is a warning), so a kiosk reinstalled from the partition gets its entry back. user-data installs both scripts in /usr/local/sbin and step 7 requires them and /var/lib/kids-image."""
+detail = """grub: with kids-kiosk.iso present, writes /etc/grub.d/42_kids_reinstall (menuentry --id kids-reinstall: search --fs-uuid of the partition, loopback, linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---, initrd) and /etc/default/grub.d/42-kids-image.cfg (GRUB_DEFAULT=saved), then update-grub; with none, removes the entry. reflash refuses without --yes, without an image, without the entry, or if kids-image-verify fails on the staged ISO (or is unavailable), else grub-reboot kids-reinstall and reboot. kids-firstboot.sh runs grub (failure is a warning), so a kiosk reinstalled from the partition gets its entry back. user-data installs kids-app-update, kids-image and kids-image-verify in /usr/local/sbin and step 7 requires them, /usr/bin/xorriso and /var/lib/kids-image."""
 test_refs = "TC-2381"
 status = "Drafted"
 

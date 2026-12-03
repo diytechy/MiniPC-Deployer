@@ -9572,10 +9572,10 @@ status = "Drafted"
 [test.TC-2381]
 verifies = ["SR-209", "LLR-1853", "LLR-1854"]
 level = "Shell integration"
-method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2381 section) on a scratch tree with a stand-in partition UUID."
+method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2381 section) on a scratch tree with a stand-in partition UUID and tests/test_kids_image.py verifier unit tests."
 tier = "Full"
-parameters = "iso={absent;wrong sha256;good}; uuid={valid;malformed}; reflash={no image;without --yes;with --yes}"
-expected = """A wrong SHA-256 is refused and copies nothing; a good ISO lands byte for byte; the GRUB script, run as update-grub would, prints an entry with id kids-reinstall that searches the stated UUID and boots iso-scan/filename=/kids-kiosk.iso with the quoted /cdrom/nocloud-reinstall/ seed; GRUB_DEFAULT=saved is written; with the ISO gone the entry is removed; reflash refuses without --yes or an image."""
+parameters = "iso={absent;wrong sha256;no reinstall seed;non-preserving seed;good}; verifier={present;xorriso absent}; uuid={valid;malformed}; reflash={no image;without --yes;unsafe staged ISO;xorriso absent;with --yes}"
+expected = """A wrong SHA-256, missing reinstall seed, non-preserving reinstall seed, or missing xorriso/verifier are each refused (exit 2) and copy nothing; a good preserving ISO lands byte for byte; the GRUB script, run as update-grub would, prints an entry with id kids-reinstall that searches the stated UUID and boots iso-scan/filename=/kids-kiosk.iso with the quoted /cdrom/nocloud-reinstall/ seed; GRUB_DEFAULT=saved is written; with the ISO gone the entry is removed; reflash refuses without --yes, without an image, with an unsafe staged ISO or without xorriso."""
 automated = "Yes"
 status = "Drafted"
 

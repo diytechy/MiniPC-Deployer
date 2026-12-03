@@ -118,3 +118,60 @@ def test_confirm_seed_awk_still_drops_the_pin_tc2383():
     assert "match" not in disk
     assert disk["ptable"] == "gpt"  # only the selector went
     assert confirm["autoinstall"]["interactive-sections"] == ["storage"]
+
+
+def _load_verifier():
+    import importlib.util
+    path = REPO / "stack" / "autoinstall" / "kids" / "kids-image-verify.py"
+    spec = importlib.util.spec_from_file_location("kids_image_verify", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _dump_seed(doc):
+    return "#cloud-config\n" + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, width=4096)
+
+
+def test_verifier_and_xorriso_are_shipped_in_kids_image_tc2381():
+    pkgs = [
+        line.split("#", 1)[0].strip()
+        for line in (REPO / "stack" / "autoinstall" / "kids" / "packages.list").read_text(encoding="utf-8").splitlines()
+    ]
+    assert "xorriso" in pkgs
+    assert "python3-yaml" in pkgs
+    ud = USER_DATA.read_text(encoding="utf-8")
+    assert "kids-image-verify.py /target/usr/local/sbin/kids-image-verify" in ud
+    assert "/usr/local/sbin/kids-image-verify" in ud
+    assert "/usr/bin/xorriso" in ud
+
+
+def test_verifier_accepts_generated_reinstall_seed_tc2381():
+    verifier = _load_verifier()
+    seed = kids_reinstall_seed.build(_pinned())
+    verifier.verify_reinstall_seed_text(_dump_seed(seed))
+
+
+@pytest.mark.parametrize("mutate,fragment", [
+    (lambda d: d["autoinstall"].update({"interactive-sections": ["storage"]}), "unattended"),
+    (lambda d: d["autoinstall"]["identity"].update({"username": "hubops"}), "kids kiosk"),
+    (lambda d: _by_type(d["autoinstall"]["storage"]["config"], "disk")[0].update({"preserve": False}), "disk does not have preserve"),
+    (lambda d: _by_type(d["autoinstall"]["storage"]["config"], "disk")[0].update({"wipe": "superblock"}), "disk carries a wipe"),
+    (lambda d: [a.update({"preserve": False}) for a in d["autoinstall"]["storage"]["config"] if a.get("label") == "kids-image"], "kids-image format does not have preserve"),
+    (lambda d: [a.update({"wipe": "superblock"}) for a in d["autoinstall"]["storage"]["config"] if a.get("id") == "part-image"], "kids-image partition carries a wipe"),
+    (lambda d: [a.update({"preserve": False}) for a in d["autoinstall"]["storage"]["config"] if a.get("id") == "part-root"], "partition 'part-root' does not have preserve"),
+])
+def test_verifier_rejects_unsafe_reinstall_seed_tc2381(mutate, fragment):
+    verifier = _load_verifier()
+    seed = copy.deepcopy(kids_reinstall_seed.build(_pinned()))
+    mutate(seed)
+    with pytest.raises(ValueError, match=fragment):
+        verifier.verify_reinstall_seed_text(_dump_seed(seed))
+
+
+def test_verifier_rejects_missing_cloud_config_header_tc2381():
+    verifier = _load_verifier()
+    seed = kids_reinstall_seed.build(_pinned())
+    raw = yaml.safe_dump(seed, sort_keys=False, default_flow_style=False, width=4096)
+    with pytest.raises(ValueError, match="#cloud-config"):
+        verifier.verify_reinstall_seed_text(raw)

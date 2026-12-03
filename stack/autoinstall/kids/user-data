@@ -288,6 +288,7 @@ autoinstall:
     # kidsops through sudo (kids-push.sh on the hub side).
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-app-update.sh /target/usr/local/sbin/kids-app-update
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-image.sh /target/usr/local/sbin/kids-image
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-image-verify.py /target/usr/local/sbin/kids-image-verify
     # WI-221 M2: the operator's pre-hand-over check (parent PIN, OtterTube's keys).
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-status.sh /target/usr/local/sbin/kids-status
     - curtin in-target --target=/target -- systemctl enable kids-firstboot.service
@@ -314,7 +315,8 @@ autoinstall:
                  /etc/systemd/system/kids-firstboot.service /usr/local/sbin/kids-firstboot.sh \
                  /etc/kids-kiosk/sway.config \
                  /usr/local/bin/kids-kiosk.sh /usr/local/bin/kids-outputs.sh /usr/local/bin/kids-app-loop.sh \
-                 /usr/local/sbin/kids-app-update /usr/local/sbin/kids-image /usr/local/sbin/kids-status /var/lib/kids-image; do
+                 /usr/local/sbin/kids-app-update /usr/local/sbin/kids-image /usr/local/sbin/kids-image-verify \
+                 /usr/bin/xorriso /usr/local/sbin/kids-status /var/lib/kids-image; do
           [ -e "$p" ] || missing="$missing $p"
         done
         if [ -n "$missing" ]; then

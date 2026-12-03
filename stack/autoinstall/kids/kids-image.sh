@@ -36,6 +36,10 @@ IMAGE_DIR=${KIDS_IMAGE_DIR:-$ROOT/var/lib/kids-image}
 ISO_NAME=kids-kiosk.iso
 GRUB_SCRIPT=${KIDS_GRUB_SCRIPT:-$ROOT/etc/grub.d/42_kids_reinstall}
 GRUB_DEFAULTS=${KIDS_GRUB_DEFAULTS:-$ROOT/etc/default/grub.d/42-kids-image.cfg}
+VERIFIER=${KIDS_IMAGE_VERIFIER:-$ROOT/usr/local/sbin/kids-image-verify}
+if [ -n "$ROOT" ] && [ -z "${KIDS_IMAGE_VERIFIER:-}" ] && [ ! -e "$VERIFIER" ]; then
+    VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kids-image-verify.py"
+fi
 ENTRY_ID=kids-reinstall
 MIN_FREE_MARGIN=$(( 64 * 1024 * 1024 ))
 
@@ -44,6 +48,21 @@ refuse() { log "REFUSED: $*"; exit 2; }
 
 valid_sha256() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 valid_uuid()   { [[ "$1" =~ ^[0-9A-Fa-f-]{8,36}$ ]]; }
+
+# verify_reinstall_iso <iso>: fail closed unless xorriso, python3 and the
+# shipped verifier confirm /nocloud-reinstall/user-data is an unattended kids
+# kiosk seed that preserves the kids-image partition.
+verify_reinstall_iso() {
+    local target=$1 err
+    [ -n "$VERIFIER" ] && [ -r "$VERIFIER" ] \
+        || refuse "ISO verifier ($VERIFIER) is unavailable - refusing without checking the reinstall seed"
+    command -v python3 >/dev/null 2>&1 \
+        || refuse "python3 is unavailable - refusing without checking the reinstall seed"
+    command -v xorriso >/dev/null 2>&1 \
+        || refuse "xorriso is unavailable - refusing without checking the reinstall seed"
+    err=$(python3 "$VERIFIER" "$target" 2>&1) \
+        || refuse "ISO reinstall-seed check failed: ${err:-invalid reinstall seed}"
+}
 
 # image_uuid: the filesystem UUID of the partition holding IMAGE_DIR. A test
 # against a scratch tree has no such partition; KIDS_TEST_IMAGE_UUID stands in,
@@ -104,30 +123,26 @@ do_grub() {
 
 do_install() {
     local iso=${1:-} want=${2:-} size free got tmp
-    [ -n "$iso" ] && [ -f "$iso" ] || refuse "no such ISO: '${iso}'"
+    [ -n "$iso" ] && [ ! -L "$iso" ] && [ -f "$iso" ] || refuse "no such ISO: '${iso}'"
     valid_sha256 "$want" || refuse "the second argument must be the ISO's SHA-256 (64 hex)"
     is_mounted || refuse "$IMAGE_DIR is not a mounted partition - this kiosk predates the image partition; reinstall it from the USB stick once"
     got=$(sha256sum "$iso" | cut -d' ' -f1)
     [ "$got" = "$want" ] || refuse "the ISO's SHA-256 is $got, not $want"
-    # The ISO must be a kiosk image that carries the reinstall seed; a hub or
-    # panel ISO, or an older kiosk ISO, would boot an install that wipes this
-    # partition or one that waits at a prompt.
-    if command -v xorriso >/dev/null 2>&1; then
-        xorriso -indev "$iso" -find /nocloud-reinstall/user-data 2>/dev/null | grep -q nocloud-reinstall \
-            || refuse "the ISO has no /nocloud-reinstall/user-data - it is not a kids kiosk image built for reflashing"
-    else
-        log "xorriso is not installed; the ISO's reinstall seed was not checked (its SHA-256 was)"
-    fi
     size=$(stat -c %s "$iso")
     free=$(( $(df --output=avail -B1 "$IMAGE_DIR" | tail -n 1) + $( [ -f "$IMAGE_DIR/$ISO_NAME" ] && stat -c %s "$IMAGE_DIR/$ISO_NAME" || echo 0) ))
     [ "$free" -gt $(( size + MIN_FREE_MARGIN )) ] || refuse "the image partition has room for $free bytes; the ISO is $size"
-    # Atomic: copy beside, check the copy, rename over. The old image stays
-    # bootable until the rename, and the reinstall entry names the file.
+    # Atomic: copy beside, check SHA-256 AND the preserving reinstall seed on
+    # the root-owned staged copy, then rename over. The old image stays bootable
+    # until the rename, and the reinstall entry names the file.
     tmp=$IMAGE_DIR/$ISO_NAME.new
     rm -f "$tmp"   # an old .new is only the remains of an interrupted copy
     cp "$iso" "$tmp" || { rm -f "$tmp"; log "FAILED: could not copy the image onto the partition"; exit 1; }
     sync "$tmp" 2>/dev/null || true
     [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$want" ] || { rm -f "$tmp"; log "FAILED: the copy on the partition does not match"; exit 1; }
+    if ! ( verify_reinstall_iso "$tmp" ); then
+        rm -f "$tmp"
+        exit 2
+    fi
     mv "$tmp" "$IMAGE_DIR/$ISO_NAME" || { rm -f "$tmp"; log "FAILED: could not move the image into place"; exit 1; }
     printf '%s  %s\n' "$want" "$ISO_NAME" > "$IMAGE_DIR/$ISO_NAME.sha256"
     log "image installed ($size bytes, sha256 $want)"
@@ -146,6 +161,7 @@ do_reflash() {
     [ "${1:-}" = "--yes" ] || refuse "reflash ERASES the kiosk (everything but the image partition); say 'reflash --yes'"
     [ -f "$IMAGE_DIR/$ISO_NAME" ] || refuse "there is no image on the partition to reinstall from"
     [ -f "$GRUB_SCRIPT" ] || refuse "there is no reinstall entry; run 'kids-image grub' first"
+    verify_reinstall_iso "$IMAGE_DIR/$ISO_NAME"
     if [ -n "$ROOT" ]; then log "(test tree: would grub-reboot $ENTRY_ID and reboot)"; return 0; fi
     grub-reboot "$ENTRY_ID" || { log "FAILED: grub-reboot"; exit 1; }
     log "the next boot reinstalls the kiosk from its image partition; rebooting"

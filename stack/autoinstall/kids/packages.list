@@ -61,6 +61,8 @@ gir1.2-glib-2.0
 # ── remote management ─────────────────────────────────────────────────────────
 openssh-server
 unattended-upgrades
+xorriso                # kids-image-verify reads /nocloud-reinstall/user-data from staged ISOs (SR-209)
+python3-yaml           # kids-image-verify parses and checks the preserving reinstall seed (SR-209)
 
 # ── OtterTube's Electron runtime (DT_NEEDED of ottertube-desktop) ─────────────
 libasound2t64

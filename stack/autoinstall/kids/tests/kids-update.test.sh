@@ -225,15 +225,39 @@ bash "$IMG" grub >/dev/null 2>&1; check "grub with no image: succeeds" 0 "$?"
 bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash with no image: refused" 2 "$?"
 
 ISO=$W/kids.iso
-if command -v xorriso >/dev/null; then
-    mkdir -p "$W/isoroot/nocloud-reinstall"; echo '#cloud-config' > "$W/isoroot/nocloud-reinstall/user-data"
-    xorriso -as mkisofs -quiet -o "$ISO" "$W/isoroot" 2>/dev/null
+if command -v xorriso >/dev/null && command -v python3 >/dev/null; then
+    mkdir -p "$W/isoroot/nocloud-reinstall"
+    python3 "$REPO/vmtest/lib/kids_reinstall_seed.py" "$KIDS/user-data" "$W/isoroot/nocloud-reinstall/user-data"
+    xorriso -as mkisofs -quiet -R -o "$ISO" "$W/isoroot" 2>/dev/null
+    # Bad ISO 1: no reinstall seed at all.
+    mkdir -p "$W/isonoseed"; echo hi > "$W/isonoseed/readme.txt"
+    xorriso -as mkisofs -quiet -R -o "$W/noseed.iso" "$W/isonoseed" 2>/dev/null
+    # Bad ISO 2: carries the destructive pinned seed (preserve: false) under nocloud-reinstall.
+    mkdir -p "$W/isowipe/nocloud-reinstall"
+    cp "$KIDS/user-data" "$W/isowipe/nocloud-reinstall/user-data"
+    xorriso -as mkisofs -quiet -R -o "$W/wipe.iso" "$W/isowipe" 2>/dev/null
 else
     head -c 4096 /dev/urandom > "$ISO"
 fi
 SHA=$(sha256sum "$ISO" | cut -d' ' -f1)
 bash "$IMG" install "$ISO" "$(printf '0%.0s' {1..64})" >/dev/null 2>&1; check "an ISO that is not the stated SHA-256: refused" 2 "$?"
 [ ! -e "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" ] && ok "and nothing is copied" || bad "a refused ISO was copied"
+if [ -f "$W/noseed.iso" ]; then
+    SHA_NOSEED=$(sha256sum "$W/noseed.iso" | cut -d' ' -f1)
+    bash "$IMG" install "$W/noseed.iso" "$SHA_NOSEED" >/dev/null 2>&1
+    check "M3 ISO without /nocloud-reinstall/user-data: refused" 2 "$?"
+    SHA_WIPE=$(sha256sum "$W/wipe.iso" | cut -d' ' -f1)
+    bash "$IMG" install "$W/wipe.iso" "$SHA_WIPE" >/dev/null 2>&1
+    check "M3 ISO with non-preserving reinstall seed: refused" 2 "$?"
+    # Without xorriso on PATH, install must refuse rather than accept by checksum alone.
+    NOXOR_BIN=$W/noxor-bin; mkdir -p "$NOXOR_BIN"
+    for cmd in bash sh cat cp mv rm mkdir dirname basename stat df sync sha256sum cut grep findmnt install chmod printf head tail tr python3; do
+        p=$(command -v "$cmd" 2>/dev/null) && ln -sf "$p" "$NOXOR_BIN/$cmd"
+    done
+    PATH="$NOXOR_BIN" bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1
+    check "M3 install refused when xorriso is unavailable" 2 "$?"
+    [ ! -e "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" ] && ok "M3 refused installs leave no ISO on the partition" || bad "M3 refused install left an ISO"
+fi
 bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "the stated ISO installs" 0 "$?"
 check "the partition holds it, byte for byte" "$SHA" "$(sha256sum "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" | cut -d' ' -f1)"
 [ -x "$GS" ] && ok "the GRUB script is written and executable" || bad "no executable $GS"
@@ -245,6 +269,12 @@ grep -q -- "--id kids-reinstall" <<< "$entry" && ok "the entry has the id reflas
 grep -qx 'GRUB_DEFAULT=saved' "$KIDS_ROOT/etc/default/grub.d/42-kids-image.cfg" && ok "GRUB_DEFAULT=saved so grub-reboot works" || bad "no GRUB_DEFAULT=saved"
 bash "$IMG" reflash >/dev/null 2>&1; check "reflash without --yes: refused" 2 "$?"
 bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash --yes with an image and an entry: proceeds" 0 "$?"
+if [ -f "$W/wipe.iso" ]; then
+    cp "$W/wipe.iso" "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso"
+    bash "$IMG" reflash --yes >/dev/null 2>&1; check "M3 reflash refuses a staged ISO with a non-preserving seed" 2 "$?"
+    cp "$ISO" "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso"
+    PATH="$NOXOR_BIN" bash "$IMG" reflash --yes >/dev/null 2>&1; check "M3 reflash refuses when xorriso is unavailable" 2 "$?"
+fi
 rm -f "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso"
 bash "$IMG" grub >/dev/null 2>&1
 [ ! -e "$GS" ] && ok "with the image gone, grub removes the entry" || bad "a stale entry was left"

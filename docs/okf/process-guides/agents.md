@@ -1,7 +1,7 @@
 ---
 type: "Process Guide"
 title: "AGENTS.md \u2014 Agent & Contributor Guide"
-description: "These rules are the same in every repo the Owner keeps, so a session started from any repo's root works the same way and points back to HomeHub, the household's private coordination repo. On branches, where work is tracked, tests and revie\u2026"
+description: "These rules are the same in every repo the Owner keeps, so a session started from any repo's top folder works the same way and points back to HomeHub, the household's private coordination repo. On branches, where work is tracked, tests and\u2026"
 tags: []
 resource: "AGENTS.md"
 ---
@@ -9,6 +9,6 @@ resource: "AGENTS.md"
 
 # agents — AGENTS.md — Agent & Contributor Guide
 
-**Summary.** These rules are the same in every repo the Owner keeps, so a session started from any repo's root works the same way and points back to HomeHub, the household's private coordination repo. On branches, where work is tracked, tests and revie…
+**Summary.** These rules are the same in every repo the Owner keeps, so a session started from any repo's top folder works the same way and points back to HomeHub, the household's private coordination repo. On branches, where work is tracked, tests and…
 
 **Source (unmodified).** [AGENTS.md](../../../AGENTS.md).

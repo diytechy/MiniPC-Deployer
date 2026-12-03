@@ -32,11 +32,11 @@ stage = DevStg-Reqs
 stage-ord = 2
 stage-of = 8
 floored = yes
-settled-stage = DevStg-Below
+settled-stage = DevStg-Needs
 live-stage = DevStg-Reqs
 phase = (none)
-per-phase = (default)=DevStg-Below
+per-phase = (default)=DevStg-Needs
 per-phase-live = (default)=DevStg-Reqs
-drafted = 1780
-fingerprint = sha256:307c0ac40df22c05ace1d9b478c31647d5a132c0cc35747e5215d45e4def2924
-# computed 2026-12-03 (as-of 6a8443d)
+drafted = 1777
+fingerprint = sha256:ab0fc3ffb310f2a8d1919fdc05d8c1e93624b8b02c05776609856b13f746e9a3
+# computed 2026-12-03 (as-of 81adfed)

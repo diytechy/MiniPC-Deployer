@@ -559,7 +559,7 @@ acceptance_criteria = """Hermetic tests drive the classifier against a temporary
 permutations = """previous={clean,recovery,watchdog,panic,unexplained,first}; stamp={absent,this-boot,other-boot,with-intent}; bootstatus={absent,0,CARDRESET}; pstore={none,new,seen}; commit={ok,ENOSPC}; slice={readable,absent}; staging={clean,left-behind}; event={names-backup,unrelated,older-than-temp,none}"""
 priority = "S"
 verification_method = "Test"
-status = "Drafted"
+status = "Accepted"
 # work package (the old Phase label; not a kit delivery phase): hub-recovery
 
 [requirement.SR-050]
@@ -571,7 +571,7 @@ acceptance_criteria = """Hermetic tests with injected clocks, procfs, cgroupfs, 
 permutations = """psi={calm,pressured,unreadable}; cadence={5s,gap}; clock={steady,wall-jump,suspend}; victim={eligible,protected,small,unidentified,host,backup-slice}; kill={confirmed,did-not-take}; docker={agrees,ghost-restart,ghost-rm,no-answer}; repeat={first,second-in-hour}; telemetry={flowing,blocked}; mode={contain,braked,report-only}; sshd={answers,silent}"""
 priority = "S"
 verification_method = "Test"
-status = "Drafted"
+status = "Accepted"
 # work package (the old Phase label; not a kit delivery phase): hub-recovery
 
 [requirement.SR-051]
@@ -583,7 +583,7 @@ acceptance_criteria = """Hermetic tests assert: SIGTERM without authorisation se
 permutations = """tiers={contain,full}; device={wdat_wdt,iTCO_wdt,softdog,none}; sigterm={reboot,restart,disarm,stale-disarm}; escalation={sigterm-in-time,none-in-120s}; counted={0,2,3,4-after-23h}; reset={none,explicit,24h-quiet}; bootstatus={unproven,proven}; knob-off={idle,armed,undisarmable}"""
 priority = "S"
 verification_method = "Test"
-status = "Drafted"
+status = "Accepted"
 # work package (the old Phase label; not a kit delivery phase): hub-recovery
 
 [requirement.SR-060]

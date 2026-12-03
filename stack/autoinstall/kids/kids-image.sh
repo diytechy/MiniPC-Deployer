@@ -48,19 +48,55 @@ refuse() { log "REFUSED: $*"; exit 2; }
 
 valid_sha256() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 valid_uuid()   { [[ "$1" =~ ^[0-9A-Fa-f-]{8,36}$ ]]; }
+valid_host()   { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; }
+valid_partn()  { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
+
+# expected_hostname: read the installed kiosk's trusted hostname from
+# /etc/hostname (e.g. kids-kiosk on production or kids-kiosk-vmtest in SIM).
+expected_hostname() {
+    local h=""
+    if [ -r "$ROOT/etc/hostname" ]; then
+        h=$(tr -d '[:space:]' < "$ROOT/etc/hostname" 2>/dev/null || true)
+    elif [ -z "$ROOT" ]; then
+        h=$(hostname 2>/dev/null | tr -d '[:space:]' || true)
+    fi
+    printf '%s' "$h"
+}
+
+# image_part_number: the partition number (e.g. 3) holding IMAGE_DIR on the
+# live kiosk. In a scratch test tree, KIDS_TEST_IMAGE_PARTN stands in (honoured
+# only when KIDS_ROOT is set).
+image_part_number() {
+    if [ -n "$ROOT" ] && [ -n "${KIDS_TEST_IMAGE_PARTN:-}" ]; then
+        printf '%s' "$KIDS_TEST_IMAGE_PARTN"
+        return 0
+    fi
+    local src
+    src=$(findmnt -n -o SOURCE --mountpoint "$IMAGE_DIR" 2>/dev/null || true)
+    [ -n "$src" ] || return 1
+    lsblk -dn -o PARTN "$src" 2>/dev/null | tr -d '[:space:]'
+}
 
 # verify_reinstall_iso <iso>: fail closed unless xorriso, python3 and the
-# shipped verifier confirm /nocloud-reinstall/user-data is an unattended kids
-# kiosk seed that preserves the kids-image partition.
+# shipped verifier confirm boot files, NoCloud metadata and the full preserving
+# storage graph against this kiosk's installed hostname and image partition.
 verify_reinstall_iso() {
-    local target=$1 err
+    local target=$1 err want_host want_partn
     [ -n "$VERIFIER" ] && [ -r "$VERIFIER" ] \
         || refuse "ISO verifier ($VERIFIER) is unavailable - refusing without checking the reinstall seed"
     command -v python3 >/dev/null 2>&1 \
         || refuse "python3 is unavailable - refusing without checking the reinstall seed"
     command -v xorriso >/dev/null 2>&1 \
         || refuse "xorriso is unavailable - refusing without checking the reinstall seed"
-    err=$(python3 "$VERIFIER" "$target" 2>&1) \
+    want_host=$(expected_hostname)
+    valid_host "$want_host" \
+        || refuse "cannot read a valid kiosk hostname from $ROOT/etc/hostname"
+    want_partn=$(image_part_number)
+    valid_partn "$want_partn" \
+        || refuse "cannot determine the partition number holding $IMAGE_DIR"
+    err=$(python3 "$VERIFIER" "$target" \
+        --expected-hostname "$want_host" \
+        --expected-part-number "$want_partn" 2>&1) \
         || refuse "ISO reinstall-seed check failed: ${err:-invalid reinstall seed}"
 }
 

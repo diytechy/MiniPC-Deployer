@@ -149,7 +149,7 @@ def test_verifier_and_xorriso_are_shipped_in_kids_image_tc2381():
 def test_verifier_accepts_generated_reinstall_seed_tc2381():
     verifier = _load_verifier()
     seed = kids_reinstall_seed.build(_pinned())
-    verifier.verify_reinstall_seed_text(_dump_seed(seed))
+    verifier.verify_reinstall_seed_text(_dump_seed(seed), expected_hostname="kids-kiosk", expected_part_number=3)
 
 
 @pytest.mark.parametrize("mutate,fragment", [
@@ -160,13 +160,27 @@ def test_verifier_accepts_generated_reinstall_seed_tc2381():
     (lambda d: [a.update({"preserve": False}) for a in d["autoinstall"]["storage"]["config"] if a.get("label") == "kids-image"], "kids-image format does not have preserve"),
     (lambda d: [a.update({"wipe": "superblock"}) for a in d["autoinstall"]["storage"]["config"] if a.get("id") == "part-image"], "kids-image partition carries a wipe"),
     (lambda d: [a.update({"preserve": False}) for a in d["autoinstall"]["storage"]["config"] if a.get("id") == "part-root"], "partition 'part-root' does not have preserve"),
+    (lambda d: d["autoinstall"]["storage"]["config"].append(
+        {"type": "format", "id": "fmt-reformat-image", "volume": "part-image", "fstype": "ext4", "preserve": False}
+    ), "more than one format"),
+    (lambda d: d["autoinstall"]["storage"]["config"].append(
+        {"type": "lvm_volgroup", "id": "vg0", "name": "vg0", "devices": ["part-image"]}
+    ), "unsupported storage action type"),
+    (lambda d: d["autoinstall"]["storage"].update({"layout": {"name": "lvm"}}), "unexpected storage keys"),
 ])
 def test_verifier_rejects_unsafe_reinstall_seed_tc2381(mutate, fragment):
     verifier = _load_verifier()
     seed = copy.deepcopy(kids_reinstall_seed.build(_pinned()))
     mutate(seed)
     with pytest.raises(ValueError, match=fragment):
-        verifier.verify_reinstall_seed_text(_dump_seed(seed))
+        verifier.verify_reinstall_seed_text(_dump_seed(seed), expected_hostname="kids-kiosk", expected_part_number=3)
+
+
+def test_verifier_rejects_mismatched_partition_number_tc2381():
+    verifier = _load_verifier()
+    seed = kids_reinstall_seed.build(_pinned())
+    with pytest.raises(ValueError, match="partition number"):
+        verifier.verify_reinstall_seed_text(_dump_seed(seed), expected_hostname="kids-kiosk", expected_part_number=4)
 
 
 def test_verifier_rejects_missing_cloud_config_header_tc2381():
@@ -174,4 +188,102 @@ def test_verifier_rejects_missing_cloud_config_header_tc2381():
     seed = kids_reinstall_seed.build(_pinned())
     raw = yaml.safe_dump(seed, sort_keys=False, default_flow_style=False, width=4096)
     with pytest.raises(ValueError, match="#cloud-config"):
-        verifier.verify_reinstall_seed_text(raw)
+        verifier.verify_reinstall_seed_text(raw, expected_hostname="kids-kiosk", expected_part_number=3)
+
+
+def _build_test_iso(
+    tmp_path,
+    name,
+    user_data_text,
+    *,
+    meta_data_text="instance-id: kids-kiosk-001\nlocal-hostname: kids-kiosk\n",
+    with_meta=True,
+    with_vmlinuz=True,
+    with_initrd=True,
+):
+    import shutil
+    if not shutil.which("xorriso"):
+        pytest.skip("xorriso not installed")
+    root = tmp_path / (name + "_root")
+    (root / "nocloud-reinstall").mkdir(parents=True)
+    (root / "nocloud-reinstall" / "user-data").write_text(user_data_text, encoding="utf-8")
+    if with_meta:
+        (root / "nocloud-reinstall" / "meta-data").write_text(meta_data_text, encoding="utf-8")
+    if with_vmlinuz or with_initrd:
+        (root / "casper").mkdir(parents=True)
+    if with_vmlinuz:
+        (root / "casper" / "vmlinuz").write_bytes(b"fake-kernel-bytes")
+    if with_initrd:
+        (root / "casper" / "initrd").write_bytes(b"fake-initrd-bytes")
+    iso = tmp_path / (name + ".iso")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o", str(iso), str(root)], check=True)
+    return iso
+
+
+def test_verifier_cli_accepts_packaged_prod_and_sim_isos_and_requires_boot_files_tc2381(tmp_path):
+    """C2 + C3: verify packaged ISO artifacts (prod and real vmtest/lib/kids.sh SIM) and require boot/NoCloud files."""
+    import shutil
+    verifier_script = REPO / "stack" / "autoinstall" / "kids" / "kids-image-verify.py"
+    prod_seed = _dump_seed(kids_reinstall_seed.build(_pinned()))
+    prod_iso = _build_test_iso(tmp_path, "prod", prod_seed)
+
+    res = subprocess.run(
+        [sys.executable, str(verifier_script), str(prod_iso),
+         "--expected-hostname", "kids-kiosk", "--expected-part-number", "3"],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    # Missing boot files or NoCloud meta-data must be refused.
+    for kw, desc in [
+        ({"with_vmlinuz": False}, "missing vmlinuz"),
+        ({"with_initrd": False}, "missing initrd"),
+        ({"with_meta": False}, "missing meta-data"),
+        ({"meta_data_text": "instance-id: kids-kiosk-001\nlocal-hostname: wrong-host\n"}, "mismatched meta-data host"),
+    ]:
+        bad_iso = _build_test_iso(tmp_path, desc.replace(" ", "_"), prod_seed, **kw)
+        bad_res = subprocess.run(
+            [sys.executable, str(verifier_script), str(bad_iso),
+             "--expected-hostname", "kids-kiosk", "--expected-part-number", "3"],
+            capture_output=True, text=True,
+        )
+        assert bad_res.returncode == 2, f"{desc} should fail: {bad_res.stderr}"
+
+    # Render the REAL SIM user-data + meta-data via vmtest/lib/kids.sh render_kids_seed_tree
+    # (stubbing copy_repo_into_payload so it does not copy the whole repository).
+    if not shutil.which("bash") or not shutil.which("openssl"):
+        pytest.skip("bash/openssl required for real vmtest/lib/kids.sh SIM render")
+    sim_out = tmp_path / "sim_build"
+    sim_out.mkdir()
+    render_cmd = (
+        f'set -euo pipefail; '
+        f'. "{REPO}/vmtest/lib/common.sh"; '
+        f'. "{REPO}/vmtest/lib/kids.sh"; '
+        f'copy_repo_into_payload() {{ mkdir -p "$2"; }}; '
+        f'render_kids_seed_tree "{REPO}" "{sim_out}" test-kids-image'
+    )
+    subprocess.run(["bash", "-c", render_cmd], check=True, capture_output=True, text=True)
+    sim_reinstall = tmp_path / "sim-reinstall-user-data"
+    subprocess.run(
+        [sys.executable, str(SEED_GEN), str(sim_out / "iso-root" / "user-data"), str(sim_reinstall)],
+        check=True,
+    )
+    sim_meta = (sim_out / "iso-root" / "meta-data").read_text(encoding="utf-8")
+    sim_iso = _build_test_iso(
+        tmp_path, "sim", sim_reinstall.read_text(encoding="utf-8"), meta_data_text=sim_meta
+    )
+
+    sim_ok = subprocess.run(
+        [sys.executable, str(verifier_script), str(sim_iso),
+         "--expected-hostname", "kids-kiosk-vmtest", "--expected-part-number", "3"],
+        capture_output=True, text=True,
+    )
+    assert sim_ok.returncode == 0, sim_ok.stderr
+
+    # Cross-target mismatch: SIM ISO refused on production host and vice versa.
+    sim_on_prod = subprocess.run(
+        [sys.executable, str(verifier_script), str(sim_iso),
+         "--expected-hostname", "kids-kiosk", "--expected-part-number", "3"],
+        capture_output=True, text=True,
+    )
+    assert sim_on_prod.returncode == 2

@@ -274,8 +274,9 @@ pkill -u "$(id -u)" -f "^$APP_PARENT/app" 2>/dev/null
 
 # ── TC-2381: the image partition and the GRUB entry ─────────────────────────
 IMG="$KIDS/kids-image.sh"
-export KIDS_TEST_IMAGE_UUID=0123-ABCD
-mkdir -p "$KIDS_ROOT/var/lib/kids-image"
+export KIDS_TEST_IMAGE_UUID=0123-ABCD KIDS_TEST_IMAGE_PARTN=3
+mkdir -p "$KIDS_ROOT/var/lib/kids-image" "$KIDS_ROOT/etc"
+echo "kids-kiosk" > "$KIDS_ROOT/etc/hostname"
 GS=$KIDS_ROOT/etc/grub.d/42_kids_reinstall
 bash "$IMG" grub >/dev/null 2>&1; check "grub with no image: succeeds" 0 "$?"
 [ ! -e "$GS" ] && ok "grub with no image writes no entry" || bad "an entry was written with no image"
@@ -283,16 +284,36 @@ bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash with no image: refused
 
 ISO=$W/kids.iso
 if command -v xorriso >/dev/null && command -v python3 >/dev/null; then
-    mkdir -p "$W/isoroot/nocloud-reinstall"
+    mkdir -p "$W/isoroot/nocloud-reinstall" "$W/isoroot/casper"
     python3 "$REPO/vmtest/lib/kids_reinstall_seed.py" "$KIDS/user-data" "$W/isoroot/nocloud-reinstall/user-data"
+    cp "$KIDS/meta-data" "$W/isoroot/nocloud-reinstall/meta-data"
+    printf 'kernel' > "$W/isoroot/casper/vmlinuz"
+    printf 'initrd' > "$W/isoroot/casper/initrd"
     xorriso -as mkisofs -quiet -R -o "$ISO" "$W/isoroot" 2>/dev/null
     # Bad ISO 1: no reinstall seed at all.
     mkdir -p "$W/isonoseed"; echo hi > "$W/isonoseed/readme.txt"
     xorriso -as mkisofs -quiet -R -o "$W/noseed.iso" "$W/isonoseed" 2>/dev/null
     # Bad ISO 2: carries the destructive pinned seed (preserve: false) under nocloud-reinstall.
-    mkdir -p "$W/isowipe/nocloud-reinstall"
+    mkdir -p "$W/isowipe/nocloud-reinstall" "$W/isowipe/casper"
     cp "$KIDS/user-data" "$W/isowipe/nocloud-reinstall/user-data"
+    cp "$KIDS/meta-data" "$W/isowipe/nocloud-reinstall/meta-data"
+    printf 'kernel' > "$W/isowipe/casper/vmlinuz"
+    printf 'initrd' > "$W/isowipe/casper/initrd"
     xorriso -as mkisofs -quiet -R -o "$W/wipe.iso" "$W/isowipe" 2>/dev/null
+    # Bad ISO 3: valid seed but missing /casper/vmlinuz.
+    mkdir -p "$W/isonoboot/nocloud-reinstall" "$W/isonoboot/casper"
+    cp "$W/isoroot/nocloud-reinstall/user-data" "$W/isonoboot/nocloud-reinstall/"
+    cp "$W/isoroot/nocloud-reinstall/meta-data" "$W/isonoboot/nocloud-reinstall/"
+    printf 'initrd' > "$W/isonoboot/casper/initrd"
+    xorriso -as mkisofs -quiet -R -o "$W/noboot.iso" "$W/isonoboot" 2>/dev/null
+    # SIM ISO: hostname kids-kiosk-vmtest (must work on a SIM host and fail on prod).
+    mkdir -p "$W/isosim/nocloud-reinstall" "$W/isosim/casper"
+    sed 's/hostname: kids-kiosk$/hostname: kids-kiosk-vmtest/' "$KIDS/user-data" > "$W/sim-pinned.yaml"
+    python3 "$REPO/vmtest/lib/kids_reinstall_seed.py" "$W/sim-pinned.yaml" "$W/isosim/nocloud-reinstall/user-data"
+    sed 's/local-hostname: kids-kiosk$/local-hostname: kids-kiosk-vmtest/' "$KIDS/meta-data" > "$W/isosim/nocloud-reinstall/meta-data"
+    printf 'kernel' > "$W/isosim/casper/vmlinuz"
+    printf 'initrd' > "$W/isosim/casper/initrd"
+    xorriso -as mkisofs -quiet -R -o "$W/sim.iso" "$W/isosim" 2>/dev/null
 else
     head -c 4096 /dev/urandom > "$ISO"
 fi
@@ -306,6 +327,14 @@ if [ -f "$W/noseed.iso" ]; then
     SHA_WIPE=$(sha256sum "$W/wipe.iso" | cut -d' ' -f1)
     bash "$IMG" install "$W/wipe.iso" "$SHA_WIPE" >/dev/null 2>&1
     check "M3 ISO with non-preserving reinstall seed: refused" 2 "$?"
+    SHA_NOBOOT=$(sha256sum "$W/noboot.iso" | cut -d' ' -f1)
+    bash "$IMG" install "$W/noboot.iso" "$SHA_NOBOOT" >/dev/null 2>&1
+    check "C2 ISO missing /casper/vmlinuz: refused" 2 "$?"
+    KIDS_TEST_IMAGE_PARTN=4 bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1
+    check "C2 ISO whose preserved partition number disagrees with image partition: refused" 2 "$?"
+    SHA_SIM=$(sha256sum "$W/sim.iso" | cut -d' ' -f1)
+    bash "$IMG" install "$W/sim.iso" "$SHA_SIM" >/dev/null 2>&1
+    check "C3 SIM ISO refused on production hostname" 2 "$?"
     # Without xorriso on PATH, install must refuse rather than accept by checksum alone.
     NOXOR_BIN=$W/noxor-bin; mkdir -p "$NOXOR_BIN"
     for cmd in bash sh cat cp mv rm mkdir dirname basename stat df sync sha256sum cut grep findmnt install chmod printf head tail tr python3; do
@@ -316,6 +345,13 @@ if [ -f "$W/noseed.iso" ]; then
     [ ! -e "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" ] && ok "M3 refused installs leave no ISO on the partition" || bad "M3 refused install left an ISO"
 fi
 bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "the stated ISO installs" 0 "$?"
+if [ -f "$W/sim.iso" ]; then
+    echo "kids-kiosk-vmtest" > "$KIDS_ROOT/etc/hostname"
+    bash "$IMG" install "$W/sim.iso" "$SHA_SIM" >/dev/null 2>&1
+    check "C3 SIM ISO installs when kiosk hostname is kids-kiosk-vmtest" 0 "$?"
+    echo "kids-kiosk" > "$KIDS_ROOT/etc/hostname"
+    bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1
+fi
 check "the partition holds it, byte for byte" "$SHA" "$(sha256sum "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" | cut -d' ' -f1)"
 [ -x "$GS" ] && ok "the GRUB script is written and executable" || bad "no executable $GS"
 entry=$(sh "$GS")

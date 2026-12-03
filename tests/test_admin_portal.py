@@ -28,7 +28,7 @@ ENVEX = STACK / ".env.example"
 HOMEPAGE = STACK / "homepage"
 ADMIN_AUTH = STACK / "admin-auth"
 
-ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "metrics.admin",
+ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "actual.admin", "metrics.admin",
                "media.admin", "nzb.admin", "nvr.admin")
 PHASE_B = {  # label -> (upstream, compose service, bind knob, port knob)
     "photos": ("immich-server:2283", "immich-server", "IMMICH_BIND_IP", "IMMICH_PORT"),
@@ -96,9 +96,16 @@ def test_admin_network_membership(compose):
     # finance data) has reason to reach them.
     for n in ("admin-auth", "dozzle", "homepage", "holyarrs", "sabnzbd", "frigate"):
         assert nets(n) == {"admin"}, n
-    # Kuma's monitors reach the stack by name. (Actual sat here too until it
-    # was retired on 2026-12-01; tests/test_actual_retired.py holds that.)
-    assert nets("uptime-kuma") == {"default", "admin"}
+    # Kuma's monitors reach the stack by name; finance-auditor reaches Actual
+    # (when FINANCE_SERVICE=actual runs it; tests/test_finance_service.py).
+    for n in ("uptime-kuma", "actual"):
+        assert nets(n) == {"default", "admin"}, n
+
+
+def test_actual_publishes_on_loopback_only(compose):
+    """P1/P3, as above; the knob has a 5006 default so a .env written while
+    Actual was retired, which may lack ACTUAL_PORT, still interpolates."""
+    assert compose["services"]["actual"]["ports"] == ["127.0.0.1:${ACTUAL_PORT:-5006}:5006"]
 
 
 def test_admin_auth_is_never_published(compose):
@@ -315,6 +322,7 @@ def test_env_example_carries_the_portal_knobs():
     assert env["ADMIN_AUTH_COOKIE_SECRET"].startswith("REPLACE_WITH")
     assert env["HOMEHUB_ALERT_TOPIC"] == "homehub-alerts"
     assert env["TAILSCALE_ADVERTISE_EXIT_NODE"] == "false"
+    assert env["ACTUAL_PORT"] == "5006"
     for gone in ("ACTUAL_BASICAUTH_USER", "ACTUAL_BASICAUTH_HASH",
                  "DNS_BASICAUTH_USER", "DNS_BASICAUTH_HASH"):
         assert gone not in env, gone
@@ -361,6 +369,7 @@ def test_homepage_links_the_admin_names_and_probes_containers():
     expect = {"Uptime Kuma": ("kuma.admin", "http://uptime-kuma:3001"),
               "Dozzle": ("logs.admin", "http://dozzle:8080"),
               "Technitium": ("dns.admin", "http://172.28.92.1:5380"),
+              "Actual": ("actual.admin", "http://actual:5006"),
               "HolyArrs": ("media.admin", "http://holyarrs:6262"),
               "SABnzbd": ("nzb.admin", "http://sabnzbd:8080"),
               "Frigate NVR": ("nvr.admin", "http://frigate:5000")}

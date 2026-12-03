@@ -77,8 +77,8 @@ Provisioned by `stack/autoinstall/user-data`:
 
   The login is `admin-auth`, a second oauth2-proxy in password mode (the
   credential is `ADMIN_AUTH_USER`/`ADMIN_AUTH_HASH` in `.env`; the password is
-  the one that used to open the old `actual.<domain>`; Actual Budget was
-  retired on 2026-12-01). Its cookie is scoped to
+  the one that used to open the old `actual.<domain>`; when the box's finance
+  service is Actual Budget it is at `actual.admin.<domain>`). Its cookie is scoped to
   `.admin.<domain>`, so the tracker never sees it. Every admin site answers the
   LAN and the tunnel only and gives anything else 403. The tools themselves
   publish on the hub's **loopback only** — the old `http://<LAN_IP>:3001` and
@@ -176,9 +176,9 @@ Consequences worth internalizing:
 - **One-time in-app authentications live server-side in volumes, not `.env`.**
   Volumes are portable — a volume backed up from the V3.5 rehearsal VM
   restores onto the real box, so "authenticate once" can genuinely mean once.
-  (Actual Budget, which held the SimpleFIN credential in `actual_data`, was
-  retired on 2026-12-01; that volume stays on the hub, undeclared, until the
-  Owner has exported it — stack/README §2.)
+  (Actual Budget, when it is the chosen finance service, keeps its budget and
+  bank credential in its `actual_data` volume, which is external so no compose
+  command can delete it; stack/README §2.)
 - **A reimage is the deliberate destructive case** — the disk (volumes
   included) is wiped. The recovery story is: the USB payload re-seeds `.env`,
   the baked images re-load, and the volumes come back from the SR-013 backup

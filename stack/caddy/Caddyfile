@@ -11,11 +11,11 @@
 #     X-Forwarded-User) to the tracker container. Unchanged.
 #   - *.admin.<domain>  -> ONE admin login (the `admin-auth` container, a second
 #     oauth2-proxy in password mode) in front of Homepage (admin.), Kuma,
-#     Dozzle and Technitium. It replaced per-site basic_auth, because a
+#     Dozzle, Technitium and Actual. It replaced per-site basic_auth, because a
 #     browser scopes basic_auth to one origin: five sites meant five prompts. A
 #     cookie can span them, and it is scoped to .admin.<domain> so the tracker
-#     and the public game relay never receive it. For Kuma and Technitium
-#     it is defence in depth in front of their own logins; for Dozzle
+#     and the public game relay never receive it. For Kuma, Technitium and
+#     Actual it is defence in depth in front of their own logins; for Dozzle
 #     and Homepage it is the ONLY credential (P4).
 #   - photos. jellyfin. music. ntfy. -> NO admin login. Their phone and TV apps
 #     cannot complete a web sign-in, so each app's own login is the gate.
@@ -142,7 +142,7 @@
 #
 # WHY NOT JUST GIVE THE CONTAINER `dns: 1.1.1.1` the way ddns has? Because Caddy
 # resolves its upstreams by CONTAINER NAME — `reverse_proxy tracker:8787`,
-# `oauth2-proxy:4180` — and those only work through Docker's
+# `oauth2-proxy:4180`, `actual:5006` — and those only work through Docker's
 # embedded resolver at 127.0.0.11. Overriding the container's DNS would fix the
 # challenge and break every proxied site. This scopes the public resolvers to
 # the ACME challenge and nothing else.
@@ -457,8 +457,7 @@
 #
 # THE BLOCKS BELOW ARE THE HARNESS'S, VERBATIM, apart from these production
 # substitutions: `import acme_cloudflare` for `tls internal`; container names
-# for LAN addresses; the real Homepage for the `respond` stand-ins (the
-# harness's Actual site went with Actual, retired 2026-12-01);
+# for LAN addresses; the real Homepage and Actual for the `respond` stand-ins;
 # Kuma's push route matching GET alone (the harness allowed GET and POST to
 # assert that Kuma itself refuses POST). Change them only with the harness.
 
@@ -581,8 +580,23 @@ dns.admin.{$DOMAIN} {
     }
 }
 
-# (actual.admin.<domain>, Actual Budget, was removed when Actual was retired
-# on 2026-12-01; the name now matches no site.)
+# ── actual.admin.<domain> — Actual Budget (its own password too) ────────────
+# DORMANT unless FINANCE_SERVICE=actual (SR-099, LLR-1807): the site is always
+# here, like Sure's, but its split-horizon record is added only when Actual is
+# the chosen finance service, and with Actual not running it answers 502 behind
+# the admin login. The old actual.<domain> redirect is not brought back.
+actual.admin.{$DOMAIN} {
+    import acme_cloudflare
+    import hsts
+    @lan remote_ip {$LAN_CIDR}
+    handle @lan {
+        import protect_admin
+        reverse_proxy actual:5006
+    }
+    handle {
+        respond "actual: LAN only" 403
+    }
+}
 
 media.admin.{$DOMAIN} {
     import acme_cloudflare
@@ -665,7 +679,8 @@ metrics.admin.{$DOMAIN} {
 # itself, behind its own basic_auth. It moved under admin. because outside it
 # it would never receive the admin cookie and would have needed a prompt of its
 # own — the thing the portal exists to remove. (actual.<domain> redirected the
-# same way until Actual was retired, 2026-12-01.)
+# same way until Actual was retired on 2026-12-01; Actual came back as a choice
+# on 2026-12-03 at actual.admin.<domain> only.)
 #
 # Kept for one release so bookmarks land, then removed with its
 # EXTRA_SUBDOMAINS entry. Still @lan-gated: a redirect is not worth answering

@@ -216,6 +216,28 @@ else
     log "SURE_ENABLED is not true in ${ENV_FILE##*/} — the Sure images are NOT baked"
 fi
 
+# ── ONE FINANCE SERVICE: FINANCE_SERVICE OWNS THE `actual` PROFILE (SR-099) ──
+# The Owner, 2026-12-03: one finance service, none, sure or actual. Actual is
+# baked exactly when the knob reads actual, read by the same helper firstboot
+# uses (stack/provision/finance-service.sh), so the bake and the box cannot
+# disagree. A value the box would refuse (`sure,actual`, or one that disagrees
+# with SURE_ENABLED) is a REFUSED BUILD here: a USB that boots into a refusal
+# is worse than no USB. An `actual` entry in COMPOSE_PROFILES is ignored below;
+# the knob decides.
+_finance_err="$(mktemp)"
+if FINANCE_CHOICE="$(bash "$REPO_ROOT/stack/provision/finance-service.sh" choice --env "$ENV_FILE" 2>"$_finance_err")"; then
+    rm -f "$_finance_err"
+else
+    _finance_msg="$(cat "$_finance_err")"; rm -f "$_finance_err"
+    die "FINANCE_SERVICE in $ENV_FILE is refused: ${_finance_msg#refused: }"
+fi
+if [ "$FINANCE_CHOICE" = actual ]; then
+    PROFILE_ARGS+=(--profile actual)
+    log "FINANCE_SERVICE=actual in ${ENV_FILE##*/} — baking the Actual Budget server image (--profile actual)"
+else
+    log "FINANCE_SERVICE=$FINANCE_CHOICE in ${ENV_FILE##*/} — the Actual Budget image is NOT baked"
+fi
+
 # ── THE DOOR RELAY: THE SAME SHAPE AS THE CROSSPLAY RELAY (SR-105) ──────────
 # `door-relay` is a compose profile only to keep the service out of firstboot's
 # bulk `up -d`; homehub-door-relay.service owns it and DOOR_RELAY_ENABLED is its
@@ -287,8 +309,9 @@ else
 fi
 
 for p in $ENV_PROFILES ${EXTRA_PROFILES:-}; do
-    # The guarded profiles are already selected by their own switches above.
-    [ "$p" != media-arr ] && [ "$p" != frigate ] || continue
+    # The guarded profiles (and FINANCE_SERVICE's actual) are already selected
+    # by their own switches above.
+    [ "$p" != media-arr ] && [ "$p" != frigate ] && [ "$p" != actual ] || continue
     case " ${PROFILE_ARGS[*]} " in *" $p "*) continue ;; esac
     PROFILE_ARGS+=(--profile "$p")
 done

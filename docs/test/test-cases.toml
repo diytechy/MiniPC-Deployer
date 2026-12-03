@@ -1904,7 +1904,7 @@ level = "Static"
 method = """Run tests/test_sure_stack.py::test_finance_defaults_and_separate_user_sr063 under pytest."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """Sure-default source and no Actual URL; Sure internal URL; key and separate identity mapped; Sure only an optional startup dependency (SR-099); SR-063 defers dependency behaviour to SR-099; runtime blank acceptance is FA merge-order dependency."""
+expected = """Sure-default source with the internal Actual URL passed for an actual choice; Sure internal URL; key and separate identity mapped; both ledgers only optional startup dependencies (SR-099); SR-063 defers dependency behaviour to SR-099; runtime blank acceptance is FA merge-order dependency."""
 automated = "Yes"
 status = "Drafted"
 
@@ -3961,10 +3961,10 @@ status = "Drafted"
 [test.TC-1349]
 verifies = ["SR-099", "LLR-1204"]
 level = "Static"
-method = """Run tests/test_finance_auditor_dependencies.py::test_the_ledger_is_an_optional_healthy_dependency_tc1349 and ::test_the_unsolved_sure_residual_is_stated_not_waved_away_tc1349 under pytest."""
+method = """Run tests/test_finance_auditor_dependencies.py::test_both_ledgers_are_optional_healthy_dependencies_tc1349 and ::test_the_unsolved_sure_residual_is_stated_not_waved_away_tc1349 under pytest."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """depends_on is exactly sure-web optional service_healthy plus tracker required service_healthy; the sure network is joined; the compose comment and the architecture runtime flow state the unsolved residual (nothing waits for sure-web on the hub or after a daemon restart; a RUN_AT before Sure answers loses that run until the next day's) and never call it costless."""
+expected = """depends_on is exactly actual and sure-web optional service_healthy plus tracker required service_healthy; the sure network is joined; the compose comment and the architecture runtime flow state the unsolved residual (nothing waits for sure-web on the hub or after a daemon restart; a RUN_AT before Sure answers loses that run until the next day's) and never call it costless."""
 automated = "Yes"
 status = "Drafted"
 
@@ -9542,20 +9542,20 @@ status = "Drafted"
 [test.TC-2323]
 verifies = ["SR-099", "LLR-1807"]
 level = "Static"
-method = """Read the committed compose template, Caddyfile, Homepage services, provisioning scripts, restore table and .env.example (tests/test_actual_retired.py, the tc2323 tests)."""
+method = """Read the committed compose template, Caddyfile, Homepage services, provisioning scripts, restore table, image bake and .env.example (tests/test_finance_service.py, the tc2323 tests)."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """No actual service, actual_data or finance_actual_data volume, ACTUAL_HOST, actual.admin or old actual. site, Actual tile, provision-actual.sh or firstboot call, ACTUAL in healthcheck.sh or provision-technitium.sh live lines, actual restore default, ACTUAL_SUBDOMAIN, ACTUAL_PORT or FINANCE_ACTUAL_* knob; ACTUAL_IMAGE_TAG is a version and ensure-local-images.sh still passes it as ACTUAL_API_VERSION."""
+expected = """The actual service has profiles ["actual"] and a loopback port with a 5006 default; actual_data is external, named ${COMPOSE_PROJECT_NAME}_actual_data; finance_actual_data is an ordinary volume; caddy has no ACTUAL_HOST; the actual.admin site is behind protect_admin and no {$ACTUAL_HOST} redirect remains; the Homepage tile is listed; provision-actual.sh exists; firstboot, healthcheck.sh, provision-technitium.sh, restore-volumes.sh and export-images.sh reach Actual only through finance-service.sh with the choice actual; .env.example sets FINANCE_SERVICE=sure, FINANCE_DATA_SOURCE=sure, ACTUAL_PORT and both FINANCE_ACTUAL_* keys, and ACTUAL_IMAGE_TAG is a version that ensure-local-images.sh passes as ACTUAL_API_VERSION."""
 automated = "Yes"
 status = "Drafted"
 
 [test.TC-2324]
 verifies = ["SR-099", "LLR-1807"]
 level = "Static"
-method = """Read the finance-auditor service from the committed compose template and .env.example (tests/test_actual_retired.py, the tc2324 tests)."""
+method = """Read the finance-auditor service from the committed compose template and .env.example (tests/test_finance_service.py, the tc2324 tests)."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """depends_on is exactly sure-web optional service_healthy plus tracker required service_healthy; no ACTUAL_URL, ACTUAL_SYNC_ID or ACTUAL_PASSWORD setting and no Actual volume; DATA_SOURCE defaults to sure in compose and .env.example."""
+expected = """depends_on is exactly actual and sure-web optional service_healthy plus tracker required service_healthy; ACTUAL_URL is the internal http://actual:5006 and ACTUAL_SYNC_ID and ACTUAL_PASSWORD come from the FINANCE_ACTUAL_* knobs with empty defaults; finance_actual_data is mounted; DATA_SOURCE defaults to sure in compose and .env.example."""
 automated = "Yes"
 status = "Drafted"
 
@@ -9668,3 +9668,24 @@ parameters = "drives={all up; library absent x3; all up; media absent; backup st
 expected = """All green gives 0; three library reds give 3 with a line naming the drive and a red report; the next all-green check resets to 0 and names the run's length; an absent media drive gives 1 with share health still clear; a stale backup drive continues the run to 2; two drives down in one check add one; a garbled count restarts at 1; an unwritable count leaves the report as it was and warns; with no identity file only the library counts."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2391]
+verifies = ["SR-099", "LLR-1863"]
+level = "Unit"
+method = """Run tests/test_finance_service.py, the tc2391 tests, under pytest: each executes stack/provision/finance-service.sh against a temporary .env."""
+tier = "Smoke"
+parameters = "knob={unset,none,sure,actual,empty,sure,actual-together,both}; SURE_ENABLED={unset,true,false}; quoting={bare,double-quoted,CRLF,trailing comment}; COMPOSE_PROFILES={empty,ntfy+actual+finance-auditor}; project={env,.env,directory}"
+expected = """choice prints the value or unset with exit 0; empty, `sure,actual` and `both` exit 2 and conflicts with SURE_ENABLED exit 3, with nothing on stdout and the reason on stderr; profiles keeps actual only for actual, appends it when absent, drops finance-auditor only for none and drops actual on a refusal; volume-name follows COMPOSE_PROJECT_NAME, then the .env, then the directory name."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2392]
+verifies = ["SR-099", "LLR-1863"]
+level = "Static"
+method = """Read firstboot.sh, healthcheck.sh, provision-technitium.sh, restore-volumes.sh and vmtest/export-images.sh (tests/test_finance_service.py, the tc2392 tests), and parse each with bash -n."""
+tier = "Smoke"
+parameters = "script literals"
+expected = """Each script reaches Actual only through finance-service.sh and only under the choice actual: firstboot exports the helper's profiles, creates the volume with compose labels, stops and never removes a running actual container otherwise, does nothing on a refusal, and runs provision-actual.sh only for actual; healthcheck requires the actual container healthy only for actual; provision-technitium adds actual.admin only for actual; restore-volumes appends the actual set and creates its volume only for actual; the bake adds --profile actual only for actual, skips an actual COMPOSE_PROFILES entry and dies on a refused value; every script parses."""
+automated = "Yes"
+status = "Drafted"
+

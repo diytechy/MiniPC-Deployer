@@ -16,9 +16,10 @@
 #      3; any not baked are pulled here) with restart:unless-stopped, then
 #      (4b) assert caddy can actually READ the kiosk config it is about to serve.
 #   5. Wait for Technitium to be healthy, then run provision-technitium.sh
-#      (zero-touch DNS: zone, split-horizon records, forwarders, blocklists).
-#      (Actual's bootstrap, provision-actual.sh, went with Actual, retired
-#      2026-12-01.)
+#      (zero-touch DNS: zone, split-horizon records, forwarders, blocklists);
+#      then, only when FINANCE_SERVICE=actual, provision-actual.sh (A9d: set
+#      the minted Actual server password on the un-bootstrapped server —
+#      idempotent no-op afterwards).
 #   6. Point the HOST resolver at the local Technitium so the box itself uses it.
 #   7. Stamp .provisioned.
 #
@@ -1396,10 +1397,12 @@ else
     # never been executed is precisely how C22 happened.
     #
     # ORDERING IS ALREADY RIGHT AND IS WORTH SAYING OUT LOUD: this runs before
-    # `docker compose up -d`, which is before provision-technitium. So a
-    # restored volume is in place BEFORE any service or provisioning step looks
-    # at it (C21 stops recurring per reimage). Moving this step later would
-    # silently invert that.
+    # `docker compose up -d`, which is before provision-technitium and
+    # provision-actual. So a restored actual_data (restored only when
+    # FINANCE_SERVICE=actual) is in place BEFORE the bootstrap step looks at
+    # it — and that step is idempotent, so it finds an already-bootstrapped
+    # server and no-ops (C21 stops recurring per reimage).
+    # Moving this step later would silently invert that.
     STACK_DIR="$STACK_DIR" bash "$STACK_DIR/provision/restore-volumes.sh" "$__src" "$__restore_log" || true
     # The last command in the subshell must not decide its exit status by
     # accident; the parent reads the LOG, and the subshell is followed by || true.
@@ -1702,6 +1705,62 @@ if [ -f "$STACK_DIR/sure/homehub-sure.service" ]; then
 else
     log "sure: no payload at $STACK_DIR/sure - skipping (correct for a build without it)"
 fi
+
+# ── 4-pre-a2c. ONE FINANCE SERVICE: FINANCE_SERVICE=none|sure|actual (SR-099) ──
+# The Owner, 2026-12-03: "the configuration should typically be for a single
+# finance service (None, Sure, or Actual Budget)". The knob is read by ONE
+# reader, stack/provision/finance-service.sh, which the DNS provisioner, the
+# health check and the volume restore read too. Sure stays switched by
+# SURE_ENABLED in the block above (SR-100); this block owns Actual:
+#   actual        `actual` joins the bulk `up` below, its external ledger volume
+#                 is created if missing, and 5b bootstraps it;
+#   sure | none   `actual` is kept out of the bulk `up`, and a running actual
+#                 container is STOPPED (never removed; its volume is external
+#                 and nothing here can delete it). `none` also keeps
+#                 finance-auditor out: there is no ledger to audit;
+#   unset         the .env predates the knob: as `sure`/`none` for Actual
+#                 (Actual does not run), and Sure is whatever SURE_ENABLED says;
+#   refused       an unknown value (two services, say) or one that contradicts
+#                 SURE_ENABLED: logged, `actual` kept out of this run, and no
+#                 running container is stopped. Nothing is guessed.
+# Every line WARNs rather than dies: the household stack must still come up.
+_finance_msgs="$(mktemp 2>/dev/null || echo /tmp/homehub-finance.$$)"
+_finance="$(bash "$STACK_DIR/provision/finance-service.sh" choice --env "$STACK_DIR/.env" 2>"$_finance_msgs")" || _finance=refused
+while IFS= read -r _l; do if [ -n "$_l" ]; then log "finance: $_l"; fi; done < "$_finance_msgs"
+_finance_profiles="$(bash "$STACK_DIR/provision/finance-service.sh" profiles --env "$STACK_DIR/.env" \
+    "${COMPOSE_PROFILES-$(env_value COMPOSE_PROFILES)}" 2>"$_finance_msgs")" && export COMPOSE_PROFILES="$_finance_profiles" \
+    || log "WARN: finance: could not adjust COMPOSE_PROFILES; it is used as written"
+while IFS= read -r _l; do
+    case "$_l" in ''|refused:*) ;; *) log "finance: $_l" ;; esac
+done < "$_finance_msgs"
+rm -f "$_finance_msgs"
+case "$_finance" in
+    actual)
+        _actual_vol="$(bash "$STACK_DIR/provision/finance-service.sh" volume-name --env "$STACK_DIR/.env" --stack-dir "$STACK_DIR")"
+        if docker volume inspect "$_actual_vol" >/dev/null 2>&1; then
+            log "finance: FINANCE_SERVICE=actual; Actual joins the bring-up on its existing volume $_actual_vol"
+        elif docker volume create --label "com.docker.compose.project=${_actual_vol%_actual_data}" \
+                --label "com.docker.compose.volume=actual_data" "$_actual_vol" >/dev/null 2>&1; then
+            log "finance: FINANCE_SERVICE=actual; created Actual's ledger volume $_actual_vol and Actual joins the bring-up"
+        else
+            log "WARN: finance: could not create Actual's ledger volume $_actual_vol; the bring-up will fail on it"
+        fi
+        ;;
+    refused)
+        log "WARN: finance: FINANCE_SERVICE was refused (above); Actual is left as it is and not started by this run"
+        ;;
+    *)
+        if [ "$(docker inspect -f '{{.State.Running}}' actual 2>/dev/null)" = true ]; then
+            if docker compose --profile actual stop actual >/dev/null 2>&1; then
+                log "finance: FINANCE_SERVICE is '$_finance', so the running Actual was STOPPED (not removed; its volume is kept)"
+            else
+                log "WARN: finance: FINANCE_SERVICE is '$_finance' but the running Actual could not be stopped - check: docker compose --profile actual ps"
+            fi
+        else
+            log "finance: FINANCE_SERVICE is '$_finance'; Actual does not run"
+        fi
+        ;;
+esac
 
 # ── 4-pre-a3. DNS CONSOLE FENCE (ADMIN_PORTAL_PLAN_2026-09-22 §4.5, D-A5) ──
 # Technitium's console (tcp/5380) fenced to loopback and the pinned admin
@@ -2167,8 +2226,17 @@ done
 log "provisioning Technitium (zone + split-horizon + forwarders + blocklists)…"
 bash "$STACK_DIR/provision/provision-technitium.sh" --env "$STACK_DIR/.env"
 
-# (5b, Actual's zero-touch bootstrap, went with Actual Budget, retired
-# 2026-12-01: Sure is the ledger.)
+# ── 5b. Actual zero-touch bootstrap (A9d), ONLY WHEN ACTUAL IS CHOSEN ────────
+# Sets the minted server password on the un-bootstrapped Actual so no UI step
+# stands between first boot and a working Finance-Auditor. Idempotent: an
+# already-bootstrapped server is a logged no-op. Run only for
+# FINANCE_SERVICE=actual (4-pre-a2c): no other choice runs Actual at all.
+if [ "${_finance:-}" = actual ]; then
+    log "bootstrapping Actual (server password from FINANCE_ACTUAL_PASSWORD)…"
+    bash "$STACK_DIR/provision/provision-actual.sh" --env "$STACK_DIR/.env"
+else
+    log "Actual bootstrap skipped: FINANCE_SERVICE is '${_finance:-unset}', not actual"
+fi
 
 # ── 5c. The Samba file server (A14 + A13) ────────────────────────────────────
 # ORDER IS LOAD-BEARING:

@@ -323,7 +323,10 @@ def main():
 
     # 1. compose ${VAR} coverage
     keys = env_keys(env_example)
-    missing = sorted(compose_var_refs(compose) - keys)
+    # COMPOSE_PROJECT_NAME is compose's own variable (it defaults to the stack
+    # directory's name), not a knob: the external Actual volume is named after
+    # it (SR-099), and pinning it in the template would rename every volume.
+    missing = sorted(compose_var_refs(compose) - keys - {"COMPOSE_PROJECT_NAME"})
     check(
         not missing,
         "every ${{VAR}} in compose has an .env.example key ({} vars)".format(

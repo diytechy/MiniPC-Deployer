@@ -168,9 +168,9 @@ deploy image:
 4. **After first boot, the one-time in-app authentications** (not `.env`
    values): the Google OAuth client above is env-side; Sure's bank link is
    configured inside Sure and stored in its volumes ([stack/sure/README.md](stack/sure/README.md)).
-   (Actual Budget, which held the SimpleFIN link until 2026-12-01, is retired;
-   its old `actual_data` volume stays on the hub, undeclared, until the Owner
-   has exported it.) What survives a
+   Actual Budget is the other finance service a box can run instead
+   (`FINANCE_SERVICE=actual`; one of none, sure or actual, SR-099); its ledger
+   volume is external, so no compose command deletes it. What survives a
    container update vs a reimage — credentials never live in containers; they
    live in volumes + `.env`, both recoverable — is spelled out in
    [REMOTE_MANAGEMENT.md](REMOTE_MANAGEMENT.md) "State & credentials".

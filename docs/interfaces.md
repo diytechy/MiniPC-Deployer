@@ -54,7 +54,7 @@ Owner's acceptance (see
 | **IF-026** | CMP-001 | consumers: external:Dev PC | file | Drafted | v1 | SR-044 | Far side: Dev PC (Windows host). Contract: v1 sleep-permission verdict the hub PROVIDES and the dev PC polls. … |
 | **IF-030** | external:Sure | consumers: CMP-001 | file | Drafted | v1 | SR-060, SR-061 | Far side: Sure release images. Contract: Four profiled roles at v0.7.5-hotfix.2 e336a285; Postgres:16.15 and … |
 | **IF-031** | CMP-001 | consumers: external:Household Sure clients | bytes | Drafted | v1 | SR-062 | LAN-scoped TLS terminating Caddy route to sure-web:3000. Sure own logins; no oauth2-proxy or trusted identity … |
-| **IF-032** | CMP-001 | consumers: external:Finance-Auditor | bytes | Drafted | v1 | SR-063, SR-066 | DATA_SOURCE actual default; SURE_URL internal sure-web:3000; SURE_API_KEY read-only scope supplied later … |
+| **IF-032** | CMP-001 | consumers: external:Finance-Auditor | bytes | Drafted | v1 | SR-063, SR-066 | DATA_SOURCE sure default, actual when FINANCE_SERVICE=actual (SR-099; ACTUAL_URL internal actual:5006 … |
 | **IF-033** | external:HomeHub | consumers: CMP-001 | file | Drafted | v1 | SR-065 | Far side: HomeHub backup source materialisation. Contract: postgres:sure-postgres source plus … |
 | **IF-034** | external:HomeHub | consumers: CMP-001 | file | Drafted | v1 | SR-066 | Far side: HomeHub secret materialisation. Contract: Optional preparation T3 SureSecretKeyBase and … |
 | **IF-035** | external:NagLight | consumers: CMP-001 | bytes | Drafted | v1 | — | v1 frame-freshness lane producer (stack/tracker/frame-freshness.sh; timer … |
@@ -113,11 +113,11 @@ contracts; matching IF-IDs should be recorded there too:
 so ids are repo-local; each Contract cites the counterpart's id):
 
 - **IF-004** — the compose runtime for the `finance-auditor` service
-  (↔ FA IF-003): profile-gated service, its snapshots volume, `FINANCE_*`
-  knobs (the ledger is Sure; Actual Budget was retired on 2026-12-01 and its
-  cache volume and settings went with it), and the resolver build pinning
-  `ACTUAL_API_VERSION` to `ACTUAL_IMAGE_TAG` (FA IF-002's coupling), kept
-  only until Finance-Auditor drops its Actual adapter. The v2 Caddy detail-view route
+  (↔ FA IF-003): profile-gated service, its snapshots volume and Actual API
+  cache volume, `FINANCE_*` knobs (the ledger is Sure, or Actual Budget when
+  `FINANCE_SERVICE=actual`, SR-099), and the resolver build pinning
+  `ACTUAL_API_VERSION` to `ACTUAL_IMAGE_TAG` (FA IF-002's coupling; the same
+  tag the Actual server runs at). The v2 Caddy detail-view route
   (FA IF-004) is deliberately not provided yet.
 
 **This repo ↔ OfficeWallNaglight** (`Provides` — the image side of the wall

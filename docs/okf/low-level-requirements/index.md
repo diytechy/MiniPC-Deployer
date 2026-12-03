@@ -189,8 +189,8 @@ resource: "generated"
 | [LLR-1201](LLR-1201.md) | Every hub poster attaches the shared bearer |
 | [LLR-1202](LLR-1202.md) | Read-only serving-periods directory |
 | [LLR-1203](LLR-1203.md) | Expected weekly net knob |
-| [LLR-1204](LLR-1204.md) | Sure is an optional healthy dependency |
-| [LLR-1206](LLR-1206.md) | Template default source is sure |
+| [LLR-1204](LLR-1204.md) | Both ledgers are optional healthy dependencies |
+| [LLR-1206](LLR-1206.md) | Template default source is sure, following FINANCE_SERVICE |
 | [LLR-1210](LLR-1210.md) | Sure owner unit, its firstboot block and the knob in the bake and the resolver |
 | [LLR-1211](LLR-1211.md) | A docker-restarts watch: a crash loop alerts though no container ever reads unhealthy |
 | [LLR-1212](LLR-1212.md) | wall-firstboot step 5c refreshes the unit files only user-data used to place |
@@ -594,7 +594,7 @@ resource: "generated"
 | [LLR-1804](LLR-1804.md) | Per-unit key lists, rendered from the stack .env into root-only files the units load |
 | [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
 | [LLR-1806](LLR-1806.md) | The retired Gemini source: refused by name, its keeper removed, its CLI row gone |
-| [LLR-1807](LLR-1807.md) | Actual Budget is neither run nor offered; its data and the auditor's build pin are left a… |
+| [LLR-1807](LLR-1807.md) | Actual Budget is one finance choice: compose, Caddy, Homepage, the volume and the template |
 | [LLR-1850](LLR-1850.md) | kids-app-update: verify before reading, then check the shape |
 | [LLR-1851](LLR-1851.md) | kids-app-update: stage, swap, restart, confirm; status and rollback |
 | [LLR-1852](LLR-1852.md) | make-kids-update.sh signs a clean export for the kiosk |
@@ -608,6 +608,7 @@ resource: "generated"
 | [LLR-1860](LLR-1860.md) | After every resume, the running audio readers are restarted once |
 | [LLR-1861](LLR-1861.md) | The echo canceller's microphone read is bounded by a stall watchdog |
 | [LLR-1862](LLR-1862.md) | The share monitor counts consecutive red checks across every external drive |
+| [LLR-1863](LLR-1863.md) | One reader of FINANCE_SERVICE, and every Actual step gated on it |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

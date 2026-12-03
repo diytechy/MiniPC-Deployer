@@ -1,10 +1,9 @@
 # AWOW AK41 always-on core — deploy stack
 
 Sure's dormant household-finance profile and source audit are documented in
-[sure/README.md](sure/README.md). Sure is the household ledger: Actual Budget
-was retired on 2026-12-01 (its container, admin site, DNS record, bootstrap and
-health probe are gone; its old `actual_data` volume is left on the hub,
-undeclared, so `down -v` cannot delete it before the Owner has exported it).
+[sure/README.md](sure/README.md). A box runs ONE finance service, chosen by
+`FINANCE_SERVICE` in `.env`: `none`, `sure` (the template default) or `actual`
+(Actual Budget), SR-099 and §2 "One finance service" below.
 
 Zero-manual-config, always-on box image for the **AWOW AK41** (Celeron J4125,
 8 GB, x86). Flash a USB → boot the hub → the whole stack comes up on its own.
@@ -41,9 +40,9 @@ Services (all health-checked, all `restart: unless-stopped`):
   status to the tracker. **Profile-gated** (`finance-auditor` in
   `COMPOSE_PROFILES`) until it passes its own G-Release/G-Final, then promoted
   to core. Image from the private sibling repo via the resolver. Its image
-  still takes an `ACTUAL_API_VERSION` build argument, pinned to
-  `ACTUAL_IMAGE_TAG`, until Finance-Auditor drops its Actual adapter; nothing
-  runs Actual.
+  takes an `ACTUAL_API_VERSION` build argument pinned to `ACTUAL_IMAGE_TAG`,
+  the same tag the Actual server runs at, so it can read Actual when that is
+  the chosen finance service (`FINANCE_DATA_SOURCE=actual`).
   Its snapshots volume is raw finance data: LOCAL backup only, **never**
   `OFFSITE_SETS`.
 - **Tier-2 opt-in catalog (SR-012)** — Immich / PhotoPrism, Jellyfin, Navidrome,
@@ -251,24 +250,37 @@ the OAuth client (needs the Owner's Google account — an agent cannot):
    needed — this is a server-side flow.
 5. Paste the Client ID + secret into `.env`.
 
-### Actual Budget is retired (2026-12-01)
+### One finance service: none, Sure or Actual Budget (SR-099)
 
-Actual used to own the SimpleFIN relationship, set up here by hand. Sure is the
-household ledger now ([sure/README.md](sure/README.md)), and nothing in this
-stack runs or offers Actual. Its old `actual_data` volume (budget files, the
-server password and the SimpleFIN credential) is left on the hub **undeclared**,
-so no `docker compose down -v` can delete it. Exporting it and later deleting it
-are the Owner's steps:
+The Owner, 2026-12-03: "the configuration should typically be for a single
+finance service (None, Sure, or Actual Budget)". `FINANCE_SERVICE` in `.env`
+says which, and `stack/provision/finance-service.sh` is its one reader:
 
-1. Export it once while it is still there (for example `docker run --rm -v
-   actual_data:/d:ro -v "$PWD":/o alpine tar -C /d -czf /o/actual_data.tgz .`),
-   and record the archive's size and checksum.
-2. Deploy the image that no longer runs Actual.
-3. Only after that, and on the Owner's own word, `docker volume rm actual_data`
-   (and `finance_actual_data`, the auditor's old Actual cache).
-4. Remove the old `actual` A record from Technitium's zone by hand: the
-   provisioner no longer adds it, and its delete-then-add never touches a name
-   it does not own.
+| `FINANCE_SERVICE` | Runs | Set with it |
+|---|---|---|
+| `sure` (template default) | Sure, through `homehub-sure.service` (SR-100) | `SURE_ENABLED=true`, `FINANCE_DATA_SOURCE=sure` |
+| `actual` | Actual Budget at `actual.admin.<domain>` | `SURE_ENABLED=false`, `FINANCE_DATA_SOURCE=actual`, `FINANCE_ACTUAL_PASSWORD` |
+| `none` | neither; Finance-Auditor is left out | `SURE_ENABLED=false` |
+
+- **Anything else is refused**, and so is a value that disagrees with
+  `SURE_ENABLED`: firstboot logs why and changes neither service, and the image
+  bake (`vmtest/export-images.sh`) refuses to build.
+- **A `.env` without the knob** (one written before it) behaves as before:
+  `SURE_ENABLED` decides Sure, and Actual does not run.
+- **Do not put `actual` in `COMPOSE_PROFILES`.** The knob owns that profile;
+  firstboot adds it for `actual` and removes it otherwise.
+- **Switching away from Actual stops it and keeps its data.** Its ledger volume
+  (`<project>_actual_data`, i.e. `stack_actual_data`: budget files, the server
+  password and the bank credential) is declared `external`, so no compose
+  command, `down -v` included, can delete it, and a switch back finds it.
+  Deleting it is a deliberate `docker volume rm` on the Owner's word.
+- **For `actual` only:** firstboot creates that volume if it is missing,
+  `provision-actual.sh` sets the server password on a fresh server, the health
+  check requires the container healthy, `provision-technitium.sh` adds the
+  `actual.admin` record (it also needs `actual.admin` in HomeHub's
+  `EXTRA_SUBDOMAINS` list if your config builds that list), and
+  `restore-volumes.sh` restores its set. Under any other choice the Caddy site
+  and the Homepage tile stay but nothing answers behind them.
 
 ---
 
@@ -419,7 +431,7 @@ weaker door: Dozzle's had no login at all.
   receive it. A wrong password is a 401 in Caddy's access log, which the
   `caddy-guarded` fail2ban jail bans on.
 - **The old name** `dns.<domain>` redirects to the new one for one release,
-  then goes. (`actual.<domain>` went with Actual Budget on 2026-12-01.) A
+  then goes. (The old `actual.<domain>` redirect went on 2026-12-01.) A
   browser that cached a basic_auth credential for the old name keeps
   replaying it; close those tabs.
 - **Kuma's push path** (`GET /api/push/<token>`) is the one route in the admin
@@ -744,5 +756,6 @@ is never involved in validation.** Checked against Caddy's docs and source
 Sure is on in the default template by Owner direction 2026-10-09, through
 `SURE_ENABLED=true` and `homehub-sure.service`, never `COMPOSE_PROFILES` (SR-100).
 HomeHub also selects it during materialization. Prepare its secrets before
-build/deploy. Finance-Auditor reads Sure by default; Actual is retired.
+build/deploy. Finance-Auditor reads Sure by default; a box whose
+`FINANCE_SERVICE` is `actual` runs Actual Budget instead (SR-099).
 See [Sure deployment prerequisites](sure/README.md).

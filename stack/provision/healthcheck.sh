@@ -6,7 +6,7 @@
 #   - Technitium API is up (uses the saved automation token if present).
 #   - Technitium resolves the split-horizon record for tracker.$DOMAIN → $LAN_IP.
 #   - tracker /api/today returns JSON.
-#   (Actual Budget's check went with Actual, retired 2026-12-01.)
+#   - Actual Budget is healthy, when FINANCE_SERVICE=actual.
 #
 # Usage: healthcheck.sh [--env PATH] [--dns HOST] [--api-host URL]
 set -uo pipefail
@@ -125,5 +125,18 @@ elif [ -z "$_tracker_state" ] || [ "$_tracker_state" = "<no value>" ]; then
         echo "WARN tracker is running but declares no healthcheck — not probed"
     else bad "tracker is not running"; fi
 else bad "tracker healthcheck is '${_tracker_state}' (docker probes /api/today from inside the bridge network)"; fi
+
+# 4. actual, ONLY when it is the chosen finance service (FINANCE_SERVICE=actual,
+# SR-099, LLR-1863). Probed from inside its own container, as docker does: the
+# site behind Caddy sits behind the admin login, so a curl here would read the
+# sign-in redirect, not Actual.
+_finance="$(bash "$SCRIPT_DIR/finance-service.sh" choice --env "$ENV_FILE" 2>/dev/null)"
+if [ "$_finance" = actual ]; then
+    _actual_state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' actual 2>/dev/null)"
+    if [ "$_actual_state" = healthy ]; then ok "Actual Budget is healthy (FINANCE_SERVICE=actual)"
+    else bad "Actual Budget healthcheck is '${_actual_state:-absent}' though FINANCE_SERVICE=actual"; fi
+else
+    echo "INFO Actual Budget not checked: FINANCE_SERVICE is '${_finance:-refused}', not actual"
+fi
 
 echo "----"; [ "$fails" -eq 0 ] && { echo "ALL CHECKS PASSED"; exit 0; } || { echo "$fails CHECK(S) FAILED"; exit 1; }

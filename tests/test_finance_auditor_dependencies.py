@@ -4,16 +4,15 @@ Verifies: SR-099, LLR-1204, LLR-1206, TC-1349, TC-1351.
 
 SR-099 (the 2026-10-22 cutover defect): the hub reads Sure since the cutover, yet
 `finance-auditor` would only start once Actual was healthy and never waited for
-Sure. Compose cannot make a dependency conditional on DATA_SOURCE, so the ledger
-is an OPTIONAL `service_healthy` dependency (`required: false`): compose waits
-for it when it is starting in the same invocation, and an unhealthy, absent or
-profile-disabled ledger never blocks the auditor or invalidates the project. The
-tracker stays a required dependency: every source posts to it.
+Sure. Compose cannot make a dependency conditional on DATA_SOURCE, so both
+ledgers are OPTIONAL `service_healthy` dependencies (`required: false`): compose
+waits for whichever one is starting in the same invocation, and an unhealthy,
+absent or profile-disabled ledger never blocks the auditor or invalidates the
+project. The tracker stays a required dependency: every source posts to it.
 
-Actual Budget was retired on 2026-12-01, so Sure is now the only ledger: its
-optional dependency, and the rollback-only Actual settings once tested here as
-TC-1350 (LLR-1205, retired; tests/test_actual_retired.py holds the successor),
-are gone, and the template default is `sure`.
+At most one ledger runs: FINANCE_SERVICE chooses none, sure or actual (the
+Owner, 2026-12-03; tests/test_finance_service.py), and the template default
+source is `sure`.
 
 These read the committed template only: nothing here runs compose or a container.
 The compose behaviour the shape relies on (S1..S12 in the docker-compose.yml
@@ -51,10 +50,11 @@ def auditor_block():
     return lines[start:end]
 
 
-def test_the_ledger_is_an_optional_healthy_dependency_tc1349():
-    """LLR-1204: sure-web optional-healthy; tracker required-healthy; nothing else."""
+def test_both_ledgers_are_optional_healthy_dependencies_tc1349():
+    """LLR-1204: actual and sure-web optional-healthy; tracker required-healthy; nothing else."""
     depends = auditor()["depends_on"]
     assert depends == {
+        "actual": {"condition": "service_healthy", "required": False},
         "sure-web": {"condition": "service_healthy", "required": False},
         "tracker": {"condition": "service_healthy"},
     }
@@ -62,6 +62,8 @@ def test_the_ledger_is_an_optional_healthy_dependency_tc1349():
     # profile off invalid ("depends on undefined service"): that is the hub's
     # bulk `docker compose up -d` at every boot, and firstboot exits on it.
     assert depends["sure-web"]["required"] is False
+    # The same for actual, whose profile is off unless FINANCE_SERVICE=actual.
+    assert depends["actual"]["required"] is False
     # The sure-web dependency is only worth waiting for if the auditor can reach it.
     assert "sure" in auditor()["networks"]
 
@@ -93,7 +95,7 @@ def test_the_unsolved_sure_residual_is_stated_not_waved_away_tc1349():
 
 
 def test_template_default_source_is_sure_tc1351():
-    """LLR-1206: the template default is sure, the one ledger left; Actual is retired."""
+    """LLR-1206: the template default is sure, matching FINANCE_SERVICE=sure."""
     settings = auditor()["environment"]
     assert settings["DATA_SOURCE"] == "${FINANCE_DATA_SOURCE:-sure}"
     assert example_knobs()["FINANCE_DATA_SOURCE"] == "sure"

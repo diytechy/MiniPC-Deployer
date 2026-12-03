@@ -117,8 +117,8 @@ Sure is on by default per Owner direction 2026-10-09, switched by
 `SURE_ENABLED` and started by `homehub-sure.service` (the next flow), never by
 naming its profile in `COMPOSE_PROFILES`. Database/cache have only the
 internal network; Rails retains provider egress. FA reads Sure (cutover
-2026-10-22; Actual Budget retired 2026-12-01, SR-099), which is also its
-template default.
+2026-10-22), which is also its template default; a box whose `FINANCE_SERVICE`
+is `actual` runs Actual Budget instead and FA reads that (SR-099).
 Backup-source generation includes Sure only when SURE_ENABLED is true; logical
 dump tooling remains inside the matching database image. No gate or deployment
 is implied by this authored flow.
@@ -217,9 +217,9 @@ sequenceDiagram
 
 ### What Finance-Auditor waits for at start (SR-099, LLR-1204)
 
-The ledger, Sure, is an optional `service_healthy` dependency and only the
-tracker is required. (Until Actual Budget was retired on 2026-12-01 it was the
-second optional one: compose cannot key a dependency on `DATA_SOURCE`.) The behaviour
+Both ledgers, Sure and Actual, are optional `service_healthy` dependencies and
+only the tracker is required: compose cannot key a dependency on `DATA_SOURCE`,
+and at most one of them runs (`FINANCE_SERVICE`). The behaviour
 below was measured on a toy project (Compose v5.3.0; the hub's v5.5.1 parses
 it the same way). On the hub `sure` is not in `COMPOSE_PROFILES`, so the
 `sure-web` branch is the profile-off one, and after a daemon restart (a

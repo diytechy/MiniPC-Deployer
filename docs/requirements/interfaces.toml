@@ -95,7 +95,7 @@ consumers = ["external:Finance-Auditor"]
 channel = "file"
 version = "v1"
 status = "Drafted"
-notes = "Contract: Compose runtime for the finance-audit pipeline (counterpart id: FA IF-003; ids are repo-local — FA numbered first): the finance-auditor service (profile-gated until FA G-Final), the finance_snapshots volume, env keys (FINANCE_* in .env), TZ so RUN_AT reads box-local, default-bridge reachability to tracker:8787 (Sure over the sure network, IF-032; Actual Budget, its finance_actual_data cache and actual:5006 were retired on 2026-12-01), and the resolver building the image with --build-arg ACTUAL_API_VERSION=${ACTUAL_IMAGE_TAG} (the FA IF-002 pin coupling), kept until Finance-Auditor drops its Actual adapter. v2 Caddy detail-view route (FA IF-004) deliberately NOT provided yet."
+notes = "Contract: Compose runtime for the finance-audit pipeline (counterpart id: FA IF-003; ids are repo-local — FA numbered first): the finance-auditor service (profile-gated until FA G-Final), the finance_snapshots volume, env keys (FINANCE_* in .env), TZ so RUN_AT reads box-local, default-bridge reachability to tracker:8787 (Sure over the sure network, IF-032; actual:5006 and the finance_actual_data cache when FINANCE_SERVICE=actual, SR-099), and the resolver building the image with --build-arg ACTUAL_API_VERSION=${ACTUAL_IMAGE_TAG} (the FA IF-002 pin coupling: the same tag the actual-server image runs at). v2 Caddy detail-view route (FA IF-004) deliberately NOT provided yet."
 
 [interface.IF-005]
 owner = "CMP-001"
@@ -223,7 +223,7 @@ consumers = ["external:Finance-Auditor"]
 channel = "bytes"
 version = "v1"
 status = "Drafted"
-notes = "Contract: DATA_SOURCE sure default (Actual retired 2026-12-01; no ACTUAL_* setting passed); SURE_URL internal sure-web:3000; SURE_API_KEY read-only scope supplied later; TRACKER_FEED_USER separate nonsecret stable identity. Do not deploy new mapping before FA empty-as-absent fix is in its image."
+notes = "Contract: DATA_SOURCE sure default, actual when FINANCE_SERVICE=actual (SR-099; ACTUAL_URL internal actual:5006, ACTUAL_SYNC_ID and ACTUAL_PASSWORD passed and read only then); SURE_URL internal sure-web:3000; SURE_API_KEY read-only scope supplied later; TRACKER_FEED_USER separate nonsecret stable identity. Do not deploy new mapping before FA empty-as-absent fix is in its image."
 
 [interface.IF-033]
 owner = "external:HomeHub"

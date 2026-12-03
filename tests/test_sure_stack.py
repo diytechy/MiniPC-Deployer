@@ -103,8 +103,9 @@ def test_finance_defaults_and_separate_user_sr063():
     # Sure may only ever be an OPTIONAL startup dependency (SR-099): a required
     # one invalidates every project with the sure profile off (the hub's case).
     assert service["depends_on"]["sure-web"] == {"condition": "service_healthy", "required": False}
-    # Actual is retired (SR-099): the auditor carries no Actual setting at all.
-    assert "ACTUAL_URL" not in settings
+    # Actual is the other finance choice (SR-099): reached over the internal
+    # bridge only, never its admin route.
+    assert settings["ACTUAL_URL"] == "http://actual:5006"
     # SR-063 must not still promise unchanged Actual dependencies: SR-099 set
     # them, and no template can satisfy both rows.
     with open(ROOT / "docs/requirements/system-requirements.toml", "rb") as handle:

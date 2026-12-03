@@ -321,7 +321,7 @@ resource: "generated"
 | [TC-1346](TC-1346.md) | Run tests/test_tracker_bearer_and_finance_periods.py::test_every_tracker_poster_is_classi… |
 | [TC-1347](TC-1347.md) | Run tests/test_tracker_bearer_and_finance_periods.py -k tc1347 under pytest. |
 | [TC-1348](TC-1348.md) | Run tests/test_tracker_bearer_and_finance_periods.py::test_finance_auditor_reads_periods_… |
-| [TC-1349](TC-1349.md) | Run tests/test_finance_auditor_dependencies.py::test_the_ledger_is_an_optional_healthy_de… |
+| [TC-1349](TC-1349.md) | Run tests/test_finance_auditor_dependencies.py::test_both_ledgers_are_optional_healthy_de… |
 | [TC-1351](TC-1351.md) | Run tests/test_finance_auditor_dependencies.py::test_template_default_source_is_sure_tc13… |
 | [TC-1360](TC-1360.md) | Run tests/test_sure_unit.py -k tc1360 under pytest. |
 | [TC-1361](TC-1361.md) | Run tests/test_sure_unit.py -k tc1361 under pytest (the real firstboot block, stubbed sys… |
@@ -892,6 +892,8 @@ resource: "generated"
 | [TC-2388](TC-2388.md) | pytest tests/test_wall_audio_readers_resume.py (the unit and firstboot as text; the real … |
 | [TC-2389](TC-2389.md) | Run tests/test_immich_library.py -k tc2389 under pytest (the compose file, the autoinstal… |
 | [TC-2390](TC-2390.md) | Run stack/samba/tests/library-guard-red-run.test.sh through stack/run-hermetic-tests.sh (… |
+| [TC-2391](TC-2391.md) | Run tests/test_finance_service.py, the tc2391 tests, under pytest: each executes stack/pr… |
+| [TC-2392](TC-2392.md) | Read firstboot.sh, healthcheck.sh, provision-technitium.sh, restore-volumes.sh and vmtest… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

@@ -178,7 +178,7 @@ graph LR
 | `stack/caddy/Caddyfile` | reverse-proxy routing + auth model (+ commented tier-2 sites) |
 | `stack/autoinstall/` | Ubuntu autoinstall + first-boot bring-up (the AWOW core) |
 | `stack/autoinstall/wall/` | image target 2 — the wall panel: graphical variant, hardware-quirk fixes, sleep window, burn-in checklist |
-| `stack/autoinstall/kids/` | image target 3 — the kids kiosk: OtterTube under sway, TV mirror (`kids-outputs.sh`); built by `vmtest/export-ottertube.sh` + `build-repacked-iso.sh --target kids` (`vmtest/lib/kids.sh`) |
+| `stack/autoinstall/kids/` | image target 3 — the kids kiosk: OtterTube under sway, TV mirror (`kids-outputs.sh`); hub-pushed signed builds (`kids-app-update.sh`, `kids-push.sh`, signed by `vmtest/make-kids-update.sh`) and a reinstall from its install-image partition (`kids-image.sh`, reinstall seed `vmtest/lib/kids_reinstall_seed.py`), SR-208/SR-209; built by `vmtest/export-ottertube.sh` + `build-repacked-iso.sh --target kids` (`vmtest/lib/kids.sh`) |
 | `stack/wall-shell/` | payload dir the kiosk site serves as its document root (the OfficeWallNaglight build; IF-005) |
 | `stack/provision/` | idempotent Technitium provisioning + headless health check |
 | `stack/media-arr/` | opt-in HolyArrs and SABnzbd lifecycle and MediaDrive project quota (SR-012) |

@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# kids-update.test.sh — the kids kiosk's two update paths, on a scratch tree.
+# Verifies: TC-2380 (a pushed OtterTube build: signed, checked, swapped,
+# restarted, rolled back), TC-2381 (the image partition and its GRUB entry),
+# TC-2382 (the hub side's push, against stubbed ssh and scp).
+#
+# HERMETIC: KIDS_ROOT points the scripts at a temp tree. The "OtterTube" in the
+# test tarballs is a copy of sleep(1), so a running build has a real
+# /proc/<pid>/exe the update can check; a background loop plays
+# kids-app-loop.sh and restarts it. A fresh ed25519 key per run signs the
+# manifests (vmtest/make-kids-update.sh, the real signer). Needs bash, jq,
+# openssl with ed25519, tar, sha256sum. Runs as an ordinary user: the setuid
+# check is the bit alone (KIDS_TEST_UNPRIVILEGED), the root-owner half is not
+# exercised here.
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIDS="$HERE/.."
+REPO="$(cd "$HERE/../../../.." && pwd)"
+for t in jq openssl tar sha256sum; do
+    command -v "$t" >/dev/null || { echo "SKIP kids-update.test.sh: $t is not installed"; echo "0 PASS  0 FAIL"; exit 0; }
+done
+W=$(mktemp -d); LOOP_PID=""
+cleanup() { [ -n "$LOOP_PID" ] && kill "$LOOP_PID" 2>/dev/null; pkill -u "$(id -u)" -f "$W/" 2>/dev/null; rm -rf "$W"; }
+trap cleanup EXIT
+openssl genpkey -algorithm ed25519 -out "$W/key.pem" 2>/dev/null \
+    || { echo "SKIP kids-update.test.sh: this openssl cannot make ed25519 keys"; echo "0 PASS  0 FAIL"; exit 0; }
+openssl genpkey -algorithm ed25519 -out "$W/other.pem" 2>/dev/null
+pub_b64() { openssl pkey -in "$1" -pubout 2>/dev/null | grep -v -- '-----' | tr -d '\n'; }
+
+PASS=0; FAIL=0
+ok()   { echo "PASS $1"; PASS=$((PASS + 1)); }
+bad()  { echo "FAIL $1"; FAIL=$((FAIL + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected '$2', got '$3'"; fi; }
+
+# ── the tree and the kiosk's environment ────────────────────────────────────
+export KIDS_ROOT=$W/root KIDS_TEST_UNPRIVILEGED=1 KIDS_KIOSK_USER=$(id -un) KIDS_UPDATE_WAIT_SECS=8
+APP_PARENT=$KIDS_ROOT/opt/kids-kiosk
+mkdir -p "$APP_PARENT" "$KIDS_ROOT/etc/kids-kiosk"
+set_key() { printf 'KIDS_UPDATE_PUBKEY=%s\n' "$1" > "$KIDS_ROOT/etc/kids-kiosk/kids.env"; }
+UPDATE="$KIDS/kids-app-update.sh"
+
+# make_build <version> <commit40> [sandbox-mode] [extra tar arg]: a tarball in
+# its own folder, signed; echoes the folder.
+make_build() {
+    local v=$1 c=$2 mode=${3:-4755} d=$W/b-$1-$RANDOM s
+    s=$d/src; mkdir -p "$s/app"
+    cp "$(command -v sleep)" "$s/app/ottertube-desktop"
+    printf '#!/bin/sh\n' > "$s/app/chrome-sandbox"; chmod "$mode" "$s/app/chrome-sandbox"
+    printf '{"product":"OtterTube","version":"%s","commit":"%s","ref":"test","builtAt":"2026-12-03T00:00:00Z"}\n' "$v" "$c" > "$s/app/build-info.json"
+    tar -czf "$d/ottertube-${c:0:7}-linux-x64.tar.gz" -C "$s" app
+    rm -rf "$s"
+    bash "$REPO/vmtest/make-kids-update.sh" --tarball "$d/ottertube-${c:0:7}-linux-x64.tar.gz" --key "$W/key.pem" >/dev/null || return 1
+    echo "$d"
+}
+# resign <dir>: sign whatever the manifest now says (for the shape refusals).
+resign() {
+    openssl pkeyutl -sign -inkey "$W/key.pem" -rawin -in "$1/update-linux-x64.json" -out "$1/s.bin" 2>/dev/null
+    base64 -w0 "$1/s.bin" > "$1/update-linux-x64.json.sig"; rm -f "$1/s.bin"
+}
+C1=1111111111111111111111111111111111111111
+C2=2222222222222222222222222222222222222222
+# running_exe: the installed binary's path if a process runs it, else what runs.
+running_exe() {
+    local p exes
+    exes=$(for p in $(pgrep -u "$(id -u)" -f "^$APP_PARENT/app"); do readlink "/proc/$p/exe"; done 2>/dev/null | sort -u)
+    grep -qx "$APP_PARENT/app/ottertube-desktop" <<< "$exes" && echo "$APP_PARENT/app/ottertube-desktop" || echo "${exes:-none}"
+}
+
+# The app loop: kids-app-loop.sh's job, start the app whenever none runs.
+start_loop() {
+    ( while :; do
+        if [ -x "$APP_PARENT/app/ottertube-desktop" ] && ! pgrep -u "$(id -u)" -f "^$APP_PARENT/app/ottertube-desktop" >/dev/null; then
+            "$APP_PARENT/app/ottertube-desktop" 600 & fi
+        sleep 0.2
+      done ) & LOOP_PID=$!
+}
+
+# ── TC-2380: the pushed build ────────────────────────────────────────────────
+B1=$(make_build 1.0.0 $C1) || bad "make-kids-update.sh signs a clean build"
+[ -f "$B1/update-linux-x64.json" ] && [ -s "$B1/update-linux-x64.json.sig" ] && ok "make-kids-update.sh writes the manifest and its .sig"
+check "the manifest names the tarball for its commit" "ottertube-1111111-linux-x64.tar.gz" "$(jq -r .file "$B1/update-linux-x64.json")"
+
+: > "$KIDS_ROOT/etc/kids-kiosk/kids.env"
+bash "$UPDATE" install "$B1" >/dev/null 2>&1; rc=$?
+check "no key configured: refused (fails closed)" 2 "$rc"
+[ ! -e "$APP_PARENT/app" ] && ok "no key configured: nothing installed" || bad "no key configured: something installed"
+
+set_key "$(pub_b64 "$W/other.pem")"
+bash "$UPDATE" install "$B1" >/dev/null 2>&1; check "signed by another key: refused" 2 "$?"
+
+set_key "$(pub_b64 "$W/key.pem")"
+start_loop
+out=$(bash "$UPDATE" install "$B1" 2>&1); rc=$?
+check "a good build installs and is seen running" 0 "$rc"
+grep -qE '^kids-app-update: running 1.0.0 1111111 \(pid [0-9]+\)$' <<< "$out" && ok "it reports the version and commit that runs" || bad "running line: $out"
+check "the running process is the installed binary" "$APP_PARENT/app/ottertube-desktop" "$(running_exe)"
+
+B2=$(make_build 2.0.0 $C2)
+cp "$B2/update-linux-x64.json" "$W/m.json"
+jq -c '.version = "2.0.1"' "$W/m.json" > "$B2/update-linux-x64.json"
+bash "$UPDATE" install "$B2" >/dev/null 2>&1; check "a manifest changed after signing: refused" 2 "$?"
+cp "$W/m.json" "$B2/update-linux-x64.json"
+
+printf 'x' >> "$B2/ottertube-2222222-linux-x64.tar.gz"
+bash "$UPDATE" install "$B2" >/dev/null 2>&1; check "a tarball that is not the manifest's: refused" 2 "$?"
+check "after every refusal the first build still runs" "1.0.0 1111111" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+
+B3=$(make_build 3.0.0 3333333333333333333333333333333333333333)
+jq -c '.dirty = true' "$B3/update-linux-x64.json" > "$W/d.json" && mv "$W/d.json" "$B3/update-linux-x64.json"; resign "$B3"
+bash "$UPDATE" install "$B3" >/dev/null 2>&1; check "a dirty build, correctly signed: refused" 2 "$?"
+
+B4=$(make_build 4.0.0 4444444444444444444444444444444444444444 0755)
+bash "$UPDATE" install "$B4" >/dev/null 2>&1; check "chrome-sandbox not setuid: refused" 2 "$?"
+
+# An entry outside app/, correctly hashed and signed.
+B5=$W/b5; mkdir -p "$B5/s/app" "$B5/s/etc"; echo evil > "$B5/s/etc/passwd"
+cp "$(command -v sleep)" "$B5/s/app/ottertube-desktop"
+tar -czf "$B5/ottertube-5555555-linux-x64.tar.gz" -C "$B5/s" app etc
+jq -cn --arg sha "$(sha256sum "$B5/ottertube-5555555-linux-x64.tar.gz" | cut -d' ' -f1)" \
+       --argjson size "$(stat -c %s "$B5/ottertube-5555555-linux-x64.tar.gz")" \
+   '{schema:1,product:"OtterTube",version:"5.0.0",commit:"5555555555555555555555555555555555555555",dirty:false,builtAt:"x",file:"ottertube-5555555-linux-x64.tar.gz",size:$size,sha256:$sha}' \
+   > "$B5/update-linux-x64.json"; resign "$B5"
+bash "$UPDATE" install "$B5" >/dev/null 2>&1; check "a tar entry outside app/: refused" 2 "$?"
+[ ! -e "$APP_PARENT/etc" ] && [ ! -e "$KIDS_ROOT/etc/passwd" ] && ok "nothing outside app/ was written" || bad "an entry outside app/ was written"
+
+B2=$(make_build 2.0.0 $C2)
+out=$(bash "$UPDATE" install "$B2" 2>&1); rc=$?
+check "a second good build replaces the first" 0 "$rc"
+check "the first build is kept as app.old" "1.0.0 1111111" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app.old/build-info.json")"
+check "the new build is what runs" "$APP_PARENT/app/ottertube-desktop" "$(running_exe)"
+grep -q 'installed: 2.0.0 2222222' <<< "$(bash "$UPDATE" status)" && ok "status names the installed build" || bad "status: $(bash "$UPDATE" status)"
+
+out=$(bash "$UPDATE" rollback 2>&1); rc=$?
+check "rollback succeeds" 0 "$rc"
+check "rollback puts the previous build back" "1.0.0 1111111" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+check "and keeps the rolled-back build as app.old" "2.0.0 2222222" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app.old/build-info.json")"
+
+kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null; LOOP_PID=""
+pkill -u "$(id -u)" -f "^$APP_PARENT/app" 2>/dev/null
+B6=$(make_build 6.0.0 6666666666666666666666666666666666666666)
+KIDS_UPDATE_WAIT_SECS=2 bash "$UPDATE" install "$B6" >/dev/null 2>&1; rc=$?
+check "installed but no session to start it: exit 3, not success" 3 "$rc"
+check "and the build stays installed for the next session" "6.0.0 6666666" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+
+# ── TC-2381: the image partition and the GRUB entry ─────────────────────────
+IMG="$KIDS/kids-image.sh"
+export KIDS_TEST_IMAGE_UUID=0123-ABCD
+mkdir -p "$KIDS_ROOT/var/lib/kids-image"
+GS=$KIDS_ROOT/etc/grub.d/42_kids_reinstall
+bash "$IMG" grub >/dev/null 2>&1; check "grub with no image: succeeds" 0 "$?"
+[ ! -e "$GS" ] && ok "grub with no image writes no entry" || bad "an entry was written with no image"
+bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash with no image: refused" 2 "$?"
+
+ISO=$W/kids.iso
+if command -v xorriso >/dev/null; then
+    mkdir -p "$W/isoroot/nocloud-reinstall"; echo '#cloud-config' > "$W/isoroot/nocloud-reinstall/user-data"
+    xorriso -as mkisofs -quiet -o "$ISO" "$W/isoroot" 2>/dev/null
+else
+    head -c 4096 /dev/urandom > "$ISO"
+fi
+SHA=$(sha256sum "$ISO" | cut -d' ' -f1)
+bash "$IMG" install "$ISO" "$(printf '0%.0s' {1..64})" >/dev/null 2>&1; check "an ISO that is not the stated SHA-256: refused" 2 "$?"
+[ ! -e "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" ] && ok "and nothing is copied" || bad "a refused ISO was copied"
+bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "the stated ISO installs" 0 "$?"
+check "the partition holds it, byte for byte" "$SHA" "$(sha256sum "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" | cut -d' ' -f1)"
+[ -x "$GS" ] && ok "the GRUB script is written and executable" || bad "no executable $GS"
+entry=$(sh "$GS")
+grep -q "search --no-floppy --fs-uuid --set=root 0123-ABCD" <<< "$entry" && ok "the entry finds the partition by its UUID" || bad "entry: $entry"
+grep -qF 'linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---' <<< "$entry" \
+    && ok "the entry boots the ISO's reinstall seed, quoted" || bad "kernel line: $entry"
+grep -q -- "--id kids-reinstall" <<< "$entry" && ok "the entry has the id reflash chooses" || bad "no id"
+grep -qx 'GRUB_DEFAULT=saved' "$KIDS_ROOT/etc/default/grub.d/42-kids-image.cfg" && ok "GRUB_DEFAULT=saved so grub-reboot works" || bad "no GRUB_DEFAULT=saved"
+bash "$IMG" reflash >/dev/null 2>&1; check "reflash without --yes: refused" 2 "$?"
+bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash --yes with an image and an entry: proceeds" 0 "$?"
+rm -f "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso"
+bash "$IMG" grub >/dev/null 2>&1
+[ ! -e "$GS" ] && ok "with the image gone, grub removes the entry" || bad "a stale entry was left"
+KIDS_TEST_IMAGE_UUID='x;y' bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "an unreadable partition UUID: refused" 2 "$?"
+
+# ── TC-2382: the hub side, against stub ssh and scp ──────────────────────────
+STUB=$W/stub; mkdir -p "$STUB"
+cat > "$STUB/ssh" <<'EOF'
+#!/bin/bash
+# Drop ssh's options, then answer the kiosk's commands from STUB_* variables.
+while [ $# -gt 0 ]; do case "$1" in -o|-i) shift 2 ;; -*) shift ;; *) break ;; esac; done
+target=$1; shift; echo "ssh $target $*" >> "$STUB_LOG"
+case "$*" in
+    "mktemp -d /tmp/kids-push.XXXXXX") echo /tmp/kids-push.abc123 ;;
+    *kids-app-update\ install*) echo "kids-app-update: installed"; echo "kids-app-update: running ${STUB_RUNNING:-1.0.0 1111111} (pid 42)" ;;
+    *kids-image\ reflash*) exit "${STUB_REFLASH_RC:-0}" ;;
+    *) : ;;
+esac
+EOF
+printf '#!/bin/bash\necho "scp $*" >> "$STUB_LOG"\n' > "$STUB/scp"; chmod +x "$STUB/ssh" "$STUB/scp"
+export KIDS_PUSH_SSH=$STUB/ssh KIDS_PUSH_SCP=$STUB/scp STUB_LOG=$W/stub.log
+PUSH="$KIDS/kids-push.sh"
+: > "$STUB_LOG"
+bash "$PUSH" app --host kiosk.example.invalid --dir "$B1" >/dev/null 2>&1; check "push: the build reported running is the one pushed" 0 "$?"
+grep -q "scp .*update-linux-x64.json .*update-linux-x64.json.sig .*ottertube-1111111-linux-x64.tar.gz kidsops@kiosk.example.invalid:/tmp/kids-push.abc123/" "$STUB_LOG" \
+    && ok "push copies the manifest, its signature and the tarball" || bad "scp: $(grep scp "$STUB_LOG")"
+grep -q "sudo -n /usr/local/sbin/kids-app-update install /tmp/kids-push.abc123" "$STUB_LOG" && ok "push installs through sudo" || bad "no install call"
+grep -q "rm -rf -- /tmp/kids-push.abc123" "$STUB_LOG" && ok "push removes its remote folder" || bad "no cleanup"
+STUB_RUNNING="0.9.0 0000000" bash "$PUSH" app --host kiosk.example.invalid --dir "$B1" >/dev/null 2>&1
+check "push: another build reported running is a failure" 1 "$?"
+bash "$PUSH" app --host -oProxyCommand=x --dir "$B1" >/dev/null 2>&1; check "push: a host that would be an ssh option is refused" 2 "$?"
+bash "$PUSH" reflash --host kiosk.example.invalid >/dev/null 2>&1; check "push: reflash without --yes is refused" 2 "$?"
+STUB_REFLASH_RC=255 bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
+check "push: reflash counts the dropped connection of the reboot as done" 0 "$?"
+: > "$STUB_LOG"
+bash "$PUSH" image --host kiosk.example.invalid --iso "$ISO" >/dev/null 2>&1; check "push: an image is sent" 0 "$?"
+grep -q "kids-image install /tmp/kids-push.abc123/kids.iso $SHA" "$STUB_LOG" && ok "push: the image goes with its SHA-256" || bad "image call: $(cat "$STUB_LOG")"
+
+echo "$PASS PASS  $FAIL FAIL"
+echo "FAILURES=$FAIL"
+[ "$FAIL" -eq 0 ]

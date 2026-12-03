@@ -145,6 +145,15 @@ else
     fail "$KIDS_APP_CMD is not executable - the session will show NOT INSTALLED"
 fi
 
+# ── 7. the reinstall entry, when the image partition holds an image ──────────
+# SR-209. After a reinstall FROM the image partition, the ISO is still there
+# (the reinstall seed preserves it) but the new /etc/grub.d has no entry; this
+# puts it back. A USB install finds no ISO and writes no entry. Not a failure
+# either way: the session does not depend on it.
+if [ -z "$ROOT" ] && [ -x /usr/local/sbin/kids-image ]; then
+    /usr/local/sbin/kids-image grub || log "WARNING: the reinstall entry was not written (kids-image grub, above)"
+fi
+
 # ── apply, unless this is a test against a scratch tree ──────────────────────
 session_changed=no; [ "$(snapshot "$SESSION_FILES")" = "$session_before" ] || session_changed=yes
 journal_changed=no; [ "$(snapshot "$JOURNAL_FILES")" = "$journal_before" ] || journal_changed=yes

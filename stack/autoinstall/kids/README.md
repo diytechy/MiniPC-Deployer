@@ -1,4 +1,4 @@
-# The kids kiosk image (SN-053, SR-138, SR-139)
+# The kids kiosk image (SN-053, SR-138, SR-139, SR-208, SR-209)
 
 One USB stick turns the **spare mini-PC** (Celeron N3350, 8 GB, Intel HD 500,
 two HDMI outputs, Intel 7265 Wi-Fi, a 128 GB SATA SSD) into a kids' touch
@@ -73,6 +73,53 @@ Production seeds come from HomeHub (`Materialize-Deploy.ps1 -Image kids`:
 SSH key, Wi-Fi, hub address, timezone, the disk serial). Run the builders on
 WSL's own filesystem, not `/mnt/c`.
 
+## Updates after the first install (SR-208, SR-209)
+
+The Owner's ruling (HomeHub open-items A80, 2026-12-03): after the USB stick,
+the kiosk is updated from the hub over SSH, the way the wall panel is, and a
+full reflash boots the install image from a partition of the kiosk's own. Both
+go through `kids-push.sh`, run where the operator's key for `kidsops` lives
+(the hub or the operator's PC; it is not installed on the kiosk), which runs
+the kiosk's own root halves through `sudo -n`.
+
+**A new OtterTube build.** Sign the export, then push it:
+
+```sh
+bash vmtest/make-kids-update.sh --tarball ottertube-<c7>-linux-x64.tar.gz --key <update key, PEM>
+bash stack/autoinstall/kids/kids-push.sh app --host <kiosk> --dir <folder holding the three files>
+```
+
+The private key never enters this repo. On the kiosk, `kids-app-update`
+installs the build only when `update-linux-x64.json` verifies against
+`KIDS_UPDATE_PUBKEY` in `/etc/kids-kiosk/kids.env` (OtterTube's own
+update-signing public key, base64 SPKI; empty refuses every push), names a
+clean build for its commit, matches the tarball, and the tarball holds only
+`app/` with a setuid-root `chrome-sandbox`. It keeps the previous build as
+`app.old`, restarts OtterTube (the session's app loop starts the new one) and
+reports the version and commit running; `kids-push.sh` fails unless that is
+the build it pushed. `kids-app-update status` and `kids-app-update rollback`
+on the kiosk (or `kids-push.sh status`) cover the rest.
+
+**A reflash.** The disk carries an install-image partition (8 GB ext4, label
+`kids-image`, at `/var/lib/kids-image`; user-data lists the partitions
+explicitly, ESP, /boot, image, /). Put a kids ISO there, then reflash:
+
+```sh
+bash stack/autoinstall/kids/kids-push.sh image   --host <kiosk> --iso kids-repacked.iso
+bash stack/autoinstall/kids/kids-push.sh reflash --host <kiosk> --yes   # ERASES the kiosk
+```
+
+`kids-image install` copies the ISO at its stated SHA-256 and writes a GRUB
+entry (`kids-reinstall`) that boots it with `loopback` and
+`iso-scan/filename=` into `/nocloud-reinstall/`, a seed the builder generates
+from the pinned one (`vmtest/lib/kids_reinstall_seed.py`): the same install,
+except that it keeps the partition table, remakes ESP, /boot and /, and
+PRESERVES the image partition. The entry is never the default; `reflash --yes`
+chooses it for one boot (`grub-reboot`). After the reinstall, firstboot puts
+the entry back. A kiosk installed before this change has no image partition
+and needs the USB stick once. A reinstall loses what lives on / (the parent
+PIN and settings in OtterTube's config, the kiosk's own SSH host keys).
+
 ## Tests
 
 | Command | Proves |
@@ -80,6 +127,8 @@ WSL's own filesystem, not `/mnt/c`.
 | `bash vmtest/test-kids-session.sh --app <tarball>` | TC-1621..1627 in `ubuntu:24.04` with exactly `packages.list`: the tarball unpacks with chrome-sandbox setuid root; every library resolves; firstboot renders correctly and leaves a parent's config alone; then, as `kiosk` with **the setuid sandbox on**, headless sway with this `sway.config`: OtterTube fullscreen on the touch output, a TV plugged (mirror shown), unplugged (30 samples over 3 s, nothing moves, the mirror is removed), replugged; same OtterTube process throughout |
 | `bash vmtest/test-kids-builder.sh` | TC-1628..1629: the sim seed; each production refusal; each tarball refusal |
 | `bash stack/autoinstall/kids/tests/kids-outputs.test.sh` | TC-1627: the touch-output choice (skips without `jq`) |
+| `bash stack/autoinstall/kids/tests/kids-update.test.sh` | TC-2380..2382, as an ordinary user: a signed build installs, runs and rolls back, and each bad build is refused with the running one unchanged; the image partition's copy and GRUB entry; the hub's push against stub ssh |
+| `pytest tests/test_kids_image.py` | TC-2383: the explicit partitions, the reinstall seed (preserves only the image partition, the same install otherwise) and the confirm seed still dropping the disk pin |
 
 Each session check was mutation-tested on 2026-11-01: dropping the kiosk
 workspace rule, reversing the mirror, not killing a gone TV's mirror,
@@ -104,9 +153,14 @@ pipefail); its test now reproduces that and fails without the fix.
   can be tried without a reimage.
 - **Audio**: pipewire is installed; which sink (touch monitor or TV) is used is
   wireplumber's default and has not been chosen.
-- **Updates**: OtterTube's update channel is Windows-only. This image updates
-  OtterTube by reimaging until a Linux channel exists (HomeHub
-  `OTTERTUBE_UPDATE_CHANNEL_PLAN_2026-10-26.md` 5.6).
+- **Updates and reflash** (SR-208, SR-209) are proven on a scratch tree and
+  stub ssh only. Not proven: a push from the hub to the real kiosk; that the
+  spare mini-PC boots UEFI (the layout assumes it); that curtin installs this
+  explicit layout and honours `preserve` on the reinstall (the root partition
+  is `size: -1`); that casper finds the ISO by `iso-scan/filename=` from an
+  ext4 partition; that the partition and its ISO survive a reinstall; and how
+  the confirm seed's interactive storage screen treats a disk entry with no
+  selector. All need the lab (HomeHub WI-310).
 - **OtterTube's own display choice** follows Electron's "primary display",
   which moved to the TV whenever one appeared (its log). Sway kept the window in
   place in every test, so nothing visible happened.

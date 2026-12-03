@@ -870,6 +870,10 @@ resource: "generated"
 | [TC-2293](TC-2293.md) | Run stack/autoinstall/wall/tests/occupancy-power.test.sh and night-sleep.test.sh as an or… |
 | [TC-2300](TC-2300.md) | Run the real wall-firstboot validation and kiosk.env render blocks through Bash with fixt… |
 | [TC-2301](TC-2301.md) | Read the public wall.env.example. |
+| [TC-2380](TC-2380.md) | Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2380 section) as an ordinary use… |
+| [TC-2381](TC-2381.md) | Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2381 section) on a scratch tree … |
+| [TC-2382](TC-2382.md) | Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2382 section): kids-push.sh agai… |
+| [TC-2383](TC-2383.md) | pytest tests/test_kids_image.py |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

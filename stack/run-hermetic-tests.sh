@@ -75,6 +75,10 @@ SUITES=(
     # SN-053 kids kiosk: which output carries OtterTube and touch (the session
     # itself is vmtest/test-kids-session.sh, which needs docker).
     "autoinstall/kids/tests/kids-outputs.test.sh"
+    # SR-208/209 kids kiosk updates: a signed build pushed, checked, swapped and
+    # seen running; the image partition's GRUB entry; the hub's push against
+    # stub ssh. A real sleep(1) plays OtterTube. About twenty seconds.
+    "autoinstall/kids/tests/kids-update.test.sh"
 )
 
 if [ "${1:-}" = "--list" ]; then

@@ -267,6 +267,23 @@ $SEED_DRIFT
 Both seeds must stay the same install. Refusing to build."
 log "confirm seed staged: same payload, storage section INTERACTIVE, no disk pin"
 
+# ── 2c. KIDS ONLY: the reinstall seed (SR-209) ─────────────────────────────
+# Booted from the kiosk's own image partition by the GRUB entry kids-image
+# writes (iso-scan/filename=). Generated from the pinned seed, never edited by
+# hand: the generator refuses any difference outside storage, and its storage
+# preserves the image partition while making /, /boot and the ESP anew.
+REINSTALL_MAP=()
+if [ "$TARGET" = "kids" ]; then
+    REINSTALL_DIR="$OUT_DIR/iso-root-reinstall"
+    rm -rf "$REINSTALL_DIR"; mkdir -p "$REINSTALL_DIR"
+    cp "$NOCLOUD_DIR/meta-data" "$REINSTALL_DIR/meta-data"
+    python3 "$SCRIPT_DIR/lib/kids_reinstall_seed.py" "$NOCLOUD_DIR/user-data" "$REINSTALL_DIR/user-data" \
+        || die "could not generate the kids reinstall seed (above). Refusing to build an image whose reflash entry would boot nothing."
+    REINSTALL_MAP=(-map "$REINSTALL_DIR/user-data" /nocloud-reinstall/user-data
+                   -map "$REINSTALL_DIR/meta-data" /nocloud-reinstall/meta-data)
+    log "reinstall seed staged: same install, storage keeps the kids-image partition"
+fi
+
 # ── 3. extract the original grub.cfg, inject the autoinstall kernel args ────
 GRUB_ORIG="$OUT_DIR/grub-orig.cfg"
 GRUB_MOD="$OUT_DIR/grub-mod.cfg"
@@ -405,6 +422,7 @@ xorriso -indev "$SRC_ISO" -outdev "$REPACKED_ISO" \
     -map "$NOCLOUD_DIR/meta-data" /nocloud/meta-data \
     -map "$CONFIRM_DIR/user-data" /nocloud-confirm/user-data \
     -map "$CONFIRM_DIR/meta-data" /nocloud-confirm/meta-data \
+    "${REINSTALL_MAP[@]}" \
     -map "$NOCLOUD_DIR/deploy-payload" /deploy-payload \
     -chmod_r go-w /deploy-payload -- \
     -chown_r 0 /deploy-payload -- \
@@ -427,6 +445,10 @@ xorriso -indev "$REPACKED_ISO" -find /nocloud-confirm/user-data >/dev/null 2>&1 
     || die "repacked ISO is missing /nocloud-confirm/user-data, but the GRUB menu offers the unpinned entry that boots from it - do not use this ISO"
 xorriso -indev "$REPACKED_ISO" -find /deploy-payload >/dev/null 2>&1 \
     || die "repacked ISO is missing /deploy-payload - do not use this ISO"
+if [ "$TARGET" = "kids" ]; then
+    xorriso -indev "$REPACKED_ISO" -find /nocloud-reinstall/user-data >/dev/null 2>&1 \
+        || die "repacked kids ISO is missing /nocloud-reinstall/user-data - its reflash entry would boot nothing. Do not use this ISO"
+fi
 # And the modes it will hand to `cp -a` (2026-08-04).
 assert_iso_payload_modes "$REPACKED_ISO" /deploy-payload
 

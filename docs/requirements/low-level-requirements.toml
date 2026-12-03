@@ -4610,3 +4610,52 @@ title = "Validate and render the wall kiosk's Door picture source"
 detail = """wall.env.example defaults WALL_DOOR_VIEW_SOURCE to broker and leaves WALL_DOOR_VIEW_HOST empty. wall-firstboot.sh accepts exactly broker or hub and a bare DNS name of up to 253 characters with labels up to 63 characters. Empty host is valid with broker. Numeric final labels that the WebSocket URL parser treats as an IPv4 address or alias are refused. An invalid value fails the step and renders broker. An invalid hostname is discarded. Firstboot renders both applied values into kiosk.env (0644). The existing kiosk reader exports them literally. OfficeWallNaglight WSN-134 owns playback and JPEG fallback."""
 test_refs = "TC-2300;TC-2301"
 status = "Drafted"
+
+[design.LLR-1850]
+sr_refs = ["SR-208"]
+title = "kids-app-update: verify before reading, then check the shape"
+detail = """stack/autoinstall/kids/kids-app-update.sh install <dir>: refuses (exit 2, nothing changed) with no KIDS_UPDATE_PUBKEY in /etc/kids-kiosk/kids.env, a key that is not base64, or a .sig that is not 88 base64 characters; verifies the .sig over the manifest's exact bytes with openssl pkeyutl -verify -rawin BEFORE parsing it; then requires schema 1, product OtterTube, version x.y.z, a 40-hex commit, dirty false, a positive integer size under 600 MiB, a 64-hex sha256 and file equal to ottertube-<commit7>-linux-x64.tar.gz; then the tarball's size and SHA-256; then every tar entry app or under app/ with no '..'."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1851]
+sr_refs = ["SR-208"]
+title = "kids-app-update: stage, swap, restart, confirm; status and rollback"
+detail = """Unpacks with -p into a staging folder beside /opt/kids-kiosk/app; requires an executable app/ottertube-desktop, a setuid chrome-sandbox owned by root (the owner half skipped only with KIDS_ROOT and KIDS_TEST_UNPRIVILEGED) and app/build-info.json naming the manifest's commit. Renames app to app.old (dropping an older app.old) and staging to app, restoring app on a failed rename. Stops every kiosk-user process whose /proc exe is app/, app.old/ or app.bad/ ottertube-desktop and waits up to KIDS_UPDATE_WAIT_SECS (60) for one whose exe is the installed path, then prints 'kids-app-update: running <version> <commit7> (pid N)'; not seen: exit 3, the build stays installed. status prints installed, previous and running; rollback swaps app and app.old the same way."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1852]
+sr_refs = ["SR-208"]
+title = "make-kids-update.sh signs a clean export for the kiosk"
+detail = """vmtest/make-kids-update.sh --tarball <ottertube-<c7>-linux-x64.tar.gz> --key <ed25519 PEM> [--out]: reads app/build-info.json from the tarball, refuses a product other than OtterTube, a version not x.y.z, a commit not 40 hex or not the file name's c7, or a dirty build; writes update-linux-x64.json (schema 1, compact) and update-linux-x64.json.sig (base64 of openssl pkeyutl -sign -rawin over its exact bytes). The private key is a path the operator supplies and never enters the repo."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1853]
+sr_refs = ["SR-209"]
+title = "kids-image install: a verified, atomic copy onto the image partition"
+detail = """stack/autoinstall/kids/kids-image.sh install <iso> <sha256>: refuses (exit 2) a malformed SHA-256, an unmounted /var/lib/kids-image, an ISO whose SHA-256 differs, an ISO without /nocloud-reinstall/user-data (checked with xorriso when installed), or too little room; copies to kids-kiosk.iso.new, re-checks the copy's SHA-256, renames it over kids-kiosk.iso, records kids-kiosk.iso.sha256, then renders the GRUB entry."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1854]
+sr_refs = ["SR-209"]
+title = "kids-image grub and reflash: an entry that is never the default"
+detail = """grub: with kids-kiosk.iso present, writes /etc/grub.d/42_kids_reinstall (menuentry --id kids-reinstall: search --fs-uuid of the partition, loopback, linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---, initrd) and /etc/default/grub.d/42-kids-image.cfg (GRUB_DEFAULT=saved), then update-grub; with none, removes the entry. reflash refuses without --yes, without an image or without the entry, else grub-reboot kids-reinstall and reboot. kids-firstboot.sh runs grub (failure is a warning), so a kiosk reinstalled from the partition gets its entry back. user-data installs both scripts in /usr/local/sbin and step 7 requires them and /var/lib/kids-image."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1855]
+sr_refs = ["SR-208", "SR-209"]
+title = "kids-push.sh: the hub side over SSH"
+detail = """stack/autoinstall/kids/kids-push.sh app|image|reflash|status --host <kiosk> [--user kidsops] [--identity]: refuses a host or user that could be read as an ssh option; ssh with BatchMode; copies into a remote mktemp -d /tmp/kids-push.* (any other answer refused) and removes it on exit; app sends the manifest, .sig and named tarball, runs sudo -n kids-app-update install and fails unless the kiosk reports the manifest's version and commit7 running; image sends the ISO and its local SHA-256 to kids-image install; reflash requires --yes, checks reachability first and accepts ssh's 255 from the reboot; status runs both status verbs."""
+test_refs = "TC-2382"
+status = "Drafted"
+
+[design.LLR-1856]
+sr_refs = ["SR-209"]
+title = "Explicit partitions and a generated reinstall seed"
+detail = """kids/user-data storage is an explicit GPT config: ESP 1G (fat32, /boot/efi, grub_device), /boot 2G ext4, the image partition 8G ext4 labelled kids-image at /var/lib/kids-image, and / ext4 for the rest, the disk pinned by match at six spaces with its selector at eight (the confirm seed's awk, lib/kids.sh's sim pin and HomeHub's materialiser edit it by that indentation). vmtest/lib/kids_reinstall_seed.py writes /nocloud-reinstall/user-data from the pinned seed: disk preserved with no wipe, every partition preserved, all but the image's wiped (superblock), every format but the image's made anew; it refuses a layout:, a seed without exactly one kids-image format mounted at /var/lib/kids-image, an interactive seed, or any difference outside storage. build-repacked-iso.sh maps it for --target kids only and refuses a kids ISO without it. vmtest/lib/common.sh assert_storage_pin judges an explicit config by the match of its one disk, refusing more than one disk."""
+test_refs = "TC-2383"
+status = "Drafted"

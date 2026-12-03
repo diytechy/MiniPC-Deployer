@@ -12,8 +12,8 @@ resource: "generated"
 Spec pin: [UPSTREAM.md](UPSTREAM.md).
 
 - [stakeholder-needs](stakeholder-needs/index.md) — 43 concept(s)
-- [system-requirements](system-requirements/index.md) — 176 concept(s)
-- [low-level-requirements](low-level-requirements/index.md) — 659 concept(s)
-- [test-cases](test-cases/index.md) — 945 concept(s)
+- [system-requirements](system-requirements/index.md) — 178 concept(s)
+- [low-level-requirements](low-level-requirements/index.md) — 666 concept(s)
+- [test-cases](test-cases/index.md) — 949 concept(s)
 - [interfaces](interfaces/index.md) — 55 concept(s)
 - [process-guides](process-guides/index.md) — 6 concept(s)

@@ -9458,3 +9458,23 @@ parameters = """xrdp.service, xrdp-sesman.service; xrdp-foo.service, x-xrdp.serv
 expected = """xrdp.service and xrdp-sesman.service resolve to 0. Every other unit matches no key. The file passes perl -c and adds exactly one key to the table."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2311]
+verifies = ["SR-030", "LLR-1801"]
+level = "Unit"
+method = "Point the collector's frequency glob at fake sysfs files written in kHz, and build a record (tests/test_panel_telemetry_mhz.py)."
+tier = "Smoke"
+parameters = """2700000 and 800499 kHz; an unparsable file; a built record"""
+expected = """read_cpufreq gives 2700 and 800, and None for the unparsable file. The record's v is 2, its units name cpufreq as mhz, and cpufreq_mhz holds the values given."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2312]
+verifies = ["SR-122", "LLR-1802"]
+level = "Unit"
+method = "Summarise panel status answers with telemetry records of each schema (tests/test_panel_telemetry_mhz.py)."
+tier = "Smoke"
+parameters = """v2 with 2700 MHz; v1 with 2700000 kHz; no v with 500016; v1 with 800 and 1800; v2 with no readable value"""
+expected = """mhz_max is 2700, 2700, 500, 1800 and None."""
+automated = "Yes"
+status = "Drafted"

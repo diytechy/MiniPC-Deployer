@@ -871,6 +871,8 @@ resource: "generated"
 | [TC-2300](TC-2300.md) | Run the real wall-firstboot validation and kiosk.env render blocks through Bash with fixt… |
 | [TC-2301](TC-2301.md) | Read the public wall.env.example. |
 | [TC-2310](TC-2310.md) | Evaluate stack/remote-ui/90-homehub-xrdp.conf with perl inside a stock override table tha… |
+| [TC-2311](TC-2311.md) | Point the collector's frequency glob at fake sysfs files written in kHz, and build a reco… |
+| [TC-2312](TC-2312.md) | Summarise panel status answers with telemetry records of each schema (tests/test_panel_te… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

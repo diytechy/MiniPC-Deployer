@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-03 - The panel's CPU frequency is recorded in MHz (HomeHub WI-176, the frequency half). Not deployed.**
+- **Why:** `read_cpufreq()` passed the kernel's kHz on as `cpufreq_mhz`, so panel records and the hub snapshot's `mhz_max` read 1,000 times too high.
+- **Change:** the collector converts to whole MHz at the source; `panel_telemetry_core.SCHEMA_VERSION` is 2 with a migration note and `units.cpufreq = "mhz"`; the hub's `summarise_panel()` reads a pre-v2 value above 100,000 as kHz. Stored snapshots are not rewritten; IF-074's notes say so. LLR-1801 (SR-030), LLR-1802 (SR-122), TC-2311..2312, `Drafted`.
+- **Verification:** `tests/test_panel_telemetry_mhz.py` failed first (4 of 7) and now passes; with the panel telemetry core, ring and presentation suites and the hub metrics and monitoring suites, 235 passed and 1 failed (the `HOMEHUB_AI_LEDGER` example, which predates this; WI-222).
+- **Not proven:** the panel's live record after a release, and the Owner's acceptance of the telemetry on the glass (the rest of WI-176).
+
 **2026-12-03 - The xrdp needrestart exclusion now matches (HomeHub WI-073). Not deployed.**
 - **Why:** `stack/remote-ui/90-homehub-xrdp.conf` keyed `override_rc` on `qr(^xrdp(-sesman)?$)`, but needrestart matches unit names with their suffix (`xrdp.service`), so the file never excluded anything; on 2026-11-15 an unattended library upgrade restarted both units despite it.
 - **Change:** the key is `qr(^xrdp(-sesman)?\.service$)`, anchored at both ends; the file's header says how the old pattern was found wrong. LLR-1800 (under SR-015) and TC-2310, `Drafted`.

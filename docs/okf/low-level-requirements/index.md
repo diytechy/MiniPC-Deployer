@@ -592,6 +592,8 @@ resource: "generated"
 | [LLR-1782](LLR-1782.md) | Keep the resume floor out of the saved level and completed wakes |
 | [LLR-1790](LLR-1790.md) | Validate and render the wall kiosk's Door picture source |
 | [LLR-1800](LLR-1800.md) | needrestart lists xrdp and xrdp-sesman instead of restarting them |
+| [LLR-1801](LLR-1801.md) | The panel collector records CPU frequency in whole MHz under schema 2 |
+| [LLR-1802](LLR-1802.md) | The hub's panel summary reads a pre-schema-2 frequency as kHz |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

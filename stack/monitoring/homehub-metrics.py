@@ -602,7 +602,7 @@ def _pct(free, total):
 
 
 def summarise_panel(doc: dict) -> dict:
-    """The panel's `status` answer -> a short summary. Pure. Implements: LLR-1324"""
+    """The panel's `status` answer -> a short summary. Pure. Implements: LLR-1324, LLR-1802"""
     out = {"ok": True}
     for key in ("now", "uptime_s"):
         if isinstance(doc.get(key), (int, float)):
@@ -629,7 +629,13 @@ def summarise_panel(doc: dict) -> dict:
     if isinstance(tele, dict) and "error" not in tele:
         temps = [s.get("deg_c") for s in tele.get("sensors") or []
                  if isinstance(s, dict) and s.get("canonical") is True]
-        mhz = [m for m in tele.get("cpufreq_mhz") or [] if isinstance(m, (int, float))]
+        mhz = [m for m in tele.get("cpufreq_mhz") or [] if isinstance(m, (int, float))
+               and not isinstance(m, bool)]
+        if not (isinstance(tele.get("v"), int) and tele.get("v") >= 2):
+            # A panel record before schema 2 holds the kernel's kHz under this
+            # name (LLR-1802). No real CPU runs above 100 GHz, so a value over
+            # 100,000 can only be kHz; smaller ones are left as they are.
+            mhz = [int(round(m / 1000)) if m > 100000 else m for m in mhz]
         pres = tele.get("presentation") if isinstance(tele.get("presentation"), dict) else {}
         payload = pres.get("payload") if isinstance(pres.get("payload"), dict) else {}
         out["telemetry"] = {

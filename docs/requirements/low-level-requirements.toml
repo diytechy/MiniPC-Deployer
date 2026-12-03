@@ -4617,3 +4617,17 @@ title = "needrestart lists xrdp and xrdp-sesman instead of restarting them"
 detail = """stack/remote-ui/90-homehub-xrdp.conf, installed by setup-remote-ui.sh into /etc/needrestart/conf.d/ and proven there with perl -c, adds one override_rc key, qr(^xrdp(-sesman)?\\.service$), with the value 0, so needrestart's automatic mode lists the two units instead of restarting them after a library upgrade. needrestart matches override_rc keys against the systemd unit name with its suffix, so the key names the suffix and is anchored at both ends: xrdp.service and xrdp-sesman.service match, and xrdp-foo.service, x-xrdp.service and every other unit keep needrestart's own decision. The key is additive: the stock entries stay. Restarting xrdp-sesman orphans every live desktop session, which is why the restart is suppressed; xrdp keeps the old library mapped until the next reboot."""
 test_refs = "TC-2310"
 status = "Drafted"
+
+[design.LLR-1801]
+sr_refs = ["SR-030"]
+title = "The panel collector records CPU frequency in whole MHz under schema 2"
+detail = """panel-telemetry.py read_cpufreq reads each /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq, which the kernel gives in kHz, and returns round(kHz / 1000) per CPU, or None for a file it cannot read or parse. panel_telemetry_core.SCHEMA_VERSION is 2 and build_record's units carry "cpufreq": "mhz", so a record's cpufreq_mhz holds MHz. The core's header carries the migration note: a version 1 record holds kHz under that name."""
+test_refs = "TC-2311"
+status = "Drafted"
+
+[design.LLR-1802]
+sr_refs = ["SR-122"]
+title = "The hub's panel summary reads a pre-schema-2 frequency as kHz"
+detail = """homehub-metrics.py summarise_panel takes the numeric, non-boolean cpufreq_mhz values of the panel's telemetry record. When the record's v is not an integer of at least 2 (version 1, or absent), each value above 100,000 is divided by 1000 and rounded, because no CPU runs above 100 GHz and only a kHz reading can be that large; smaller values are left as they are. mhz_max is the largest value, or None when there is none. Records already written to the snapshot files are not rewritten; IF-074's notes say an older panel mhz_max above 100,000 is kHz."""
+test_refs = "TC-2312"
+status = "Drafted"

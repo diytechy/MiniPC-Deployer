@@ -21,12 +21,12 @@
 #       one of the three — `sure,actual`, `both`, `Actual` — so asking for two
 #       services is refused, not guessed at.
 #       Exits 3 when the knob disagrees with SURE_ENABLED, which still switches
-#       Sure through its own unit (SR-100): sure with SURE_ENABLED set to
-#       anything but true, or none/actual with SURE_ENABLED=true. A caller
-#       treats 2 and 3 alike: log the reason and change neither service.
-#       Notes that change nothing (SURE_ENABLED unset beside none/actual, a
-#       FINANCE_DATA_SOURCE that does not match the choice) go to stderr with
-#       exit 0.
+#       Sure through its own unit (SR-100): sure requires SURE_ENABLED=true,
+#       and none/actual require SURE_ENABLED=false (missing or any other value
+#       is refused so neither service is left inconsistent). A caller treats 2
+#       and 3 alike: log the reason and change neither service.
+#       Notes that change nothing (a FINANCE_DATA_SOURCE that does not match
+#       the choice) go to stderr with exit 0.
 #
 #   profiles [--env PATH] PROFILES
 #       Prints PROFILES (a COMPOSE_PROFILES value) adjusted for the choice:
@@ -76,7 +76,7 @@ key_present() {
 
 # resolve: sets CHOICE, or returns 2/3 with REASON set.
 resolve() {
-    local svc sure_line sure ds
+    local svc sure ds
     CHOICE=""; REASON=""
     if ! key_present FINANCE_SERVICE; then
         CHOICE=unset; return 0
@@ -88,17 +88,13 @@ resolve() {
            return 2 ;;
     esac
     sure="$(env_file_value "$ENV_FILE" SURE_ENABLED | tr -d '[:space:]')"
-    sure_line=0; key_present SURE_ENABLED && sure_line=1
-    if [ "$svc" = sure ] && [ "$sure_line" = 1 ] && [ "$sure" != true ]; then
-        REASON="FINANCE_SERVICE=sure but SURE_ENABLED='$sure': set SURE_ENABLED=true (it starts Sure's own unit) or choose another service"
+    if [ "$svc" = sure ] && [ "$sure" != true ]; then
+        REASON="FINANCE_SERVICE=sure requires SURE_ENABLED=true (it starts Sure's own unit; got '${sure:-unset}')"
         return 3
     fi
-    if [ "$svc" != sure ] && [ "$sure" = true ]; then
-        REASON="FINANCE_SERVICE=$svc but SURE_ENABLED=true would still start Sure: set SURE_ENABLED=false or choose sure"
+    if [ "$svc" != sure ] && [ "$sure" != false ]; then
+        REASON="FINANCE_SERVICE=$svc requires SURE_ENABLED=false (got '${sure:-unset}'): set SURE_ENABLED=false or choose sure"
         return 3
-    fi
-    if [ "$svc" != sure ] && [ "$sure_line" = 0 ]; then
-        echo "note: FINANCE_SERVICE=$svc and no SURE_ENABLED line: a Sure that already runs keeps running (SR-100 leaves it alone); set SURE_ENABLED=false to stop it" >&2
     fi
     ds="$(env_file_value "$ENV_FILE" FINANCE_DATA_SOURCE | tr -d '[:space:]')"
     if [ "$svc" != none ] && [ -n "$ds" ] && [ "$ds" != "$svc" ]; then

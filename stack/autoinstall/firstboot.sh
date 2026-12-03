@@ -1555,6 +1555,15 @@ else
     log "rustdesk: no payload at $STACK_DIR/rustdesk - skipping (correct for a build without it)"
 fi
 
+# ── 4-pre-a2a. RESOLVE FINANCE_SERVICE BEFORE TOUCHING EITHER LEDGER (SR-099) ──
+# Read and validate FINANCE_SERVICE against SURE_ENABLED BEFORE 4-pre-a2b (Sure)
+# or 4-pre-a2c (Actual) acts, so a refused or conflicting configuration changes
+# neither service.
+_finance_msgs="$(mktemp 2>/dev/null || echo /tmp/homehub-finance.$$)"
+_finance="$(bash "$STACK_DIR/provision/finance-service.sh" choice --env "$STACK_DIR/.env" 2>"$_finance_msgs")" || _finance=refused
+while IFS= read -r _l; do if [ -n "$_l" ]; then log "finance: $_l"; fi; done < "$_finance_msgs"
+rm -f "$_finance_msgs"
+
 # ── 4-pre-a2b. SURE: ITS OWN UNIT, NEVER COMPOSE_PROFILES (SR-100, LLR-1211) ──
 # The household ledger is started by homehub-sure.service and switched by
 # SURE_ENABLED. It is NOT a profile in COMPOSE_PROFILES, because the bulk
@@ -1606,101 +1615,126 @@ if [ -f "$STACK_DIR/sure/homehub-sure.service" ]; then
     case ",$_sure_profiles," in
         *,sure,*) log "WARN: COMPOSE_PROFILES names 'sure'. Remove it: the bulk 'docker compose up -d' now waits on Sure's database and cache, and homehub-sure.service (SURE_ENABLED) is what starts Sure." ;;
     esac
-    if [ "$_sure_enabled" = "true" ]; then
+    if [ "${_finance:-unset}" = refused ]; then
+        log "WARN: sure: FINANCE_SERVICE was refused (above); homehub-sure.service and any running Sure are left as they are"
+    elif [ "$_sure_enabled" = "true" ]; then
         systemctl enable homehub-sure.service >/dev/null 2>&1 || log "WARN: could not enable homehub-sure.service - Sure would not come back after a reboot"
         if systemctl start --no-block homehub-sure.service >/dev/null 2>&1; then
             log "sure: homehub-sure.service enabled and its start queued (SURE_ENABLED=true)"
         else
             log "WARN: could not queue the start of homehub-sure.service; start it by hand: systemctl start homehub-sure"
         fi
-    elif systemctl is-enabled homehub-sure.service >/dev/null 2>&1; then
-        systemctl disable homehub-sure.service >/dev/null 2>&1 || log "WARN: could not disable homehub-sure.service"
-        # A UNIT THAT IS RUNNING, OR HAS A JOB, IS STOPPED THROUGH SYSTEMD FIRST;
-        # THEN, IN EVERY CASE, THE STOP SCRIPT RUNS DIRECTLY.
-        #  - Through systemd first: active, activating, reloading, refreshing and
-        #    deactivating, and any state with a queued job. `systemctl stop`
-        #    cancels a queued start, and a running ExecStart= (`up -d` waiting
-        #    on Postgres and Redis to report healthy, up to TimeoutStartSec=)
-        #    gets SIGTERM, after which ExecStopPost= stop-after-failure stops
-        #    what it had started (SERVICE_RESULT is `signal`, measured on
-        #    systemd 255). A direct stop BEFORE that would race the start:
-        #    compose stop finishes first, then `up -d` brings all four up under
-        #    `restart: unless-stopped`, and the disabled unit's Sure comes back
-        #    every boot (Sol, W10-sA review round 2 F1). `is-active --quiet` is
-        #    not the test: it is nonzero for `activating`, so the state is read
-        #    as text. deploy_stack.py runs firstboot directly, so
-        #    After=homehub-firstboot.service does not keep a start out of this
-        #    window.
-        #  - THE STOP WAITS, BOUNDED. It must have finished before the script
-        #    runs, or the script races the start again. It cannot wait on this
-        #    script: systemd orders a stop job before a start job whatever the
-        #    After=/Before= direction, and measured on systemd 255 a blocking
-        #    `systemctl stop` issued from INSIDE the oneshot the start waits on
-        #    (After=) cancelled that start in 17 ms. 330 s is TimeoutStopSec=
-        #    plus a margin; if it runs out, the stop job carries on in systemd
-        #    (its ExecStart= has had SIGTERM), so the script below can only
-        #    stop the same containers a second time.
-        #  - Then the script, always. Cancelling a start that was WAITING (the
-        #    every-boot case: the unit is WantedBy=multi-user.target and
-        #    After=homehub-firstboot.service, so its start job waits while this
-        #    script runs) runs no ExecStart=, no ExecStop= and no ExecStopPost=
-        #    (measured), but docker has meanwhile brought Sure's four back under
-        #    `restart: unless-stopped`, as it does on any boot. Stopping only
-        #    through systemd left them running, and the now-disabled unit never
-        #    took this branch again: Sure ran for good with the knob off (Sol,
-        #    W10-sA review round 3 F1). An idle unit (inactive or failed, no
-        #    job) gets the script alone, because `systemctl stop` of it runs
-        #    nothing - a start that failed half way, from before ExecStopPost=
-        #    cleaned up or one whose clean-up failed, leaves Postgres and Redis
-        #    up (W10-sA review F1). The script stops each container in 60 s at
-        #    most; on an already stopped Sure it returns in seconds.
-        #  - An interrupted start leaves the unit failed/signal even after its
-        #    clean-up succeeded (SIGTERM is not a clean exit for a oneshot), and
-        #    verify-hub.sh then reports the system degraded and the unit FAILED
-        #    (TC-H-R01, TC-H-R02) for an off switch that worked. So when the
-        #    systemd stop finished, the script succeeded and the unit is failed
-        #    with Result `signal` - the cancellation this branch caused - it is
-        #    reset-failed. Any other failure, a stop that ran out of time, or a
-        #    clean-up that failed stays red (W10-sA review round 3 F2).
-        _sure_state="$(systemctl is-active homehub-sure.service 2>/dev/null)" || true
-        _sure_job="$(systemctl show -p Job --value homehub-sure.service 2>/dev/null)" || _sure_job=""
-        case "$_sure_state" in
-            active|activating|reloading|refreshing|deactivating) _sure_busy=1 ;;
-            *) case "${_sure_job:-0}" in 0) _sure_busy=0 ;; *) _sure_busy=1 ;; esac ;;
-        esac
-        case "${_sure_job:-0}" in
-            0) _sure_was="it was '${_sure_state:-unknown}' with no job" ;;
-            *) _sure_was="it was '${_sure_state:-unknown}' with job $_sure_job" ;;
-        esac
-        _sure_sysd=none
-        if [ "$_sure_busy" = 1 ]; then
-            if timeout 330 systemctl stop homehub-sure.service >/dev/null 2>&1; then
-                _sure_sysd=stopped
-            else
-                _sure_sysd=unfinished
-                log "WARN: the systemd stop of homehub-sure.service did not finish in 330 s ($_sure_was); its stop job carries on in systemd, and the stop script runs anyway"
-            fi
+    else
+        _sure_was_enabled=0
+        systemctl is-enabled homehub-sure.service >/dev/null 2>&1 && _sure_was_enabled=1
+        _sure_stop_explicit=0
+        if [ "$_sure_was_enabled" = 0 ] && { [ "${_finance:-unset}" = actual ] || [ "${_finance:-unset}" = none ]; }; then
+            _sure_stop_explicit=1
         fi
-        if STACK_DIR="$STACK_DIR" bash "$STACK_DIR/sure/sure-unit.sh" stop; then
-            if [ "$_sure_sysd" = stopped ]; then
-                _sure_after="$(systemctl is-active homehub-sure.service 2>/dev/null)" || true
-                _sure_result="$(systemctl show -p Result --value homehub-sure.service 2>/dev/null)" || _sure_result=""
-                if [ "$_sure_after" = failed ] && [ "$_sure_result" = signal ]; then
-                    if systemctl reset-failed homehub-sure.service >/dev/null 2>&1; then
-                        log "sure: the interrupted start left homehub-sure.service failed/signal; the clean-up succeeded, so it was reset-failed"
+        if [ "$_sure_was_enabled" = 1 ] || [ "$_sure_stop_explicit" = 1 ]; then
+            _sure_need_stop="$_sure_was_enabled"
+            if [ "$_sure_was_enabled" = 1 ]; then
+                systemctl disable homehub-sure.service >/dev/null 2>&1 || log "WARN: could not disable homehub-sure.service"
+            fi
+            # A UNIT THAT IS RUNNING, OR HAS A JOB, IS STOPPED THROUGH SYSTEMD FIRST;
+            # THEN, IN EVERY CASE, THE STOP SCRIPT RUNS DIRECTLY.
+            #  - Through systemd first: active, activating, reloading, refreshing and
+            #    deactivating, and any state with a queued job. `systemctl stop`
+            #    cancels a queued start, and a running ExecStart= (`up -d` waiting
+            #    on Postgres and Redis to report healthy, up to TimeoutStartSec=)
+            #    gets SIGTERM, after which ExecStopPost= stop-after-failure stops
+            #    what it had started (SERVICE_RESULT is `signal`, measured on
+            #    systemd 255). A direct stop BEFORE that would race the start:
+            #    compose stop finishes first, then `up -d` brings all four up under
+            #    `restart: unless-stopped`, and the disabled unit's Sure comes back
+            #    every boot (Sol, W10-sA review round 2 F1). `is-active --quiet` is
+            #    not the test: it is nonzero for `activating`, so the state is read
+            #    as text. deploy_stack.py runs firstboot directly, so
+            #    After=homehub-firstboot.service does not keep a start out of this
+            #    window.
+            #  - THE STOP WAITS, BOUNDED. It must have finished before the script
+            #    runs, or the script races the start again. It cannot wait on this
+            #    script: systemd orders a stop job before a start job whatever the
+            #    After=/Before= direction, and measured on systemd 255 a blocking
+            #    `systemctl stop` issued from INSIDE the oneshot the start waits on
+            #    (After=) cancelled that start in 17 ms. 330 s is TimeoutStopSec=
+            #    plus a margin; if it runs out, the stop job carries on in systemd
+            #    (its ExecStart= has had SIGTERM), so the script below can only
+            #    stop the same containers a second time.
+            #  - Then the script, always. Cancelling a start that was WAITING (the
+            #    every-boot case: the unit is WantedBy=multi-user.target and
+            #    After=homehub-firstboot.service, so its start job waits while this
+            #    script runs) runs no ExecStart=, no ExecStop= and no ExecStopPost=
+            #    (measured), but docker has meanwhile brought Sure's four back under
+            #    `restart: unless-stopped`, as it does on any boot. Stopping only
+            #    through systemd left them running, and the now-disabled unit never
+            #    took this branch again: Sure ran for good with the knob off (Sol,
+            #    W10-sA review round 3 F1). An idle unit (inactive or failed, no
+            #    job) gets the script alone, because `systemctl stop` of it runs
+            #    nothing - a start that failed half way, from before ExecStopPost=
+            #    cleaned up or one whose clean-up failed, leaves Postgres and Redis
+            #    up (W10-sA review F1). The script stops each container in 60 s at
+            #    most; on an already stopped Sure it returns in seconds.
+            #  - An interrupted start leaves the unit failed/signal even after its
+            #    clean-up succeeded (SIGTERM is not a clean exit for a oneshot), and
+            #    verify-hub.sh then reports the system degraded and the unit FAILED
+            #    (TC-H-R01, TC-H-R02) for an off switch that worked. So when the
+            #    systemd stop finished, the script succeeded and the unit is failed
+            #    with Result `signal` - the cancellation this branch caused - it is
+            #    reset-failed. Any other failure, a stop that ran out of time, or a
+            #    clean-up that failed stays red (W10-sA review round 3 F2).
+            _sure_state="$(systemctl is-active homehub-sure.service 2>/dev/null)" || true
+            _sure_job="$(systemctl show -p Job --value homehub-sure.service 2>/dev/null)" || _sure_job=""
+            case "$_sure_state" in
+                active|activating|reloading|refreshing|deactivating) _sure_busy=1 ;;
+                *) case "${_sure_job:-0}" in 0) _sure_busy=0 ;; *) _sure_busy=1 ;; esac ;;
+            esac
+            if [ "$_sure_busy" = 1 ]; then _sure_need_stop=1; fi
+            if [ "$_sure_need_stop" = 0 ]; then
+                for _sc in sure-web sure-worker sure-redis sure-postgres; do
+                    if [ "$(docker inspect -f '{{.State.Running}}' "$_sc" 2>/dev/null)" = true ]; then
+                        _sure_need_stop=1; break
+                    fi
+                done
+            fi
+            if [ "$_sure_need_stop" = 1 ]; then
+                case "${_sure_job:-0}" in
+                    0) _sure_was="it was '${_sure_state:-unknown}' with no job" ;;
+                    *) _sure_was="it was '${_sure_state:-unknown}' with job $_sure_job" ;;
+                esac
+                _sure_sysd=none
+                if [ "$_sure_busy" = 1 ]; then
+                    if timeout 330 systemctl stop homehub-sure.service >/dev/null 2>&1; then
+                        _sure_sysd=stopped
                     else
-                        log "WARN: could not reset-failed homehub-sure.service (failed/signal from the cancelled start); verify-hub will report it until a reboot"
+                        _sure_sysd=unfinished
+                        log "WARN: the systemd stop of homehub-sure.service did not finish in 330 s ($_sure_was); its stop job carries on in systemd, and the stop script runs anyway"
                     fi
                 fi
-                log "sure: homehub-sure.service DISABLED; $_sure_was, so it was stopped through systemd and then its stop script ran directly (SURE_ENABLED='$_sure_enabled')"
+                if STACK_DIR="$STACK_DIR" bash "$STACK_DIR/sure/sure-unit.sh" stop; then
+                    if [ "$_sure_sysd" = stopped ]; then
+                        _sure_after="$(systemctl is-active homehub-sure.service 2>/dev/null)" || true
+                        _sure_result="$(systemctl show -p Result --value homehub-sure.service 2>/dev/null)" || _sure_result=""
+                        if [ "$_sure_after" = failed ] && [ "$_sure_result" = signal ]; then
+                            if systemctl reset-failed homehub-sure.service >/dev/null 2>&1; then
+                                log "sure: the interrupted start left homehub-sure.service failed/signal; the clean-up succeeded, so it was reset-failed"
+                            else
+                                log "WARN: could not reset-failed homehub-sure.service (failed/signal from the cancelled start); verify-hub will report it until a reboot"
+                            fi
+                        fi
+                        log "sure: homehub-sure.service DISABLED; $_sure_was, so it was stopped through systemd and then its stop script ran directly (SURE_ENABLED='$_sure_enabled')"
+                    else
+                        log "sure: homehub-sure.service DISABLED; $_sure_was, and its stop script ran directly (SURE_ENABLED='$_sure_enabled')"
+                    fi
+                else
+                    log "WARN: homehub-sure.service DISABLED, but its stop script failed ($_sure_was) - check: docker compose --profile sure ps"
+                fi
             else
-                log "sure: homehub-sure.service DISABLED; $_sure_was, and its stop script ran directly (SURE_ENABLED='$_sure_enabled')"
+                log "sure: homehub-sure.service left disabled; no Sure container was running (FINANCE_SERVICE='${_finance:-unset}')"
             fi
         else
-            log "WARN: homehub-sure.service DISABLED, but its stop script failed ($_sure_was) - check: docker compose --profile sure ps"
+            log "sure: homehub-sure.service left disabled; no Sure container was touched (SURE_ENABLED='$_sure_enabled')"
         fi
-    else
-        log "sure: homehub-sure.service left disabled; no Sure container was touched (SURE_ENABLED='$_sure_enabled')"
     fi
 else
     log "sure: no payload at $STACK_DIR/sure - skipping (correct for a build without it)"
@@ -1718,23 +1752,24 @@ fi
 #                 container is STOPPED (never removed; its volume is external
 #                 and nothing here can delete it). `none` also keeps
 #                 finance-auditor out: there is no ledger to audit;
-#   unset         the .env predates the knob: as `sure`/`none` for Actual
-#                 (Actual does not run), and Sure is whatever SURE_ENABLED says;
+#   unset         the .env predates the knob: Actual is left as it is and not
+#                 started by this run (a running legacy Actual stays up), and
+#                 Sure is whatever SURE_ENABLED says;
 #   refused       an unknown value (two services, say) or one that contradicts
 #                 SURE_ENABLED: logged, `actual` kept out of this run, and no
 #                 running container is stopped. Nothing is guessed.
 # Every line WARNs rather than dies: the household stack must still come up.
-_finance_msgs="$(mktemp 2>/dev/null || echo /tmp/homehub-finance.$$)"
-_finance="$(bash "$STACK_DIR/provision/finance-service.sh" choice --env "$STACK_DIR/.env" 2>"$_finance_msgs")" || _finance=refused
-while IFS= read -r _l; do if [ -n "$_l" ]; then log "finance: $_l"; fi; done < "$_finance_msgs"
-_finance_profiles="$(bash "$STACK_DIR/provision/finance-service.sh" profiles --env "$STACK_DIR/.env" \
-    "${COMPOSE_PROFILES-$(env_value COMPOSE_PROFILES)}" 2>"$_finance_msgs")" && export COMPOSE_PROFILES="$_finance_profiles" \
-    || log "WARN: finance: could not adjust COMPOSE_PROFILES; it is used as written"
-while IFS= read -r _l; do
-    case "$_l" in ''|refused:*) ;; *) log "finance: $_l" ;; esac
-done < "$_finance_msgs"
-rm -f "$_finance_msgs"
-case "$_finance" in
+if [ -f "$STACK_DIR/provision/finance-service.sh" ]; then
+    _finance_msgs="$(mktemp 2>/dev/null || echo /tmp/homehub-finance.$$)"
+    _finance_profiles="$(bash "$STACK_DIR/provision/finance-service.sh" profiles --env "$STACK_DIR/.env" \
+        "${COMPOSE_PROFILES-$(env_value COMPOSE_PROFILES)}" 2>"$_finance_msgs")" && export COMPOSE_PROFILES="$_finance_profiles" \
+        || log "WARN: finance: could not adjust COMPOSE_PROFILES; it is used as written"
+    while IFS= read -r _l; do
+        case "$_l" in ''|refused:*) ;; *) log "finance: $_l" ;; esac
+    done < "$_finance_msgs"
+    rm -f "$_finance_msgs"
+fi
+case "${_finance:-unset}" in
     actual)
         _actual_vol="$(bash "$STACK_DIR/provision/finance-service.sh" volume-name --env "$STACK_DIR/.env" --stack-dir "$STACK_DIR")"
         if docker volume inspect "$_actual_vol" >/dev/null 2>&1; then
@@ -1749,7 +1784,10 @@ case "$_finance" in
     refused)
         log "WARN: finance: FINANCE_SERVICE was refused (above); Actual is left as it is and not started by this run"
         ;;
-    *)
+    unset)
+        log "finance: FINANCE_SERVICE is unset (legacy .env); Actual is left as it is and not started by this run"
+        ;;
+    sure|none)
         if [ "$(docker inspect -f '{{.State.Running}}' actual 2>/dev/null)" = true ]; then
             if docker compose --profile actual stop actual >/dev/null 2>&1; then
                 log "finance: FINANCE_SERVICE is '$_finance', so the running Actual was STOPPED (not removed; its volume is kept)"

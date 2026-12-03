@@ -19,6 +19,7 @@ Nothing here runs compose, docker or a container.
 """
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -145,11 +146,9 @@ def run(tmp_path, cmd, env_text, *args, environ=None):
     ("SURE_ENABLED=true\n", "unset"),                                   # predates the knob
     ("", "unset"),
     ("FINANCE_SERVICE=sure\nSURE_ENABLED=true\n", "sure"),
-    ("FINANCE_SERVICE=sure\n", "sure"),                                 # no SURE_ENABLED line
     ("FINANCE_SERVICE=\"actual\"\r\nSURE_ENABLED=false\r\n", "actual"),  # quoted, CRLF
     ("FINANCE_SERVICE=actual # the budget\nSURE_ENABLED=false\n", "actual"),
     ("FINANCE_SERVICE=none\nSURE_ENABLED=false\n", "none"),
-    ("FINANCE_SERVICE=none\n", "none"),
     ("FINANCE_SERVICE=sure\nFINANCE_SERVICE=none\nSURE_ENABLED=false\n", "none"),  # last wins
 ])
 def test_tc2391_choice_prints_the_value_llr1863(tmp_path, env_text, expect):
@@ -170,10 +169,16 @@ def test_tc2391_anything_but_one_of_three_is_refused_llr1863(tmp_path, env_text)
 
 
 @pytest.mark.parametrize("env_text", [
+    "FINANCE_SERVICE=sure\n",
     "FINANCE_SERVICE=sure\nSURE_ENABLED=false\n",
     "FINANCE_SERVICE=sure\nSURE_ENABLED=\n",
+    "FINANCE_SERVICE=none\n",
     "FINANCE_SERVICE=none\nSURE_ENABLED=true\n",
+    "FINANCE_SERVICE=none\nSURE_ENABLED=\n",
+    "FINANCE_SERVICE=actual\n",
     "FINANCE_SERVICE=actual\nSURE_ENABLED=true\n",
+    "FINANCE_SERVICE=actual\nSURE_ENABLED=\n",
+    "FINANCE_SERVICE=actual\nSURE_ENABLED=yes\n",
 ])
 def test_tc2391_a_conflict_with_sure_enabled_is_refused_llr1863(tmp_path, env_text):
     rc, out, err = run(tmp_path, "choice", env_text)
@@ -182,9 +187,9 @@ def test_tc2391_a_conflict_with_sure_enabled_is_refused_llr1863(tmp_path, env_te
 
 def test_tc2391_notes_change_nothing_llr1863(tmp_path):
     rc, out, err = run(tmp_path, "choice",
-                       "FINANCE_SERVICE=actual\nFINANCE_DATA_SOURCE=sure\n")
+                       "FINANCE_SERVICE=actual\nSURE_ENABLED=false\nFINANCE_DATA_SOURCE=sure\n")
     assert (rc, out) == (0, "actual")
-    assert "no SURE_ENABLED line" in err and "FINANCE_DATA_SOURCE=sure does not match" in err
+    assert "FINANCE_DATA_SOURCE=sure does not match" in err
 
 
 @pytest.mark.parametrize("env_text,profiles,expect", [
@@ -261,3 +266,196 @@ def test_tc2392_the_bake_follows_the_knob_and_refuses_a_refusal_llr1863():
     assert 'if [ "$FINANCE_CHOICE" = actual ]; then\n    PROFILE_ARGS+=(--profile actual)' in bake
     assert 'die "FINANCE_SERVICE in $ENV_FILE is refused' in bake
     assert '[ "$p" != actual ] || continue' in bake
+
+
+# -- Executed firstboot finance+Sure block (M1, M4) ----------------------------
+
+def _px(path):
+    text = Path(path).as_posix()
+    if len(text) > 2 and text[1] == ":":
+        text = "/" + text[0].lower() + text[2:]
+    return text
+
+
+def _finance_firstboot_block():
+    text = read(FIRSTBOOT)
+    start = text.find("# ── 4-pre-a2a.")
+    if start == -1:
+        start = text.index("# ── 4-pre-a2b. SURE")
+    end = text.index("# ── 4-pre-a3.", start)
+    return text[start:end]
+
+
+def _run_firstboot_finance(tmp_path, env_text, *, sure_enabled=False, sure_state="inactive",
+                           running_containers=()):
+    """Execute firstboot's real finance + Sure blocks against stubbed systemctl and docker."""
+    stack = tmp_path / "stack"
+    (stack / "provision").mkdir(parents=True)
+    (stack / "sure").mkdir(parents=True)
+    shutil.copy(HELPER, stack / "provision" / HELPER.name)
+    shutil.copy(PROVISION / "envfile.sh", stack / "provision" / "envfile.sh")
+    shutil.copy(STACK / "sure" / "sure-unit.sh", stack / "sure" / "sure-unit.sh")
+    shutil.copy(STACK / "sure" / "homehub-sure.service", stack / "sure" / "homehub-sure.service")
+    (stack / ".env").write_bytes(env_text.encode("utf-8"))
+
+    calls = tmp_path / "calls.txt"
+    calls.write_text("", encoding="utf-8")
+    running = tmp_path / "running.txt"
+    running.write_bytes(("\n".join(running_containers) + ("\n" if running_containers else "")).encode("utf-8"))
+    volumes = tmp_path / "volumes.txt"
+    volumes.write_text("", encoding="utf-8")
+
+    docker_stub = tmp_path / "docker"
+    docker_stub.write_bytes(r'''#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$CALLS"
+case "$1" in
+    inspect)
+        name="${!#}"
+        if grep -qx -- "$name" "$RUNNING" 2>/dev/null; then
+            echo true; exit 0
+        fi
+        echo false; exit 1 ;;
+    volume)
+        case "$2" in
+            inspect)
+                grep -qx -- "${!#}" "$VOLUMES" 2>/dev/null && exit 0
+                exit 1 ;;
+            create)
+                printf '%s\n' "${!#}" >> "$VOLUMES"
+                exit 0 ;;
+        esac ;;
+    compose)
+        case " $* " in
+            *" stop "*)
+                for arg in "$@"; do
+                    grep -vx -- "$arg" "$RUNNING" > "$RUNNING.new" || true
+                    mv "$RUNNING.new" "$RUNNING"
+                done
+                exit 0 ;;
+        esac ;;
+esac
+exit 0
+'''.encode("utf-8"))
+    docker_stub.chmod(0o755)
+
+    preamble = r'''set -euo pipefail
+log() { echo "[firstboot] $*"; }
+env_value() {
+    local v
+    [ -f "$STACK_DIR/.env" ] || return 0
+    v="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$STACK_DIR/.env" 2>/dev/null | tail -n1)"
+    printf '%s' "${v%$'\r'}"
+}
+install() { echo "install $*" >> "$CALLS"; return 0; }
+timeout() { echo "timeout $1" >> "$CALLS"; shift; "$@"; }
+systemctl() {
+    echo "systemctl $*" >> "$CALLS"
+    case "$1" in
+        is-enabled) [ -n "${STUB_SURE_ENABLED:-}" ] ;;
+        is-active)
+            echo "${STUB_SURE_STATE:-inactive}"
+            case "${STUB_SURE_STATE:-inactive}" in active|reloading|refreshing) return 0 ;; *) return 3 ;; esac ;;
+        show) echo; return 0 ;;
+        stop) STUB_SURE_STATE=inactive; return 0 ;;
+        *) return 0 ;;
+    esac
+}
+'''
+    script = tmp_path / "run.sh"
+    script.write_bytes((
+        preamble
+        + 'export PATH="%s:$PATH"\n' % _px(tmp_path)
+        + 'export DOCKER="%s"\n' % _px(docker_stub)
+        + 'STACK_DIR="%s"\n' % _px(stack)
+        + _finance_firstboot_block()
+        + '\nprintf "PROFILES=%s\\n" "${COMPOSE_PROFILES:-}"\n'
+        + 'echo BLOCK-DONE\n'
+    ).encode("utf-8"))
+
+    env = {k: v for k, v in os.environ.items() if k not in ("COMPOSE_PROFILES", "COMPOSE_PROJECT_NAME")}
+    env.update(CALLS=_px(calls), RUNNING=_px(running), VOLUMES=_px(volumes), STUB_SURE_STATE=sure_state)
+    if sure_enabled:
+        env["STUB_SURE_ENABLED"] = "1"
+    proc = subprocess.run(["bash", _px(script)], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and "BLOCK-DONE" in proc.stdout, proc.stdout + proc.stderr
+    rem_running = [l for l in running.read_text(encoding="utf-8").splitlines() if l]
+    call_lines = [l for l in calls.read_text(encoding="utf-8").splitlines() if l]
+    return proc, call_lines, rem_running
+
+
+def test_tc2392_firstboot_legacy_unset_preserves_running_actual_llr1863(tmp_path):
+    """M1: a legacy .env without FINANCE_SERVICE leaves a running Actual container untouched."""
+    proc, calls, running = _run_firstboot_finance(
+        tmp_path, "COMPOSE_PROFILES=ntfy\n", running_containers=["actual"])
+    assert "actual" in running, "legacy unset must not stop a running Actual container"
+    assert not any("stop actual" in c for c in calls), calls
+    assert "left as it is" in proc.stdout
+
+
+@pytest.mark.parametrize("env_text", [
+    "FINANCE_SERVICE=sure\nSURE_ENABLED=true\n",
+    "FINANCE_SERVICE=none\nSURE_ENABLED=false\n",
+])
+def test_tc2392_firstboot_explicit_non_actual_stops_running_actual_llr1863(tmp_path, env_text):
+    """M1: explicit sure or none stops a running Actual container (never removes it)."""
+    _, calls, running = _run_firstboot_finance(
+        tmp_path, env_text, running_containers=["actual"])
+    assert "actual" not in running
+    assert any("compose --profile actual stop actual" in c for c in calls), calls
+
+
+@pytest.mark.parametrize("env_text,sure_enabled,running_in", [
+    ("FINANCE_SERVICE=actual\nSURE_ENABLED=true\n", False, ["actual"]),
+    ("FINANCE_SERVICE=both\nSURE_ENABLED=true\n", False, ["actual"]),
+    ("FINANCE_SERVICE=sure\n", True, ["sure-web", "sure-postgres", "actual"]),
+    ("FINANCE_SERVICE=actual\n", True, ["sure-web", "sure-postgres"]),
+])
+def test_tc2392_firstboot_refusal_changes_neither_sure_nor_actual_llr1863(
+        tmp_path, env_text, sure_enabled, running_in):
+    """M4: a refused or conflicting config must not enable, start, disable or stop Sure or Actual."""
+    _, calls, running = _run_firstboot_finance(
+        tmp_path, env_text, sure_enabled=sure_enabled,
+        sure_state="active" if sure_enabled else "inactive",
+        running_containers=running_in)
+    assert sorted(running) == sorted(running_in), calls
+    assert not any(c.startswith("systemctl enable homehub-sure") for c in calls), calls
+    assert not any(c.startswith("systemctl start ") and "homehub-sure" in c for c in calls), calls
+    assert not any(c.startswith("systemctl disable homehub-sure") for c in calls), calls
+    assert not any(c.startswith("systemctl stop homehub-sure") for c in calls), calls
+    assert not any("stop actual" in c for c in calls), calls
+    assert not any("volume create" in c for c in calls), calls
+
+
+@pytest.mark.parametrize("sure_enabled", [True, False])
+def test_tc2392_firstboot_transition_from_running_sure_to_actual_stops_sure_llr1863(
+        tmp_path, sure_enabled):
+    """M4: switching from a running Sure (unit-managed or legacy) to actual stops Sure and enables Actual."""
+    sure_containers = ["sure-postgres", "sure-redis", "sure-web", "sure-worker"]
+    proc, calls, running = _run_firstboot_finance(
+        tmp_path,
+        "FINANCE_SERVICE=actual\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,finance-auditor\n",
+        sure_enabled=sure_enabled,
+        sure_state="active" if sure_enabled else "inactive",
+        running_containers=sure_containers,
+    )
+    assert running == [], (proc.stdout, calls)
+    assert any("compose --profile sure stop" in c for c in calls), calls
+    assert any("volume create" in c and "actual_data" in c for c in calls), calls
+    assert "PROFILES=ntfy,finance-auditor,actual" in proc.stdout
+
+
+@pytest.mark.parametrize("sure_enabled", [True, False])
+def test_tc2392_firstboot_transition_from_running_sure_to_none_stops_sure_llr1863(
+        tmp_path, sure_enabled):
+    """M4: switching from a running Sure (unit-managed or legacy) to none leaves zero ledgers running."""
+    sure_containers = ["sure-postgres", "sure-redis", "sure-web", "sure-worker"]
+    proc, calls, running = _run_firstboot_finance(
+        tmp_path,
+        "FINANCE_SERVICE=none\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,finance-auditor\n",
+        sure_enabled=sure_enabled,
+        sure_state="active" if sure_enabled else "inactive",
+        running_containers=sure_containers,
+    )
+    assert running == [], (proc.stdout, calls)
+    assert any("compose --profile sure stop" in c for c in calls), calls
+    assert "PROFILES=ntfy" in proc.stdout

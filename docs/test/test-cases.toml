@@ -9681,11 +9681,11 @@ status = "Drafted"
 
 [test.TC-2392]
 verifies = ["SR-099", "LLR-1863"]
-level = "Static"
-method = """Read firstboot.sh, healthcheck.sh, provision-technitium.sh, restore-volumes.sh and vmtest/export-images.sh (tests/test_finance_service.py, the tc2392 tests), and parse each with bash -n."""
+level = "Integration"
+method = """Read firstboot.sh, healthcheck.sh, provision-technitium.sh, restore-volumes.sh and vmtest/export-images.sh, execute firstboot's finance + Sure block against stubbed docker and systemctl (tests/test_finance_service.py, the tc2392 tests), and parse each with bash -n."""
 tier = "Smoke"
-parameters = "script literals"
-expected = """Each script reaches Actual only through finance-service.sh and only under the choice actual: firstboot exports the helper's profiles, creates the volume with compose labels, stops and never removes a running actual container otherwise, does nothing on a refusal, and runs provision-actual.sh only for actual; healthcheck requires the actual container healthy only for actual; provision-technitium adds actual.admin only for actual; restore-volumes appends the actual set and creates its volume only for actual; the bake adds --profile actual only for actual, skips an actual COMPOSE_PROFILES entry and dies on a refused value; every script parses."""
+parameters = "script literals; executed firstboot block={unset+running actual;sure/none+running actual;refusal+SURE_ENABLED=true/unset;running Sure unit/legacy -> actual/none}"
+expected = """Each script reaches Actual only through finance-service.sh and only under the choice actual: firstboot resolves FINANCE_SERVICE before Sure or Actual acts, changes neither on a refusal, preserves a running legacy Actual when unset, stops a running actual container only on explicit sure/none, stops running Sure (unit-managed or legacy) on explicit actual/none, exports the helper's profiles, creates the volume with compose labels for actual, and runs provision-actual.sh only for actual; healthcheck requires the actual container healthy only for actual; provision-technitium adds actual.admin only for actual; restore-volumes appends the actual set and creates/reuses its volume only for actual; the bake adds --profile actual only for actual, skips an actual COMPOSE_PROFILES entry and dies on a refused value; every script parses."""
 automated = "Yes"
 status = "Drafted"
 

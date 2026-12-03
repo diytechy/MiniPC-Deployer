@@ -9584,8 +9584,8 @@ verifies = ["SR-208", "SR-209", "LLR-1855"]
 level = "Shell integration"
 method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2382 section): kids-push.sh against stub ssh and scp that log and answer."
 tier = "Full"
-parameters = "verb={app;image;reflash}; reported={pushed build;another build}; host={name;option-like}; reflash-exit={0;255}"
-expected = """The manifest, .sig and tarball are copied to the remote temp folder, installed through sudo -n and the folder removed; another build reported running exits 1; an option-like host is refused; reflash needs --yes and counts 255 as the reboot; an image goes with its SHA-256."""
+parameters = "verb={app;image;reflash}; reported={pushed build;another build}; host={name;option-like}; reflash-exit={0;255;2}; reflash-ack={armed;absent}"
+expected = """The manifest, .sig and tarball are copied to the remote temp folder, installed through sudo -n and the folder removed; another build reported running exits 1; an option-like host is refused; reflash needs --yes, counts 255 as the reboot only when the positive armed-boot line was printed, fails on exit 0 or 255 without that line and preserves exit 2 on kiosk refusal; an image goes with its SHA-256."""
 automated = "Yes"
 status = "Drafted"
 

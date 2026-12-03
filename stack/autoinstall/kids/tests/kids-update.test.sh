@@ -290,7 +290,7 @@ target=$1; shift; echo "ssh $target $*" >> "$STUB_LOG"
 case "$*" in
     "mktemp -d /tmp/kids-push.XXXXXX") echo /tmp/kids-push.abc123 ;;
     *kids-app-update\ install*) echo "kids-app-update: installed"; echo "kids-app-update: running ${STUB_RUNNING:-1.0.0 1111111} (pid 42)" ;;
-    *kids-image\ reflash*) exit "${STUB_REFLASH_RC:-0}" ;;
+    *kids-image\ reflash*) [ -n "${STUB_REFLASH_OUT:-}" ] && printf '%s\n' "$STUB_REFLASH_OUT"; exit "${STUB_REFLASH_RC:-0}" ;;
     *) : ;;
 esac
 EOF
@@ -307,8 +307,15 @@ STUB_RUNNING="0.9.0 0000000" bash "$PUSH" app --host kiosk.example.invalid --dir
 check "push: another build reported running is a failure" 1 "$?"
 bash "$PUSH" app --host -oProxyCommand=x --dir "$B1" >/dev/null 2>&1; check "push: a host that would be an ssh option is refused" 2 "$?"
 bash "$PUSH" reflash --host kiosk.example.invalid >/dev/null 2>&1; check "push: reflash without --yes is refused" 2 "$?"
-STUB_REFLASH_RC=255 bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
-check "push: reflash counts the dropped connection of the reboot as done" 0 "$?"
+REFLASH_ARMED="kids-image: the next boot reinstalls the kiosk from its image partition; rebooting"
+STUB_REFLASH_RC=255 STUB_REFLASH_OUT="$REFLASH_ARMED" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
+check "push: reflash counts the dropped connection of the reboot as done once armed" 0 "$?"
+STUB_REFLASH_RC=255 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
+check "M6 push: SSH disconnect without armed confirmation is a failure" 1 "$?"
+STUB_REFLASH_RC=0 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
+check "M6 push: exit 0 without armed confirmation is a failure" 1 "$?"
+STUB_REFLASH_RC=2 STUB_REFLASH_OUT="kids-image: REFUSED: no image" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
+check "M6 push: kiosk refusal preserves exit 2" 2 "$?"
 : > "$STUB_LOG"
 bash "$PUSH" image --host kiosk.example.invalid --iso "$ISO" >/dev/null 2>&1; check "push: an image is sent" 0 "$?"
 grep -q "kids-image install /tmp/kids-push.abc123/kids.iso $SHA" "$STUB_LOG" && ok "push: the image goes with its SHA-256" || bad "image call: $(cat "$STUB_LOG")"

@@ -82,11 +82,21 @@ case "$verb" in
     reflash)
         [ -n "$YES" ] || die "reflash ERASES the kiosk; pass --yes" 2
         remote true || die "cannot reach $target over SSH"
-        # The kiosk reboots under this very connection, so ssh's own 255 (the
-        # connection dropped) is the expected end once the host was reachable.
-        remote sudo -n /usr/local/sbin/kids-image reflash --yes; rc=$?
-        [ "$rc" -eq 0 ] || [ "$rc" -eq 255 ] || exit "$rc"
-        log "the kiosk is rebooting into its reinstall"
+        # The kiosk reboots under this very connection, so ssh's 255 is expected
+        # ONLY AFTER kids-image confirms that grub-reboot armed the reinstall.
+        out=$(remote sudo -n /usr/local/sbin/kids-image reflash --yes 2>&1); rc=$?
+        [ -n "$out" ] && printf '%s\n' "$out"
+        armed=0
+        grep -qxF "kids-image: the next boot reinstalls the kiosk from its image partition; rebooting" <<< "$out" && armed=1
+        if { [ "$rc" -eq 0 ] || [ "$rc" -eq 255 ]; } && [ "$armed" -eq 1 ]; then
+            log "the kiosk is rebooting into its reinstall"
+        elif [ "$rc" -eq 255 ]; then
+            die "SSH disconnected before the kiosk confirmed the reinstall boot was armed (kiosk may be unchanged)"
+        elif [ "$rc" -eq 0 ]; then
+            die "the kiosk did not confirm that the reinstall boot was armed"
+        else
+            exit "$rc"
+        fi
         ;;
     status)
         remote sudo -n /usr/local/sbin/kids-app-update status && remote sudo -n /usr/local/sbin/kids-image status

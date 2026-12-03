@@ -875,6 +875,8 @@ resource: "generated"
 | [TC-2382](TC-2382.md) | Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2382 section): kids-push.sh agai… |
 | [TC-2383](TC-2383.md) | pytest tests/test_kids_image.py |
 | [TC-2384](TC-2384.md) | Run stack/autoinstall/kids/tests/kids-firstboot.test.sh as an ordinary user: the real kid… |
+| [TC-2385](TC-2385.md) | pytest tests/test_wall_amp_relay_backoff.py -k tc2385 (the real set_state with scripted s… |
+| [TC-2386](TC-2386.md) | pytest tests/test_wall_amp_relay_backoff.py -k tc2386 (retry_beat, the loop's wiring, Lcu… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

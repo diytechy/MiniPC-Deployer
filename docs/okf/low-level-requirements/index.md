@@ -599,6 +599,8 @@ resource: "generated"
 | [LLR-1855](LLR-1855.md) | kids-push.sh: the hub side over SSH |
 | [LLR-1856](LLR-1856.md) | Explicit partitions and a generated reinstall seed |
 | [LLR-1857](LLR-1857.md) | kids-status and the no-PIN warning |
+| [LLR-1858](LLR-1858.md) | LCUS-2 readback is re-read before a mismatch is declared |
+| [LLR-1859](LLR-1859.md) | Start backoff after the fast window, and a settle before an open |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

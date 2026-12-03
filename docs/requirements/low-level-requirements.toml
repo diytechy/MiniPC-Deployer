@@ -4666,3 +4666,17 @@ title = "kids-status and the no-PIN warning"
 detail = """stack/autoinstall/kids/kids-status.sh, installed as /usr/local/sbin/kids-status and run through sudo: reads the kiosk account's ~/.config/ottertube/parent-auth.json (OtterTube's record) and counts a PIN set only when its pin is a JSON object; prints parent PIN set or NOT SET, the config's youtubePlayer, settings.controlsProfile and External sites (reported, a parent's choice), never the record; exits 0 with a PIN, 1 without; --pin gives the exit code alone. kids-firstboot.sh step 8 runs it and logs a WARNING line naming the open parent area when no PIN is set, without failing the run."""
 test_refs = "TC-2384"
 status = "Drafted"
+
+[design.LLR-1858]
+sr_refs = ["SR-026"]
+title = "LCUS-2 readback is re-read before a mismatch is declared"
+detail = """Lcus2SerialTransport.set_state writes the command once, waits 0.25 s, reads the status, and while the configured channel disagrees with the state written re-reads it up to LCUS2_READBACK_RETRIES (2) more times, LCUS2_READBACK_RETRY_SECONDS (0.15) apart, each read with a fresh deadline of the transport timeout; it never re-sends the command. Only a reply that still disagrees after the re-reads raises EPROTO, so every caller's verification (OFF before ON, heartbeat, verified OFF) is unchanged."""
+test_refs = "TC-2385"
+status = "Drafted"
+
+[design.LLR-1859]
+sr_refs = ["SR-026"]
+title = "Start backoff after the fast window, and a settle before an open"
+detail = """retry_beat(now, started_at, failures) returns ACTUATOR_FAST_RETRY_SECONDS (1 s) inside ACTUATOR_FAST_RETRY_WINDOW (15 s) whatever the failures, and afterwards ACTUATOR_RETRY_SECONDS (5 s) doubled once per consecutive failed start beyond the first, capped at ACTUATOR_BACKOFF_CAP_SECONDS (60 s). The detector loop counts failed starts (the attack start and the unexpected-stop restart) and resets the count on any successful start; those two paths wait start_beat, while the OFF reconcile and the sleep machine keep the unbacked beat. Lcus2Relay.start and ensure_off first stat the device node and, when its change time is younger than RELAY_SETTLE_SECONDS (WALL_AMP_RELAY_SETTLE_SECONDS, default 0.5, 0..5), sleep the remainder before opening; an absent node waits for nothing and the open fails as before."""
+test_refs = "TC-2386"
+status = "Drafted"

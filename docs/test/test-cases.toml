@@ -9498,3 +9498,23 @@ parameters = "config.json={absent;OtterTube's with a parent's keys;not JSON}; ca
 expected = """The contained player and touch controls are set in a fresh and an existing config.json, every other key and a parent's catalogue kept, kiosk-owned 0600, no temp file left; a non-JSON file is left and reported; the login shell starts the session only on its own terminal, the interrupt key is undefined, the three signals and their keys leave the session running and nothing typed reaches a shell; the profile.d hook is gone; with no PIN firstboot warns and kids-status says NOT SET (exit 1); with a PIN record it says set (exit 0) and never prints the record."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2385]
+verifies = ["SR-026", "LLR-1858"]
+level = "Unit"
+method = "pytest tests/test_wall_amp_relay_backoff.py -k tc2385 (the real set_state with scripted status replies)"
+tier = "Smoke"
+parameters = "replies={wrong then right; always wrong; right first}"
+expected = """Wrong then right succeeds after two reads with one 0.15 s retry pause and one command written; always wrong raises EPROTO after three reads; right first reads once and waits only the command settle."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2386]
+verifies = ["SR-026", "LLR-1859"]
+level = "Unit"
+method = "pytest tests/test_wall_amp_relay_backoff.py -k tc2386 (retry_beat, the loop's wiring, Lcus2Relay with a fake node and clock)"
+tier = "Smoke"
+parameters = "failures={0..7, very many}; window={inside, after}; outcomes={fail x3 then success then fail}; node={0.1 s old, 0.2 s old, 30 s old, absent}"
+expected = """After the window the beat runs 5, 5, 10, 20, 40, 60, 60 and never exceeds 60; inside it is 1 s whatever the failures; a success resets the spacing to 5 s; only the start paths use the backed-off beat; a node younger than the settle is slept on for the remainder before the open, by start and by ensure_off, with OFF still before ON; a settled or absent node is opened at once; relay back at 7 s plus settle plus attack stays under 10 s."""
+automated = "Yes"
+status = "Drafted"

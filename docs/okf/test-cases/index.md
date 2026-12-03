@@ -879,6 +879,7 @@ resource: "generated"
 | [TC-2386](TC-2386.md) | pytest tests/test_wall_amp_relay_backoff.py -k tc2386 (retry_beat, the loop's wiring, Lcu… |
 | [TC-2387](TC-2387.md) | make -C stack/autoinstall/wall/aec check (aec_policy_test.c test_microphone_watchdog) |
 | [TC-2388](TC-2388.md) | pytest tests/test_wall_audio_readers_resume.py (the unit and firstboot as text; the real … |
+| [TC-2390](TC-2390.md) | Run stack/samba/tests/library-guard-red-run.test.sh through stack/run-hermetic-tests.sh (… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

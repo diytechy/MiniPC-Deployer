@@ -603,6 +603,7 @@ resource: "generated"
 | [LLR-1859](LLR-1859.md) | Start backoff after the fast window, and a settle before an open |
 | [LLR-1860](LLR-1860.md) | After every resume, the running audio readers are restarted once |
 | [LLR-1861](LLR-1861.md) | The echo canceller's microphone read is bounded by a stall watchdog |
+| [LLR-1862](LLR-1862.md) | The share monitor counts consecutive red checks across every external drive |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

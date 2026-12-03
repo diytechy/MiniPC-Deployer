@@ -35,6 +35,8 @@ SUITES=(
     "samba/tests/file-share-backup-producer.test.sh"
     "samba/tests/library-guard-stale-mount.test.sh"
     "samba/tests/library-guard-media.test.sh"
+    # The consecutive-red count across every external drive (SR-018, TC-2390).
+    "samba/tests/library-guard-red-run.test.sh"
     "provision/tests/provision-samba-paths.test.sh"
     "tracker/tests/defs-guard.test.sh"
     "provision/tests/restore-volumes.test.sh"

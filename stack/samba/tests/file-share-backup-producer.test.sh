@@ -55,7 +55,7 @@ run_guard() {
     PATH="$TMP/bin:$PATH" MOUNTINFO_FILE="$mountinfo_path" ENV_FILE="$TMP/env" \
         SMBCLIENT_BIN="$TMP/bin/smbclient" SMBCLIENT_EXIT="$1" CAPTURE="$CAPTURE" \
         TIMEOUT_CAPTURE="$TMP/timeout-seconds" \
-        GUARD_REATTACH=0 "$GUARD" --report >/dev/null 2>&1 || true
+        GUARD_STATE_DIR="$TMP/state" GUARD_REATTACH=0 "$GUARD" --report >/dev/null 2>&1 || true
     tail -n1 "$CAPTURE"
 }
 
@@ -231,7 +231,7 @@ guard_report_with_failing_curl() { # MODE -> guard stdout; argv in $TMP/curl-arg
     PATH="$TMP/curl-failing:$TMP/bin:$PATH" MOUNTINFO_FILE="$TMP/mountinfo" ENV_FILE="$TMP/env" \
         SMBCLIENT_BIN="$TMP/bin/smbclient" SMBCLIENT_EXIT=0 CURL_MODE="$1" \
         CURL_ARGV_CAPTURE="$TMP/curl-argv" TIMEOUT_CAPTURE="$TMP/timeout-seconds" \
-        GUARD_REATTACH=0 "$GUARD" --report 2>&1 || true
+        GUARD_STATE_DIR="$TMP/state" GUARD_REATTACH=0 "$GUARD" --report 2>&1 || true
 }
 REFUSED_OUT="$(guard_report_with_failing_curl refused)"
 grep -q -- '--connect-timeout 5' "$TMP/curl-argv" && grep -q -- '--max-time 15' "$TMP/curl-argv" || {

@@ -9538,3 +9538,13 @@ parameters = "running={spdif, aec and amp-trigger; none; line-in with a failing 
 expected = """The unit is a re-runnable oneshot wanted by and after all four sleep targets and after wall-audio-resume, and reads no wall.env; the script only try-restarts, never names the amplifier detector, the call legs or the recorder, and its list equals every other capture-holding unit in the payload; udev settles, then the settle, then one try-restart of exactly the running listed units with one journal line; nothing running restarts nothing; a failed restart exits 1 with a warning; the settle is 0 to 30 s and 3 s otherwise; firstboot installs the script and unit and enables it through enable_unit."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2390]
+verifies = ["SR-018", "LLR-1862"]
+level = "Integration"
+method = "Run stack/samba/tests/library-guard-red-run.test.sh through stack/run-hermetic-tests.sh (the real --report against fixture mountinfo and sysfs, a stub smbclient, no feed URL)"
+tier = "Smoke"
+parameters = "drives={all up; library absent x3; all up; media absent; backup stale; library and media absent}; count file={garbled, unwritable}; identity file={present, absent}"
+expected = """All green gives 0; three library reds give 3 with a line naming the drive and a red report; the next all-green check resets to 0 and names the run's length; an absent media drive gives 1 with share health still clear; a stale backup drive continues the run to 2; two drives down in one check add one; a garbled count restarts at 1; an unwritable count leaves the report as it was and warns; with no identity file only the library counts."""
+automated = "Yes"
+status = "Drafted"

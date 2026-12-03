@@ -447,6 +447,14 @@ checks `/srv/library` plus a representative Samba read and sends only
 `shareHealth: red|clear`; FileBackup alone sends `lastSuccess` after artifact
 verification. The bash config backup and backup-target identity/preflight checks
 remain operational safeguards, never presentation lanes.
+Since 2026-12-03 the monitor also keeps a count of **consecutive red checks across
+every external drive** `drive-identity.conf` names (the library, the backup drive
+and the media drive): a check is red when the library verdict is red or any of
+the others is not mounted or has a stale mount, and the count resets only on a
+check where all are green. It is journalled on every run
+(`journalctl -u homehub-library-health`) and kept in
+`/var/lib/homehub-library-guard/consecutive-red`; it never changes `shareHealth`,
+and it is not posted to NagLight yet (that needs NagLight to accept it).
 
 **Power management NEVER fails a backup:** a missing `hdparm`, an absent device
 path, or an enclosure that rejects the command is logged as a WARNING and skipped.

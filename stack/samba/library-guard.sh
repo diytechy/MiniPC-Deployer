@@ -439,6 +439,68 @@ else
     fi
 fi
 
+# ── A RUN OF REDS, ACROSS EVERY EXTERNAL DRIVE (FOLLOWUPS H4; Owner, 2026-12-03) ──
+# On 2026-09-29 the library drive went red on most ticks for five hours before
+# it dropped off the bus, and nothing said so: each run was reported alone and
+# a green erased the red before it. So every --report run now adds to one count
+# of CONSECUTIVE red checks, kept across runs, and the Owner's ruling widened
+# what a red check is: a failure of ANY of the external drives, not only the
+# library. A check is red when the library verdict above is red, or when any
+# other drive drive-identity.conf names (generated from storage-map §1: the
+# library, the backup drive, the media drive) is not mounted or has a stale
+# mount. It resets to 0 only on a check where every one of them is green.
+#
+# WHAT IT DOES NOT DO. It does not change shareHealth, which stays the library's
+# alone (IF-006), and it reads no drive: mountinfo and sysfs only, the same
+# zero-I/O contract as --check, so a parked backup drive stays parked. The
+# count is journalled on every run and kept in $red_run_file; carrying it to
+# the wall is NagLight's side of the work and is not done here.
+#
+# Contract (Implements: SR-018, LLR-1862):
+#   Inputs:  the library verdict ($health), $IDENTITY_FILE's mountpoints,
+#            GUARD_STATE_DIR (default /var/lib/homehub-library-guard, the
+#            unit's StateDirectory)
+#   Outputs: $red_run_file holds the count (a non-negative integer); one log
+#            line per run; a daemon.warning line while the count is above 0
+#   Failure: an unreadable or garbled count file restarts from 0; a count that
+#            cannot be written is a journal warning, never a failed report
+drive_attached() { # MOUNTPOINT -> 0 when mounted with its device present
+    (
+        LIBRARY_ROOT="$1"
+        check_mount
+        [ "$mount_state" = "healthy" ]
+    )
+}
+drives_down=()
+if [ -f "$IDENTITY_FILE" ]; then
+    while IFS=$'	' read -r _drive_mnt _drive_rest; do
+        case "$_drive_mnt" in ''|\#*) continue ;; esac
+        [ "$_drive_mnt" = "$LIBRARY_ROOT" ] && continue
+        drive_attached "$_drive_mnt" || drives_down+=("$_drive_mnt")
+    done < "$IDENTITY_FILE"
+fi
+[ "$health" = "red" ] && drives_down=("$LIBRARY_ROOT" "${drives_down[@]}")
+red_run_dir="${GUARD_STATE_DIR:-/var/lib/homehub-library-guard}"
+red_run_file="$red_run_dir/consecutive-red"
+red_run="$(cat "$red_run_file" 2>/dev/null)"
+case "$red_run" in ''|*[!0-9]*) red_run=0 ;; esac
+red_run=$((10#$red_run))
+if [ "${#drives_down[@]}" -gt 0 ]; then
+    red_run=$((red_run + 1))
+    log "consecutive red checks across the external drives: $red_run (red now: ${drives_down[*]})"
+    logger -t homehub-library-guard -p daemon.warning \
+        "consecutive red checks across the external drives: $red_run (red now: ${drives_down[*]})" 2>/dev/null || true
+else
+    [ "$red_run" -gt 0 ] && log "every external drive is green again after $red_run consecutive red check(s)"
+    red_run=0
+    log "consecutive red checks across the external drives: 0"
+fi
+if ! { mkdir -p "$red_run_dir" 2>/dev/null &&
+       printf '%s\n' "$red_run" >"$red_run_file.tmp" 2>/dev/null &&
+       mv -f "$red_run_file.tmp" "$red_run_file" 2>/dev/null; }; then
+    log "WARNING: could not keep the red count in $red_run_file; the next run starts again from what it can read"
+fi
+
 # Report through the SAME path the backup feeder uses, so there is one way of
 # talking to NagLight rather than a second mechanism to keep in step. The
 # tracker is bridge-only (D2/WI-10.5), hence the docker exec transport.

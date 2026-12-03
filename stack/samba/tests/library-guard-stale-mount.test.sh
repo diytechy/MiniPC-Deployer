@@ -45,7 +45,7 @@ run_guard() {
         SYS_DEV_BLOCK_DIR="$TMP/sys-dev-block" FSTAB_FILE="$TMP/fstab" \
         NO_REMOUNT_FILE="${NO_REMOUNT_FILE:-$TMP/no-remount-missing}" \
         ENV_FILE="$TMP/env" IDENTITY_FILE="${IDENTITY_FILE_OVERRIDE:-$TMP/identity-missing}" \
-        SMBCLIENT_BIN="$TMP/bin/smbclient" ACTIONS="$TMP/actions" \
+        SMBCLIENT_BIN="$TMP/bin/smbclient" ACTIONS="$TMP/actions" GUARD_STATE_DIR="$TMP/state" \
         "$GUARD" "$@" >/dev/null 2>&1
 }
 mounted() {

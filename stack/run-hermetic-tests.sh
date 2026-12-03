@@ -79,6 +79,9 @@ SUITES=(
     # seen running; the image partition's GRUB entry; the hub's push against
     # stub ssh. A real sleep(1) plays OtterTube. About twenty seconds.
     "autoinstall/kids/tests/kids-update.test.sh"
+    # WI-221 M1..M3: the kiosk's login shell on a real pty (no prompt, signals
+    # ignored), OtterTube's owned config keys merged, the parent-PIN check.
+    "autoinstall/kids/tests/kids-firstboot.test.sh"
 )
 
 if [ "${1:-}" = "--list" ]; then

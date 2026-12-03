@@ -288,6 +288,8 @@ autoinstall:
     # kidsops through sudo (kids-push.sh on the hub side).
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-app-update.sh /target/usr/local/sbin/kids-app-update
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-image.sh /target/usr/local/sbin/kids-image
+    # WI-221 M2: the operator's pre-hand-over check (parent PIN, OtterTube's keys).
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-status.sh /target/usr/local/sbin/kids-status
     - curtin in-target --target=/target -- systemctl enable kids-firstboot.service
 
     # ---- 5b. The kiosk account: the session's, and nothing else --------------
@@ -295,7 +297,7 @@ autoinstall:
     # audio need. Refuses to finish if it somehow landed in sudo or admin.
     - >-
       curtin in-target --target=/target -- bash -c 'set -e;
-      id kiosk >/dev/null 2>&1 || useradd -m -s /bin/bash -c "Kids kiosk session" kiosk;
+      id kiosk >/dev/null 2>&1 || useradd -m -s /usr/local/sbin/kids-kiosk-shell -c "Kids kiosk session" kiosk;
       usermod -aG video,input,render,audio kiosk;
       passwd -l kiosk >/dev/null;
       if id -nG kiosk | tr " " "\n" | grep -qxE "sudo|admin|adm|lxd"; then echo "kids: FATAL - kiosk is in a privileged group: $(id -nG kiosk)"; exit 1; fi;
@@ -312,7 +314,7 @@ autoinstall:
                  /etc/systemd/system/kids-firstboot.service /usr/local/sbin/kids-firstboot.sh \
                  /etc/kids-kiosk/sway.config \
                  /usr/local/bin/kids-kiosk.sh /usr/local/bin/kids-outputs.sh /usr/local/bin/kids-app-loop.sh \
-                 /usr/local/sbin/kids-app-update /usr/local/sbin/kids-image /var/lib/kids-image; do
+                 /usr/local/sbin/kids-app-update /usr/local/sbin/kids-image /usr/local/sbin/kids-status /var/lib/kids-image; do
           [ -e "$p" ] || missing="$missing $p"
         done
         if [ -n "$missing" ]; then

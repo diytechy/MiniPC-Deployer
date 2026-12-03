@@ -6,12 +6,17 @@
 # session needs, then hands tty1 to the kiosk user:
 #
 #   1. /etc/kids-kiosk/kiosk.env       0644, the session's half of kids.env
-#   2. OtterTube's config.json         only when absent (a parent's later
-#                                      changes are never overwritten)
+#   2. OtterTube's config.json         the keys the image owns merged in
+#                                      (contained player, touch controls);
+#                                      every other key, a parent's, kept
 #   3. Wi-Fi power saving off          a udev rule; iwlwifi's default costs latency
 #   4. journald capped                 a 128 GB disk with nothing precious on it
-#   5. tty1 autologin + profile hook   the session itself (kids-kiosk.sh)
+#   5. tty1 autologin + login shell    the session itself (kids-kiosk.sh), from
+#                                      a shell that ignores Ctrl+C, Ctrl+\ and
+#                                      Ctrl+Z, so no keyboard reaches a prompt
 #   6. OtterTube's shared libraries    ldd, so a missing one is named in the journal
+#   7. the reinstall entry             kids-image grub (SR-209)
+#   8. the parent PIN                  a warning when none is set (kids-status)
 #
 # A step that fails is reported and the others still run; the marker
 # /var/lib/kids-kiosk/firstboot.done is written only when every step passed.
@@ -34,7 +39,8 @@ fail() { log "FAILED: $*"; failed=1; }
 # the session learned to end with sway, left its children spinning: the
 # independent review, 2026-11-01). So each is restarted only when its files
 # actually changed.
-SESSION_FILES="$ROOT$ETC/kiosk.env $ROOT/etc/systemd/system/getty@tty1.service.d/kids-autologin.conf $ROOT/etc/profile.d/zz-kids-kiosk.sh"
+KIOSK_SHELL=/usr/local/sbin/kids-kiosk-shell
+SESSION_FILES="$ROOT$ETC/kiosk.env $ROOT/etc/systemd/system/getty@tty1.service.d/kids-autologin.conf $ROOT$KIOSK_SHELL"
 JOURNAL_FILES="$ROOT/etc/systemd/journald.conf.d/90-kids-kiosk.conf"
 # shellcheck disable=SC2086  # word-split on purpose: a list of paths without spaces
 snapshot() { cat $1 2>/dev/null | sha256sum; }
@@ -83,22 +89,39 @@ render_kiosk_env() {
 render_kiosk_env && log "kiosk.env rendered (touch output: ${KIDS_TOUCH_OUTPUT:-first by name})" \
     || fail "could not write $ROOT$ETC/kiosk.env"
 
-# ── 2. OtterTube's config.json, only when absent ─────────────────────────────
+# ── 2. OtterTube's config.json: the keys the image owns ─────────────────────
+# WI-221 M3 (the second review, 2026-11-28). The image owns two keys and sets
+# them on every run: the contained YouTube player (top-level youtubePlayer,
+# OtterTube desktop/src/main/config.ts) and the touch controls profile
+# (settings.controlsProfile, validated by app/src/launcher/settings.ts). Every
+# other key is kept as OtterTube or a parent wrote it. `settings` carries no
+# revision of its own (OtterTube's `rev` is the user service's, not this
+# file's), so a value written here is read like one a parent set. The
+# catalogue is written only when the file has none: a parent's choice stands.
+# Written beside the file and renamed over it, kiosk-owned 0600.
 seed_ottertube_config() {
-    local home dir cfg
+    local home dir cfg base tmp
     home=$(getent passwd "$KIOSK_USER" | cut -d: -f6)
     [ -n "$home" ] || { fail "no home directory for $KIOSK_USER"; return; }
     dir="$ROOT$home/.config/ottertube"; cfg="$dir/config.json"
-    if [ -e "$cfg" ]; then log "OtterTube config.json exists - left as it is"; return; fi
-    if [ -z "$KIDS_OTTERTUBE_CATALOG" ]; then
-        log "no KIDS_OTTERTUBE_CATALOG - OtterTube creates its own defaults (built-in catalogue only)"
-        return
-    fi
     install -d -m 0700 -o "$KIOSK_USER" -g "$KIOSK_USER" "$ROOT$home/.config" "$dir" \
-        && jq -n --arg c "$KIDS_OTTERTUBE_CATALOG" '{catalog: $c}' > "$cfg" \
-        && chown "$KIOSK_USER:$KIOSK_USER" "$cfg" && chmod 0600 "$cfg" \
-        && log "OtterTube config.json seeded with the catalogue $KIDS_OTTERTUBE_CATALOG" \
-        || fail "could not seed $cfg"
+        || { fail "could not create $dir"; return; }
+    if [ -e "$cfg" ]; then
+        base=$(jq -c 'if type == "object" then . else error("not an object") end' "$cfg" 2>/dev/null) \
+            || { fail "$cfg is not a JSON object - left as it is (OtterTube will use its defaults)"; return; }
+    else
+        base='{}'
+    fi
+    tmp=$(mktemp "$dir/.config.json.XXXXXX") || { fail "could not write in $dir"; return; }
+    if jq --arg c "$KIDS_OTTERTUBE_CATALOG" '
+            .youtubePlayer = "contained"
+          | .settings = ((if (.settings | type) == "object" then .settings else {} end) + {controlsProfile: "touch"})
+          | if $c != "" and ((.catalog // "") == "") then .catalog = $c else . end' <<< "$base" > "$tmp" \
+        && chown "$KIOSK_USER:$KIOSK_USER" "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$cfg"; then
+        log "OtterTube config.json: contained player and touch controls set (catalogue: $(jq -r '.catalog // "built-in only"' "$cfg"))"
+    else
+        rm -f "$tmp"; fail "could not write $cfg"
+    fi
 }
 seed_ottertube_config
 
@@ -116,7 +139,34 @@ install -d -m 0755 "$ROOT/etc/systemd/journald.conf.d" \
     && log "journal capped at 200M" \
     || fail "could not cap the journal"
 
-# ── 5. tty1 autologin and the profile hook ───────────────────────────────────
+# ── 5. tty1 autologin and the kiosk's login shell ────────────────────────────
+# WI-221 M1. The kiosk account's login shell is this wrapper, not bash, so
+# there is no interactive shell to reach: it ignores SIGINT, SIGQUIT and
+# SIGTSTP from its first line, takes the keys that send them off the terminal,
+# runs the session only on tty1, and execs kids-kiosk.sh (which ignores them
+# too). The old /etc/profile.d hook ran inside an interactive bash, so one
+# Ctrl+C before it gave a prompt; it is removed. Tests set the tty and the
+# session the wrapper names (KIDS_SESSION_TTY, KIDS_SESSION_CMD, with KIDS_ROOT
+# only); the box always gets tty1 and /usr/local/bin/kids-kiosk.sh.
+SESSION_TTY=/dev/tty1 SESSION_CMD=/usr/local/bin/kids-kiosk.sh
+if [ -n "$ROOT" ]; then SESSION_TTY=${KIDS_SESSION_TTY:-$SESSION_TTY}; SESSION_CMD=${KIDS_SESSION_CMD:-$SESSION_CMD}; fi
+render_kiosk_shell() {
+    local tmp; tmp=$(mktemp) || return 1
+    printf '%s\n' \
+        '#!/bin/bash' \
+        "trap '' INT QUIT TSTP" \
+        'stty intr undef quit undef susp undef 2>/dev/null' \
+        '# Rendered by kids-firstboot.sh (WI-221 M1): the kiosk account'"'"'s login shell.' \
+        '# There is no prompt to reach: the keyboard'"'"'s signals are ignored above, and' \
+        '# anywhere but the kiosk'"'"'s own terminal this exits.' \
+        "if [ \"\$(tty 2>/dev/null)\" != $SESSION_TTY ]; then" \
+        '    echo "This account only runs the kids kiosk, on tty1." >&2' \
+        '    exit 1' \
+        'fi' \
+        "exec $SESSION_CMD" > "$tmp" \
+        && install -D -m 0755 "$tmp" "$ROOT$KIOSK_SHELL"
+    local rc=$?; rm -f "$tmp"; return $rc
+}
 install -d -m 0755 "$ROOT/etc/systemd/system/getty@tty1.service.d" \
     && printf '%s\n' \
         '# Rendered by kids-firstboot.sh: tty1 is the kids kiosk session.' \
@@ -124,14 +174,16 @@ install -d -m 0755 "$ROOT/etc/systemd/system/getty@tty1.service.d" \
         'ExecStart=' \
         "ExecStart=-/sbin/agetty --autologin $KIOSK_USER --noclear %I \$TERM" \
         > "$ROOT/etc/systemd/system/getty@tty1.service.d/kids-autologin.conf" \
-    && install -d -m 0755 "$ROOT/etc/profile.d" \
-    && printf '%s\n' \
-        '# Rendered by kids-firstboot.sh: the kiosk user on tty1 runs the kids session.' \
-        "if [ \"\$(id -un)\" = \"$KIOSK_USER\" ] && [ \"\$(tty)\" = /dev/tty1 ] && [ -z \"\${WAYLAND_DISPLAY:-}\" ]; then" \
-        '    exec /usr/local/bin/kids-kiosk.sh' \
-        'fi' > "$ROOT/etc/profile.d/zz-kids-kiosk.sh" \
-    && log "tty1 autologins $KIOSK_USER into the kiosk session" \
-    || fail "could not write the autologin"
+    && render_kiosk_shell \
+    && rm -f "$ROOT/etc/profile.d/zz-kids-kiosk.sh" \
+    && log "tty1 autologins $KIOSK_USER into the kiosk session (login shell $KIOSK_SHELL)" \
+    || fail "could not write the autologin or the kiosk's login shell"
+# The account itself: user-data creates it with this shell; an install made
+# before WI-221 changes here. Not in a test tree (no such account to change).
+if [ -z "$ROOT" ] && [ "$(getent passwd "$KIOSK_USER" | cut -d: -f7)" != "$KIOSK_SHELL" ]; then
+    usermod -s "$KIOSK_SHELL" "$KIOSK_USER" && log "$KIOSK_USER's login shell set to $KIOSK_SHELL" \
+        || fail "could not set $KIOSK_USER's login shell to $KIOSK_SHELL"
+fi
 
 # ── 6. OtterTube's shared libraries ──────────────────────────────────────────
 if [ -x "$ROOT$KIDS_APP_CMD" ]; then
@@ -152,6 +204,20 @@ fi
 # either way: the session does not depend on it.
 if [ -z "$ROOT" ] && [ -x /usr/local/sbin/kids-image ]; then
     /usr/local/sbin/kids-image grub || log "WARNING: the reinstall entry was not written (kids-image grub, above)"
+fi
+
+# ── 8. the parent PIN ─────────────────────────────────────────────────────────
+# WI-221 M2. With no PIN, OtterTube's parent area is open to whoever touches
+# it. The image does not set one (a PIN is the parent's, chosen on the screen);
+# it says, every boot, until one is set. Not a failure: the kiosk still works.
+KIDS_STATUS=${KIDS_STATUS_CMD:-/usr/local/sbin/kids-status}
+[ -n "$ROOT" ] && KIDS_STATUS=${KIDS_STATUS_CMD:-$(dirname "$0")/kids-status.sh}
+if [ -x "$KIDS_STATUS" ] || [ -f "$KIDS_STATUS" ]; then
+    if ! bash "$KIDS_STATUS" --pin >/dev/null 2>&1; then
+        log "WARNING: NO PARENT PIN IS SET - OtterTube's parent area is open to anyone at the screen. Set one in OtterTube's parent area before a child uses the kiosk; check with: sudo kids-status"
+    else
+        log "parent PIN: set"
+    fi
 fi
 
 # ── apply, unless this is a test against a scratch tree ──────────────────────

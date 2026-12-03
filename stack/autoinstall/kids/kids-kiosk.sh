@@ -1,6 +1,6 @@
 #!/bin/bash
-# kids-kiosk.sh — the KIDS KIOSK session, exec'd by the kiosk user's login on
-# tty1 (/etc/profile.d/zz-kids-kiosk.sh). Implements: SR-139, LLR-1417.
+# kids-kiosk.sh — the KIDS KIOSK session, exec'd by the kiosk user's login
+# shell on tty1 (/usr/local/sbin/kids-kiosk-shell). Implements: SR-139, LLR-1417.
 #
 # Runs sway with the kiosk config and restarts it if it exits. Inside sway,
 # kids-outputs.sh owns the outputs (touch output + mirrors) and
@@ -11,6 +11,10 @@
 # this script's own terminal while sway is not running), the panel's lesson:
 # a black screen that restarts every 3 s tells nobody anything.
 set -u
+# WI-221 M1: Ctrl+C, Ctrl+\ and Ctrl+Z on tty1 must not end this loop, in its
+# 3 s restart gap or on its 5-minute crash screen: an ended loop is a logout,
+# and only the login shell's getty stands between that and nothing.
+trap '' INT QUIT TSTP
 
 KIOSK_ENV=${KIDS_KIOSK_ENV:-/etc/kids-kiosk/kiosk.env}
 SWAY_CONFIG=${KIDS_SWAY_CONFIG:-/etc/kids-kiosk/sway.config}

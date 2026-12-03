@@ -2954,22 +2954,22 @@ status = "Drafted"
 [design.LLR-1415]
 sr_refs = ["SR-138"]
 title = "Firstboot renders the session config"
-detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); seeds the kiosk user's ~/.config/ottertube/config.json ({catalog}) 0600 only when the file is absent and a catalogue is set."""
-test_refs = "TC-1623"
+detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); merges into the kiosk user's ~/.config/ottertube/config.json (created if absent) the keys the image owns, youtubePlayer "contained" and settings.controlsProfile "touch", keeping every other key and writing catalog only when it is set and the file has none, through a temp file in the same folder renamed over it, kiosk-owned 0600; a file that is not a JSON object is left as it is and reported."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1416]
 sr_refs = ["SR-138"]
 title = "Firstboot hands tty1 to the kiosk"
-detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and /etc/profile.d/zz-kids-kiosk.sh, which execs kids-kiosk.sh for that user on tty1 outside Wayland; runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the hook changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
-test_refs = "TC-1623"
+detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and the kiosk's login shell /usr/local/sbin/kids-kiosk-shell (0755), whose first lines are trap '' INT QUIT TSTP and stty intr undef quit undef susp undef, which exits 1 on any terminal but tty1 and otherwise execs kids-kiosk.sh; removes the old /etc/profile.d/zz-kids-kiosk.sh; on the box (not under KIDS_ROOT) sets that shell on the kiosk account with usermod when it differs (user-data also creates the account with it); runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the login shell changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1417]
 sr_refs = ["SR-139"]
 title = "The session: sway, its config, the app loop"
-detail = """kids-kiosk.sh sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
-test_refs = "TC-1624"
+detail = """kids-kiosk.sh ignores SIGINT, SIGQUIT and SIGTSTP (trap '' INT QUIT TSTP) so its restart gap and crash screen cannot be ended from the keyboard, sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
+test_refs = "TC-1624;TC-2384"
 status = "Drafted"
 
 [design.LLR-1418]
@@ -4658,4 +4658,11 @@ sr_refs = ["SR-209"]
 title = "Explicit partitions and a generated reinstall seed"
 detail = """kids/user-data storage is an explicit GPT config: ESP 1G (fat32, /boot/efi, grub_device), /boot 2G ext4, the image partition 8G ext4 labelled kids-image at /var/lib/kids-image, and / ext4 for the rest, the disk pinned by match at six spaces with its selector at eight (the confirm seed's awk, lib/kids.sh's sim pin and HomeHub's materialiser edit it by that indentation). vmtest/lib/kids_reinstall_seed.py writes /nocloud-reinstall/user-data from the pinned seed: disk preserved with no wipe, every partition preserved, all but the image's wiped (superblock), every format but the image's made anew; it refuses a layout:, a seed without exactly one kids-image format mounted at /var/lib/kids-image, an interactive seed, or any difference outside storage. build-repacked-iso.sh maps it for --target kids only and refuses a kids ISO without it. vmtest/lib/common.sh assert_storage_pin judges an explicit config by the match of its one disk, refusing more than one disk."""
 test_refs = "TC-2383"
+status = "Drafted"
+
+[design.LLR-1857]
+sr_refs = ["SR-138"]
+title = "kids-status and the no-PIN warning"
+detail = """stack/autoinstall/kids/kids-status.sh, installed as /usr/local/sbin/kids-status and run through sudo: reads the kiosk account's ~/.config/ottertube/parent-auth.json (OtterTube's record) and counts a PIN set only when its pin is a JSON object; prints parent PIN set or NOT SET, the config's youtubePlayer, settings.controlsProfile and External sites (reported, a parent's choice), never the record; exits 0 with a PIN, 1 without; --pin gives the exit code alone. kids-firstboot.sh step 8 runs it and logs a WARNING line naming the open parent area when no PIN is set, without failing the run."""
+test_refs = "TC-2384"
 status = "Drafted"

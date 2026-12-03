@@ -14,7 +14,7 @@ differs is below.
 ## The session
 
 ```
-tty1 autologin (kiosk) -> /etc/profile.d/zz-kids-kiosk.sh -> kids-kiosk.sh
+tty1 autologin (kiosk) -> /usr/local/sbin/kids-kiosk-shell -> kids-kiosk.sh
    -> sway -c /etc/kids-kiosk/sway.config        restarted if it exits
         -> kids-outputs.sh                       the touch output + one mirror per other output
         -> kids-app-loop.sh                      OtterTube, restarted if it exits
@@ -43,6 +43,14 @@ sway again. Without that a dead session left a script spinning a core and held
 the launcher's pipe open: a black screen until reboot (the independent review,
 2026-11-01).
 
+**No shell behind it** (WI-221 M1). The kiosk account's login shell is
+`kids-kiosk-shell`, which firstboot renders: it ignores SIGINT, SIGQUIT and
+SIGTSTP from its first line, undefines the keys that send them on the
+terminal, runs only on tty1, and execs `kids-kiosk.sh`, which ignores them
+too. Ctrl+C at the autologin, in the 3 s restart gap or on the crash screen
+therefore reaches no prompt. (Before, an interactive bash ran a profile.d hook,
+and one Ctrl+C before it gave a shell.)
+
 **No key bindings, no Xwayland, no swaynag.** There is nothing to exit to.
 Alt+F4 still closes OtterTube (its own escape hatch); the app loop brings it
 back.
@@ -58,8 +66,25 @@ NOPASSWD sudo, and nothing runs as it. SSH in as `kidsops`.
 
 `/etc/kids-kiosk/kids.env` (root, 0600; see `kids.env.example`). After editing
 it: `sudo /usr/local/sbin/kids-firstboot.sh && sudo systemctl restart getty@tty1`.
-Firstboot writes OtterTube's `config.json` only when it does not exist, so a
-parent's settings made in OtterTube are never overwritten.
+Firstboot owns two keys of OtterTube's `config.json` and sets them on every
+run (WI-221 M3): the contained YouTube player (`youtubePlayer: "contained"`)
+and touch controls (`settings.controlsProfile: "touch"`). Every other key is
+kept as OtterTube or a parent wrote it, and the catalogue is written only when
+the file has none. A parent who changes the controls profile in OtterTube gets
+touch back at the next boot.
+
+## Handing the kiosk to a child
+
+Before the screen is given to a child, the operator:
+
+1. **Sets the parent PIN** in OtterTube's parent area, on the touch screen.
+   Until one is set the parent area is open to anyone, and firstboot says so
+   in the journal at every boot. The image never sets one.
+2. **Checks it**: `ssh kidsops@<kiosk> sudo kids-status` must say
+   `parent PIN: set`, with the contained player and touch controls (exit 0;
+   exit 1 while no PIN is set).
+3. **Decides External sites** in the parent area. It is a parent's choice and
+   the image leaves it as OtterTube's default; `kids-status` reports it.
 
 ## Building
 
@@ -128,6 +153,7 @@ PIN and settings in OtterTube's config, the kiosk's own SSH host keys).
 | `bash vmtest/test-kids-builder.sh` | TC-1628..1629: the sim seed; each production refusal; each tarball refusal |
 | `bash stack/autoinstall/kids/tests/kids-outputs.test.sh` | TC-1627: the touch-output choice (skips without `jq`) |
 | `bash stack/autoinstall/kids/tests/kids-update.test.sh` | TC-2380..2382, as an ordinary user: a signed build installs, runs and rolls back, and each bad build is refused with the running one unchanged; the image partition's copy and GRUB entry; the hub's push against stub ssh |
+| `bash stack/autoinstall/kids/tests/kids-firstboot.test.sh` | TC-2384, as an ordinary user: OtterTube's owned keys merged into a fresh and an existing `config.json`, others and a parent's catalogue kept; the login shell started on a real pty survives SIGINT, SIGQUIT and SIGTSTP with no shell reading input; the profile.d hook removed; the no-PIN warning and `kids-status` |
 | `pytest tests/test_kids_image.py` | TC-2383: the explicit partitions, the reinstall seed (preserves only the image partition, the same install otherwise) and the confirm seed still dropping the disk pin |
 
 Each session check was mutation-tested on 2026-11-01: dropping the kiosk
@@ -142,6 +168,10 @@ pipefail); its test now reproduces that and fails without the fix.
 
 ## NOT proven
 
+- **The kiosk lock-down and hand-over** (WI-221 M1..M3): proven on a pty and
+  a scratch tree only. Not proven: a real keyboard on tty1 through agetty and
+  login; that OtterTube honours the hand-written player and controls keys on
+  the kiosk (read from its source, not run); the Owner's hand-over itself.
 - **Real hardware**: an install on the spare mini-PC; real HDMI hotplug (a TV
   switched off may keep its hotplug line up, so the mirror keeps drawing to it,
   which is harmless, or drop it, which is the tested case); real touch

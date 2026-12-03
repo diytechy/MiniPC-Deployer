@@ -598,6 +598,7 @@ resource: "generated"
 | [LLR-1854](LLR-1854.md) | kids-image grub and reflash: an entry that is never the default |
 | [LLR-1855](LLR-1855.md) | kids-push.sh: the hub side over SSH |
 | [LLR-1856](LLR-1856.md) | Explicit partitions and a generated reinstall seed |
+| [LLR-1857](LLR-1857.md) | kids-status and the no-PIN warning |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

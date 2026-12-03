@@ -999,21 +999,34 @@ fi
 #   '/srv/library/NonDocs/Media/Movies': chown ...: operation not permitted
 #
 # Docker creates a missing bind-mount source directory and then CHOWNS it. The
-# data drives are exfat (A23 chose LABEL mounts so the first days of service can
-# run on plain flash drives, and those are FAT-family filesystems with no
-# ownership at all), so the chown returns EPERM and `docker compose up -d`
-# ABORTS — leaving eight containers in `created`, Caddy among them, and firstboot
-# dead before it provisioned DNS, Samba or anything else. Every downstream
-# failure that run traced back to this one line.
+# data drives were then exfat (A23 chose LABEL mounts so the first days of
+# service could run on plain flash drives, and those are FAT-family filesystems
+# with no ownership at all), so the chown returned EPERM and `docker compose up
+# -d` ABORTED — leaving eight containers in `created`, Caddy among them, and
+# firstboot dead before it provisioned DNS, Samba or anything else. Every
+# downstream failure that run traced back to this one line.
 #
 # THE FIX IS ORDERING, NOT PERMISSIONS. Docker only chowns a path it had to
 # create; a directory that already exists is left exactly alone. Proven on the
 # live box: pre-create, re-run `up`, and all fifteen containers start.
 #
-# NOT A LAB ARTIFACT. The fstab options for these mounts are uid/gid/umask —
-# which only exist on filesystems without native ownership — so the real drives
-# are the same family. A first install onto an empty drive hits this identically;
-# the lab's stand-in just gets there first because it has no directories at all.
+# WHAT IT STILL BUYS (corrected 2026-12-03, HomeHub WI-072). The library
+# volumes provision-mounts.sh mounts are ext4 now, with an owner, setgid group
+# and default ACL on each volume root (drive-baseline.conf), so Docker's chown
+# would succeed there. Pre-creating still matters: a directory made here
+# inherits the root's setgid group and default ACL, where one Docker makes is
+# chowned to root:root and loses the group; and a data mount on a filesystem
+# without native ownership (fstab uid=/gid= options) still fails Docker's chown
+# exactly as above. Not proven on a live ext4 hub: what Docker's chown leaves.
+#
+# IMMICH'S STORE IS CREATED HERE TOO, AND THAT IS SAFE. Immich (v3.4.1,
+# StorageService.onBootstrap) writes its own `.immich` marker into an empty or
+# absent folder while its database has no "checked" flag for it, and refuses a
+# missing marker only once the flag is set. A reimage starts immich_db empty
+# (a named volume on the system disk, which the installer rebuilds), so this
+# empty directory is initialised, not refused. The 2026-08 restart loop needed
+# a database that survived with an emptied store; refusing that is Immich's
+# guard doing its job. Write no marker here: it would defeat that guard.
 #
 # SOURCED FROM COMPOSE ITSELF rather than a list retyped here. `docker compose
 # config` resolves every variable and prints bind mounts in long form, so this

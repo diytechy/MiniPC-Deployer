@@ -9539,6 +9539,16 @@ expected = """The unit is a re-runnable oneshot wanted by and after all four sle
 automated = "Yes"
 status = "Drafted"
 
+[test.TC-2389]
+verifies = ["SR-012", "LLR-1570"]
+level = "Unit"
+method = "Run tests/test_immich_library.py -k tc2389 under pytest (the compose file, the autoinstall seed, restore-volumes.sh and the provisioning scripts as text)."
+tier = "Smoke"
+parameters = """premise={immich_db a plain named volume, whole-disk lvm layout, not in restore-volumes' default table}; provisioning={no .immich marker written}"""
+expected = """immich-db mounts the named volume immich_db at /var/lib/postgresql/data and the volume is declared with no driver or options; the autoinstall storage section is the lvm layout with no explicit config; no entry of restore-volumes.sh's DEFAULT_TABLE names Immich; no uncommented line of firstboot.sh or stack/provision/*.sh names .immich. Mutation-checked: an Immich entry in the table, immich_db made external, a direct layout and a marker write each turn it red. Immich's own start-up behaviour is read from its source, not run here."""
+automated = "Yes"
+status = "Drafted"
+
 [test.TC-2390]
 verifies = ["SR-018", "LLR-1862"]
 level = "Integration"

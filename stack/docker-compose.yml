@@ -491,9 +491,11 @@ services:
   tracker:
     # NagLight is the canonical build now (its repo owns the Dockerfile, WI-10.4).
     # LOCAL BUILD STEP (Q10.2: build locally, no registry yet). From a sibling
-    # NagLight checkout run:
-    #     docker build -t naglight:local ../NagLight
-    # then `docker compose up -d` here consumes that image.
+    # NagLight checkout run, from this stack dir:
+    #     bash ../scripts/ensure-local-images.sh --rebuild --only naglight
+    # then `docker compose up -d` here consumes that image. That build labels it
+    # homehub.source.revision=<commit>; a plain `docker build`, or the fallback
+    # below, labels nothing and export-images.sh cannot tell its vintage (SR-006).
     image: naglight:${TRACKER_IMAGE_TAG}
     # FALLBACK — let compose build the image from a sibling ../NagLight checkout
     # instead of a pre-built tag. Uncomment if you'd rather `compose build` it.

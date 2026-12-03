@@ -12,6 +12,12 @@ last) — it is the record, not required reading for every pass.
 
 ## Current State
 
+**2026-12-03 - Local images are built stamped, one at a time if need be (HomeHub WI-068, the MiniPC-Deployer half). Not deployed.**
+- **Why:** the tracker deployed on 2026-11-09 carries no `homehub.source.revision` label: it was built with a plain `docker build -t naglight:local`, which several docs printed, and `scripts/ensure-local-images.sh` could not build the tracker alone. Its public-image arm stamped nothing, silently.
+- **Change:** `--only NAME` (`naglight`, `finance-auditor`, `filebackup`, `gunmaster3-relay`; `--only-filebackup` kept as its older spelling; anything else exits 2). After a sibling build the resolver reads the label back with `docker image inspect` and fails when it is empty or `unknown`. The public arm logs that the image carries NO source stamp. Every plain tracker recipe (the stack, tracker, vmtest and remote-management READMEs, the compose comment, `stack/.env.example`, the export and sim script headers, the deprecated tracker Dockerfile) now gives the stamped command. SR-006 amended; LLR-1803, TC-2313..2315, `Drafted`.
+- **Verification:** `tests/test_ensure_local_images_only.py` (stub docker on PATH) failed first (18 of 20) and now passes; with `test_sure_image_bake`, `test_frigate`, `test_media_arr` and `test_sure_unit`, 263 passed. `bash -n` on the three edited scripts and `validate_config.py` pass.
+- **Not proven:** a real `docker build` through the resolver. The hub still runs the unstamped tracker until the Owner rebuilds and redeploys it. The HomeHub skill change (section 3 of `deploy-hub-and-panel`: build with the resolver, check the label before `docker save` and on the running container after `docker load`) is a patch for HomeHub and was not run against a real hub. Turning `vmtest/export-images.sh`'s warning on an unstamped image into a refusal is the Owner's policy call, left open.
+
 **2026-12-03 - The panel's CPU frequency is recorded in MHz (HomeHub WI-176, the frequency half). Not deployed.**
 - **Why:** `read_cpufreq()` passed the kernel's kHz on as `cpufreq_mhz`, so panel records and the hub snapshot's `mhz_max` read 1,000 times too high.
 - **Change:** the collector converts to whole MHz at the source; `panel_telemetry_core.SCHEMA_VERSION` is 2 with a migration note and `units.cpufreq = "mhz"`; the hub's `summarise_panel()` reads a pre-v2 value above 100,000 as kHz. Stored snapshots are not rewritten; IF-074's notes say so. LLR-1801 (SR-030), LLR-1802 (SR-122), TC-2311..2312, `Drafted`.

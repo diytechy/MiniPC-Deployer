@@ -9478,3 +9478,33 @@ parameters = """v2 with 2700 MHz; v1 with 2700000 kHz; no v with 500016; v1 with
 expected = """mhz_max is 2700, 2700, 500, 1800 and None."""
 automated = "Yes"
 status = "Drafted"
+
+[test.TC-2313]
+verifies = ["SR-006", "LLR-1803"]
+level = "Integration"
+method = "Run scripts/ensure-local-images.sh with a stub docker on PATH that records each call and keeps each build's label, against throwaway sibling checkouts (tests/test_ensure_local_images_only.py)."
+tier = "Smoke"
+parameters = """--rebuild with --only naglight, --only=naglight, --only finance-auditor, --only gunmaster3-relay with its knob off, --only-filebackup with FILEBACKUP_IMAGE_TAG=fae17c1; --only with an unknown name (nagligh, caddy-cloudflare, sure, empty) and with no name"""
+expected = """Each named run builds exactly that one image: naglight:local labelled with the sibling's HEAD and no +dirty, read back by docker image inspect --format and logged as verified; finance-auditor with its ACTUAL_API_VERSION build arg; the relay; filebackup:fae17c1 with its contract label. An unknown or missing name exits 2 and builds nothing. The usage header documents --only naglight and --only-filebackup."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2314]
+verifies = ["SR-006", "LLR-1803"]
+level = "Integration"
+method = "Same stub docker; the stub's inspect answer is overridden, the sibling is made dirty, left without git, or removed with TRACKER_PUBLIC_IMAGE set (tests/test_ensure_local_images_only.py)."
+tier = "Smoke"
+parameters = """read-back empty, <no value>, unknown, unknown+dirty; a sibling that is not a git checkout; a modified tracked file; no sibling and TRACKER_PUBLIC_IMAGE=registry.example.invalid/naglight:1"""
+expected = """Each bad read-back fails nonzero naming homehub.source.revision and naglight:local; a non-checkout sibling fails rather than shipping an unknown stamp; a dirty tree builds with +dirty and says so; the public arm pulls, builds nothing and logs that the image carries NO source stamp."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2315]
+verifies = ["SR-006", "LLR-1803"]
+level = "Unit"
+method = "Read every tracked Markdown file outside docs/archive, and the export and sim scripts, stack/.env.example, the compose file and the deprecated tracker Dockerfile (tests/test_ensure_local_images_only.py)."
+tier = "Smoke"
+parameters = """git ls-files *.md minus docs/archive; five named non-Markdown files"""
+expected = """None of them contains the plain recipe 'docker build -t naglight:'."""
+automated = "Yes"
+status = "Drafted"

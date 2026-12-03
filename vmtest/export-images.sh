@@ -19,8 +19,8 @@
 #      doubles as the audit record. Reports the total payload size.
 #
 # naglight:local is SPECIAL — the locally-built tracker image (no registry home,
-# Q10.2). It must already exist locally (build it first:
-#   docker build -t naglight:local ../NagLight ). This script will NOT try to
+# Q10.2). It must already exist locally (build it first, stamped:
+#   bash scripts/ensure-local-images.sh --rebuild --only naglight ). This script will NOT try to
 # pull it and FAILS LOUDLY if it is absent — that is the one image the AWOW can
 # never fetch from anywhere, so it MUST be in the payload.
 #

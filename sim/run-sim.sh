@@ -7,7 +7,8 @@
 #           --env-file sim/.env.sim up -d
 #
 # Idempotent: safe to re-run. Requires the naglight:local image to exist
-# (`docker build -t naglight:local ../NagLight`); WI-10.13 built it.
+# (`bash scripts/ensure-local-images.sh --rebuild --only naglight`, which this
+# script also calls); WI-10.13 built it.
 #
 # Usage: sim/run-sim.sh [--down] [extra `compose up` args...]
 set -euo pipefail

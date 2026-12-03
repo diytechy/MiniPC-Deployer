@@ -139,7 +139,8 @@ bash provision/healthcheck.sh --env .env
 
 # 3. Update / restart the stack
 git -C /opt/homehub pull          # if the box carries a repo checkout
-docker build -t naglight:local ../NagLight   # if updating the tracker image
+bash ../scripts/ensure-local-images.sh --rebuild --only naglight   # if updating the tracker image:
+                                   # builds ../../NagLight stamped with its commit (SIBLING_ROOT= elsewhere)
 docker compose pull                 # refresh the stock images
 docker compose up -d                # apply — restart:unless-stopped keeps them up
 docker compose restart oauth2-proxy # after editing the allow-list

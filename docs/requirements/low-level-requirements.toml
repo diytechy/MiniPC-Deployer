@@ -4631,3 +4631,10 @@ title = "The hub's panel summary reads a pre-schema-2 frequency as kHz"
 detail = """homehub-metrics.py summarise_panel takes the numeric, non-boolean cpufreq_mhz values of the panel's telemetry record. When the record's v is not an integer of at least 2 (version 1, or absent), each value above 100,000 is divided by 1000 and rounded, because no CPU runs above 100 GHz and only a kHz reading can be that large; smaller values are left as they are. mhz_max is the largest value, or None when there is none. Records already written to the snapshot files are not rewritten; IF-074's notes say an older panel mhz_max above 100,000 is kHz."""
 test_refs = "TC-2312"
 status = "Drafted"
+
+[design.LLR-1803]
+sr_refs = ["SR-006"]
+title = "The resolver builds one image alone on request and refuses a build whose source stamp did not land"
+detail = """scripts/ensure-local-images.sh takes --only NAME (also --only=NAME), NAME one of naglight, finance-auditor, filebackup and gunmaster3-relay; --only-filebackup is the older spelling of --only filebackup. Any other name, or --only with none, exits 2 before docker is called. With --only, ensure_image skips every other ref, the Sure and caddy-cloudflare builds are skipped, and the run ends once that image is resolved; --only gunmaster3-relay builds the relay whatever GAME_RELAY_ENABLED says, because naming it is the request. After a sibling build, verify_stamp reads homehub.source.revision back from the built image with docker image inspect --format and fails, naming the label and the ref, when it is empty, <no value>, unknown or unknown+dirty; otherwise it logs the first 12 characters of the commit and any +dirty. The public-image arm logs that the image will carry NO source stamp before it pulls. vmtest/export-images.sh still only warns on an unstamped image (WI-068 leaves that policy to the Owner). The usage header, the stack, tracker, vmtest and remote-management READMEs, the compose comment, stack/.env.example, the export and sim script headers and the deprecated tracker Dockerfile give the stamped command, not a plain docker build."""
+test_refs = "TC-2313, TC-2314, TC-2315"
+status = "Drafted"

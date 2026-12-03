@@ -326,8 +326,9 @@ vhdx on the host without an explicit compact). If `C:` is tight (check with
 cd /path/to/MiniPC-Deployer
 
 # STEP 0 (Q10.9 B+): bake every stack image into the payload FIRST.
-# Build naglight:local beforehand (it has no registry home):
-#   docker build -t naglight:local ../NagLight
+# Build naglight:local beforehand (it has no registry home), stamped with its
+# source commit so this exporter can tell its vintage:
+#   bash scripts/ensure-local-images.sh --rebuild --only naglight
 bash vmtest/export-images.sh
 # -> vmtest/.out/images/*.tar (9 images ≈ 470MB) + images.manifest.tsv
 

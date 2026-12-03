@@ -22,8 +22,16 @@
 #   bash scripts/ensure-local-images.sh              # ensure (skip refs that exist)
 #   bash scripts/ensure-local-images.sh --rebuild    # force sibling rebuilds
 #   bash scripts/ensure-local-images.sh --dry-run    # print decisions, change nothing
+#   bash scripts/ensure-local-images.sh --rebuild --only naglight
+#                                                    # one image alone, stamped (WI-068): naglight,
+#                                                    # finance-auditor, filebackup or gunmaster3-relay
 #   FILEBACKUP_IMAGE_TAG=fae17c1 bash scripts/ensure-local-images.sh --rebuild --only-filebackup
-#                                                    # that image alone, under its own tag
+#                                                    # = --only filebackup, under its own tag
+#
+# THIS IS THE ONLY STAMPED WAY TO BUILD THESE IMAGES. A plain `docker build -t
+# naglight:local ../NagLight` produces an image with no source stamp, which
+# vmtest/export-images.sh can only warn about; the tracker deployed on
+# 2026-11-09 was built that way. Rebuild one image with --only, never by hand.
 #   SIBLING_ROOT=/elsewhere bash scripts/ensure-local-images.sh
 #
 # Called automatically by sim/run-sim.sh; export-images.sh points here when the
@@ -34,13 +42,26 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 SIBLING_ROOT="${SIBLING_ROOT:-$(dirname "$REPO_ROOT")}"
 
-REBUILD=0; DRY_RUN=0; ONLY_FILEBACKUP=0
+# --only NAME: the image names it accepts, one per sibling-built image below.
+# Sure (its own build script) and caddy-cloudflare (built from this repo) are not
+# sibling builds and are not offered.
+ONLY_NAMES="naglight finance-auditor filebackup gunmaster3-relay"
+REBUILD=0; DRY_RUN=0; ONLY=''
+set_only() {
+    case " $ONLY_NAMES " in
+        *" $1 "*) [ -n "$1" ] && { ONLY="$1"; return 0; } ;;
+    esac
+    echo "unknown --only name: '$1' (one of: $ONLY_NAMES)" >&2; exit 2
+}
 while [ $# -gt 0 ]; do
     case "$1" in
         --rebuild) REBUILD=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
-        --only-filebackup) ONLY_FILEBACKUP=1; shift ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        --only) [ $# -ge 2 ] || { echo "--only needs a name (one of: $ONLY_NAMES)" >&2; exit 2; }
+                set_only "$2"; shift 2 ;;
+        --only=*) set_only "${1#--only=}"; shift ;;
+        --only-filebackup) set_only filebackup; shift ;;   # the older spelling, kept
+        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "unknown arg: $1 (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -89,14 +110,32 @@ FINANCE_AUDITOR_PUBLIC_IMAGE="${FINANCE_AUDITOR_PUBLIC_IMAGE:-$(env_get FINANCE_
 ACTUAL_IMAGE_TAG="$(env_get ACTUAL_IMAGE_TAG)"
 FILEBACKUP_IMAGE_TAG="${FILEBACKUP_IMAGE_TAG:-$(env_get FILEBACKUP_IMAGE_TAG)}"
 
+# verify_stamp REF SIBLING_DIR : read the source stamp back off the BUILT image
+# and refuse one that has none (WI-068, LLR-1803). Verify the artifact, not the
+# exit code: `docker build` succeeding says nothing about what the image carries,
+# and an image whose stamp is empty or `unknown` (the sibling could not be asked
+# for its commit) is exactly the vintage-blind case the stamp exists to prevent.
+# The image stays in the store either way; the failure is what stops a caller
+# from shipping it as if it were stamped.
+verify_stamp() {
+    local ref="$1" sibling="$2" got
+    got="$(docker image inspect --format '{{ index .Config.Labels "homehub.source.revision" }}' "$ref" 2>/dev/null || true)"
+    got="$(printf '%s' "$got" | tr -d '[:space:]')"
+    case "$got" in
+        ''|'<novalue>'|unknown|unknown+dirty)
+            die "$ref was built but its homehub.source.revision label reads '${got:-empty}': it records no commit, so nothing can tell its vintage. Is $sibling a git checkout this user may read (git safe.directory)?" ;;
+    esac
+    log "  verified homehub.source.revision=${got:0:12}${got#"${got%+dirty}"} on $ref"
+}
+
 # ensure_image REF SIBLING_DIR PUBLIC_REF [docker-build args...] : resolve one
 # local image via the present → sibling-build → declared-public chain; die
 # loudly if none applies. Extra args (e.g. --build-arg) go to the sibling build.
 ensure_image() {
     local ref="$1" sibling="$SIBLING_ROOT/$2" public="${3:-}"
     shift 3 || shift $#
-    if [ "$ONLY_FILEBACKUP" = 1 ] && [ "${ref%%:*}" != filebackup ]; then
-        log "skip: $ref (--only-filebackup)"; return 0
+    if [ -n "$ONLY" ] && [ "${ref%%:*}" != "$ONLY" ]; then
+        log "skip: $ref (--only $ONLY)"; return 0
     fi
     local build_args=("$@")
 
@@ -149,12 +188,16 @@ ensure_image() {
         docker build -t "$ref" \
             --label "homehub.source.revision=${rev}${dirty}" \
             "${build_args[@]}" "$sibling" || die "sibling build failed for $ref ($sibling)"
-        log "  stamped homehub.source.revision=${rev:0:12}${dirty}"
+        verify_stamp "$ref" "$sibling"
         return 0
     fi
 
     if [ -n "$public" ]; then
         log "public fallback: $ref  <-  $public (sibling $sibling not found)"
+        # Said out loud because nothing else will: a pulled image was not built
+        # from a checkout here, so it carries NO homehub.source.revision and
+        # vmtest/export-images.sh cannot tell its vintage (it only warns).
+        log "  NOTE: $ref will carry NO source stamp (homehub.source.revision): it is pulled, not built from a checkout"
         [ "$DRY_RUN" -eq 1 ] && { log "  (dry-run: would docker pull + tag)"; return 0; }
         docker pull "$public" || die "public pull failed for $public"
         docker tag "$public" "$ref"
@@ -235,7 +278,13 @@ filebackup_contract() {
 ensure_image "filebackup:${FILEBACKUP_IMAGE_TAG:-local}" "FileBackup" "" \
     -f "$SIBLING_ROOT/FileBackup/container/native.Dockerfile" \
     --label "homehub.filebackup.contract=$(filebackup_contract)"
-[ "$ONLY_FILEBACKUP" = 0 ] || exit 0
+# --only: every name but the relay is resolved by now. The relay alone goes on,
+# past the Sure and MediaArr/Frigate blocks it has nothing to do with.
+case "$ONLY" in
+    '') ;;
+    gunmaster3-relay) ;;
+    *) log "resolved: --only $ONLY"; exit 0 ;;
+esac
 
 # MediaArr and Frigate images are public; only their guarded startup contracts apply here.
 case ",$(env_get COMPOSE_PROFILES | tr -d '[:space:]')," in
@@ -255,7 +304,10 @@ esac
 case ",$(env_get COMPOSE_PROFILES | tr -d '[:space:]')," in
     *,sure,*) die "COMPOSE_PROFILES in ${ENV_FILE##*/} contains 'sure'. Remove it and set SURE_ENABLED=true: homehub-sure.service starts Sure, and a profile named there makes firstboot's every-boot 'docker compose up -d' wait on Sure's database and cache." ;;
 esac
-case "$(env_get SURE_ENABLED | tr -d '[:space:]')" in
+case "${ONLY:+only:}$(env_get SURE_ENABLED | tr -d '[:space:]')" in
+    only:*)
+        log "skip: Sure (--only $ONLY)"
+        ;;
     true)
         SURE_IMAGE="$(env_get SURE_IMAGE)"; SURE_IMAGE="${SURE_IMAGE:-sure-auroleap:local}"
         # Omit --ref when the knob is empty so build-sure-image.sh's own clear
@@ -321,14 +373,18 @@ case ",$(env_get COMPOSE_PROFILES | tr -d '[:space:]')," in
         ;;
 esac
 GAME_RELAY_IMAGE_TAG="$(env_get GAME_RELAY_IMAGE_TAG)"
-case "$(env_get GAME_RELAY_ENABLED)" in
-    true|TRUE|True|yes|1)
+# `--only gunmaster3-relay` builds it whatever the knob says: naming it is the
+# request, and the knob only decides for the unattended full run.
+case "$ONLY/$(env_get GAME_RELAY_ENABLED)" in
+    gunmaster3-relay/*|/true|/TRUE|/True|/yes|/1)
         ensure_image "gunmaster3-relay:${GAME_RELAY_IMAGE_TAG:-local}" "FinnsGame/server" ""
         ;;
     *)
         log "skip: gunmaster3-relay (GAME_RELAY_ENABLED is not true in ${ENV_FILE##*/})"
         ;;
 esac
+
+[ -z "$ONLY" ] || { log "resolved: --only $ONLY"; exit 0; }
 
 # ── caddy-cloudflare: a local image that is NOT an app repo ───────────────────
 # The two above resolve from SIBLING repos, because they are our applications.

@@ -873,6 +873,9 @@ resource: "generated"
 | [TC-2310](TC-2310.md) | Evaluate stack/remote-ui/90-homehub-xrdp.conf with perl inside a stock override table tha… |
 | [TC-2311](TC-2311.md) | Point the collector's frequency glob at fake sysfs files written in kHz, and build a reco… |
 | [TC-2312](TC-2312.md) | Summarise panel status answers with telemetry records of each schema (tests/test_panel_te… |
+| [TC-2313](TC-2313.md) | Run scripts/ensure-local-images.sh with a stub docker on PATH that records each call and … |
+| [TC-2314](TC-2314.md) | Same stub docker; the stub's inspect answer is overridden, the sibling is made dirty, lef… |
+| [TC-2315](TC-2315.md) | Read every tracked Markdown file outside docs/archive, and the export and sim scripts, st… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

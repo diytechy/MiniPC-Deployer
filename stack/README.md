@@ -117,10 +117,15 @@ There is no registry yet, so every host builds the tracker image locally from a
 sibling NagLight checkout:
 
 ```sh
-docker build -t naglight:local ../../NagLight   # adjust path to your checkout
+bash ../scripts/ensure-local-images.sh --rebuild --only naglight
+# builds ../../NagLight; set SIBLING_ROOT=<dir holding NagLight> for another layout
 ```
 
-(or uncomment the `build:` fallback in `docker-compose.yml`).
+That labels the image `homehub.source.revision=<commit>[+dirty]` and reads the
+label back, so `vmtest/export-images.sh` can tell a current build from a stale
+one. Do not build it with a plain `docker build`: that image carries no stamp
+(the tracker deployed on 2026-11-09 was built that way). The `build:` fallback
+in `docker-compose.yml` stamps nothing either.
 
 **Dev boxes: use the resolver instead.** NagLight (and later Finance-Auditor)
 are private repos, so `scripts/ensure-local-images.sh` resolves each
@@ -295,7 +300,7 @@ the stack up.
 ### Manual bring-up (a box that already runs Docker)
 
 ```sh
-docker build -t naglight:local ../../NagLight
+bash ../scripts/ensure-local-images.sh --rebuild --only naglight   # stamped; see section 1
 cp .env.example .env && $EDITOR .env
 docker compose up -d
 bash provision/provision-technitium.sh --env .env

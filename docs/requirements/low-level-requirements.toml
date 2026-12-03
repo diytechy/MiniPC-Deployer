@@ -854,7 +854,7 @@ status = "Drafted"
 [design.LLR-1043]
 sr_refs = ["SR-063"]
 title = "Independent bridge identity and source selection"
-detail = """FINANCE_DATA_SOURCE defaults actual; internal FINANCE_SURE_URL; FINANCE_SURE_API_KEY optional; FINANCE_TRACKER_FEED_USER separate nonsecret; Sure depends_on optional only (SR-099); FA empty-as-absent image fix must precede hub deployment."""
+detail = """FINANCE_DATA_SOURCE defaults sure; internal FINANCE_SURE_URL; FINANCE_SURE_API_KEY optional; FINANCE_TRACKER_FEED_USER separate nonsecret; Sure depends_on optional only (SR-099); FA empty-as-absent image fix must precede hub deployment."""
 test_refs = "TC-1103"
 status = "Drafted"
 
@@ -1798,22 +1798,15 @@ status = "Drafted"
 
 [design.LLR-1204]
 sr_refs = ["SR-099"]
-title = "Both ledgers are optional healthy dependencies"
-detail = """actual and sure-web: {condition: service_healthy, required: false}; tracker: {condition: service_healthy}; the compose comment records the measured semantics, why neither ledger may be required, and the residual it leaves: nothing waits for sure-web with the profile off or after a daemon restart, so a RUN_AT before Sure answers loses that run until the next fire (the bounded retry belongs in Finance-Auditor)."""
+title = "Sure is an optional healthy dependency"
+detail = """sure-web: {condition: service_healthy, required: false}; tracker: {condition: service_healthy}; nothing else; the compose comment records the measured semantics, why the ledger may not be required, and the residual it leaves: nothing waits for sure-web with the profile off or after a daemon restart, so a RUN_AT before Sure answers loses that run until the next fire (the bounded retry belongs in Finance-Auditor)."""
 test_refs = "TC-1349"
-status = "Drafted"
-
-[design.LLR-1205]
-sr_refs = ["SR-099"]
-title = "Actual-only settings kept and marked rollback-only"
-detail = """ACTUAL_URL, ACTUAL_SYNC_ID, ACTUAL_PASSWORD and finance_actual_data:/data/actual stay passed, each marked ROLLBACK; .env.example FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD marked rollback-only for FA (the password stays filled: it is also Actual's own server password)."""
-test_refs = "TC-1350"
 status = "Drafted"
 
 [design.LLR-1206]
 sr_refs = ["SR-099"]
-title = "Template default source stays actual"
-detail = """DATA_SOURCE: ${FINANCE_DATA_SOURCE:-actual}; .env.example FINANCE_DATA_SOURCE=actual and FINANCE_SURE_API_KEY blank; HomeHub config.homehub.psd1 sets sure for the hub."""
+title = "Template default source is sure"
+detail = """DATA_SOURCE: ${FINANCE_DATA_SOURCE:-sure}; .env.example FINANCE_DATA_SOURCE=sure and FINANCE_SURE_API_KEY blank (the key is minted by hand in Sure, so the auditor's startup check fails on a bare template and the service stays profile-gated); HomeHub config.homehub.psd1 also sets sure for the hub."""
 test_refs = "TC-1351"
 status = "Drafted"
 
@@ -4637,4 +4630,11 @@ sr_refs = ["SR-067"]
 title = "The retired Gemini source: refused by name, its keeper removed, its CLI row gone"
 detail = """ai_usage_feeder.py holds no Gemini reader, gauge or AI_USAGE_GEMINI_* knob; RETIRED_SOURCES maps `gemini` to its reason, and enabled_sources raises SystemExit("REFUSED: AI_USAGE_SOURCES names retired source(s): gemini (retired ... the `antigravity` source)") before the unknown-name check, so an unknown name is still reported as unknown. setup-ai-usage.sh refuses the same line (exit 2, nothing installed or enabled) right after its feed-URL check, and on every other run disables homehub-gemini-refresh.timer and removes homehub-gemini-refresh.{service,timer} and homehub-gemini-refresh.service.d from the unit directory whatever AI_USAGE_SOURCES says; the account's ~/.gemini is left alone (Antigravity keeps its sign-in there). gemini_auth_refresh.py and its unit and timer are deleted; ai-clis.manifest.tsv has no gemini or node row; wrapper.template has no #gemini# line; install-updater-controls.sh has no --gemini option (an existing /etc/gemini-cli/settings.json is left inert); gauge_login.py and ai-cli-status.sh list no gemini source. The provisioner's generic runtime-row machinery (kind nodetar, required-by:<key>, @NODE@) is kept and is exercised by a fictional Node-run lab row."""
 test_refs = "TC-2321;TC-2322"
+status = "Drafted"
+
+[design.LLR-1807]
+sr_refs = ["SR-099"]
+title = "Actual Budget is neither run nor offered; its data and the auditor's build pin are left alone"
+detail = """docker-compose.yml has no actual service and declares neither actual_data nor finance_actual_data (an undeclared volume is one `down -v` cannot remove), and caddy's environment has no ACTUAL_HOST; the Caddyfile has no actual.admin site and no {$ACTUAL_HOST} redirect; homepage/services.yaml has no Actual entry; provision-actual.sh is deleted and firstboot.sh no longer calls it; healthcheck.sh has no Actual check and provision-technitium.sh adds no actual record (an old one stays in the zone until removed by hand); restore-volumes.sh's DEFAULT_TABLE has no actual set; .env.example drops ACTUAL_SUBDOMAIN, ACTUAL_PORT, FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD and keeps ACTUAL_IMAGE_TAG, which ensure-local-images.sh still passes as the auditor's ACTUAL_API_VERSION build argument; the finance-auditor service passes no ACTUAL_* setting and mounts no Actual volume. The sim overlay and its gate follow (no actual alias or site; the admin walk uses dns.admin)."""
+test_refs = "TC-2323;TC-2324"
 status = "Drafted"

@@ -45,13 +45,12 @@ graph LR
     panel["wall panel<br/>(2nd image · cage kiosk)"] -->|"LAN only :WALL_PORT"| caddy
     caddy -->|"wall host: /32 + identity injected<br/>(NO oauth2-proxy)"| tracker
     caddy -->|"*.admin sites: forward_auth"| aauth["admin-auth<br/>one admin login"]
-    caddy -->|"actual.admin (signed in)"| actual["Actual Budget"]
     caddy -->|"dns.admin via the admin bridge gateway"| tech
     backup["bash backup service<br/>(systemd timer)"] -.->|"wake (WoL) then cifs INGEST + volume: sources"| net
     backup -.->|"mirror network shares into"| lib[("library tree<br/>(on-box)")]
     lib -.->|"the client is pointed at chosen paths"| ice["IceDrive client<br/>(on-box, SR-015 session)"]
     ice -.->|syncs| cloud([IceDrive cloud])
-    fa["finance-auditor<br/>(profile until FA G-Final)"] -.->|triggers bank sync| actual
+    fa["finance-auditor<br/>(profile until FA G-Final)"] -.->|reads the ledger| sure["Sure<br/>(profile sure)"]
     fa -.->|de-identified status| tracker
     subgraph observability ["admin portal (127.0.0.1 publishes)"]
       kuma["Uptime-Kuma"]
@@ -82,13 +81,13 @@ graph LR
   site (SR-004).
 - **The admin portal (ADMIN_PORTAL_PLAN, P1–P4, 2026-09-25):** every
   browser-only management UI — Homepage (`admin.`), Uptime-Kuma, Dozzle, the
-  Technitium console and Actual — is published on `127.0.0.1` only and reached
+  Technitium console — is published on `127.0.0.1` only and reached
   through a Caddy site under `*.admin.<domain>` behind **one admin login**:
   `admin-auth`, a second oauth2-proxy in password mode, asked by Caddy's
   `forward_auth` on every request. It replaced per-site basic_auth, because a
   browser scopes basic_auth to one origin. The cookie is scoped to
   `.admin.<domain>`, so the tracker and the public game relay never receive it.
-  For Kuma, Technitium and Actual it is defence in depth in front of their own
+  For Kuma and Technitium it is defence in depth in front of their own
   logins; for Dozzle and Homepage it is the only credential (P4). admin-auth
   trusts `X-Forwarded-*` only from Caddy's static address on a pinned `admin`
   network (172.28.92.0/24, Caddy .2), which is also how Caddy reaches the

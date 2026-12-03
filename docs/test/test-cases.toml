@@ -1904,7 +1904,7 @@ level = "Static"
 method = """Run tests/test_sure_stack.py::test_finance_defaults_and_separate_user_sr063 under pytest."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """Actual-default source; Sure internal URL; key and separate identity mapped; Sure only an optional startup dependency (SR-099); SR-063 defers dependency behaviour to SR-099; runtime blank acceptance is FA merge-order dependency."""
+expected = """Sure-default source and no Actual URL; Sure internal URL; key and separate identity mapped; Sure only an optional startup dependency (SR-099); SR-063 defers dependency behaviour to SR-099; runtime blank acceptance is FA merge-order dependency."""
 automated = "Yes"
 status = "Drafted"
 
@@ -3961,30 +3961,20 @@ status = "Drafted"
 [test.TC-1349]
 verifies = ["SR-099", "LLR-1204"]
 level = "Static"
-method = """Run tests/test_finance_auditor_dependencies.py::test_both_ledgers_are_optional_healthy_dependencies_tc1349 and ::test_the_unsolved_sure_residual_is_stated_not_waved_away_tc1349 under pytest."""
+method = """Run tests/test_finance_auditor_dependencies.py::test_the_ledger_is_an_optional_healthy_dependency_tc1349 and ::test_the_unsolved_sure_residual_is_stated_not_waved_away_tc1349 under pytest."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """depends_on is exactly actual and sure-web optional service_healthy plus tracker required service_healthy; the sure network is joined; the compose comment and the architecture runtime flow state the unsolved residual (nothing waits for sure-web on the hub or after a daemon restart; a RUN_AT before Sure answers loses that run until the next day's) and never call it costless."""
-automated = "Yes"
-status = "Drafted"
-
-[test.TC-1350]
-verifies = ["SR-099", "LLR-1205"]
-level = "Static"
-method = """Run tests/test_finance_auditor_dependencies.py::test_actual_settings_are_marked_rollback_only_and_still_passed_tc1350 under pytest."""
-tier = "Smoke"
-parameters = "template literals"
-expected = """ACTUAL_URL/ACTUAL_SYNC_ID/ACTUAL_PASSWORD and finance_actual_data stay passed and are each marked ROLLBACK in compose; .env.example marks FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD rollback-only."""
+expected = """depends_on is exactly sure-web optional service_healthy plus tracker required service_healthy; the sure network is joined; the compose comment and the architecture runtime flow state the unsolved residual (nothing waits for sure-web on the hub or after a daemon restart; a RUN_AT before Sure answers loses that run until the next day's) and never call it costless."""
 automated = "Yes"
 status = "Drafted"
 
 [test.TC-1351]
 verifies = ["SR-099", "LLR-1206"]
 level = "Static"
-method = """Run tests/test_finance_auditor_dependencies.py::test_template_default_source_stays_actual_tc1351 under pytest."""
+method = """Run tests/test_finance_auditor_dependencies.py::test_template_default_source_is_sure_tc1351 under pytest."""
 tier = "Smoke"
 parameters = "template literals"
-expected = """DATA_SOURCE defaults to actual in compose and .env.example; the template carries no Sure key."""
+expected = """DATA_SOURCE defaults to sure in compose and .env.example; the template carries no Sure key, and the compose comment says the service is profile-gated."""
 automated = "Yes"
 status = "Drafted"
 
@@ -9546,5 +9536,25 @@ method = """Run the real setup-ai-usage.sh against the stubbed system commands o
 tier = "Smoke"
 parameters = """sources={claude,codex,gemini,opencode;claude,codex,antigravity,opencode;claude,codex,opencode}; box={fresh;old-gemini-keeper}"""
 expected = """A line naming gemini exits 2 with REFUSED, gemini and retired in the output and enables nothing; with antigravity no Gemini keeper file or drop-in is installed and homehub-antigravity-usage.timer is enabled; on a box holding the old keeper's unit, timer and drop-in, a run without gemini removes all three and calls disable --now homehub-gemini-refresh.timer."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2323]
+verifies = ["SR-099", "LLR-1807"]
+level = "Static"
+method = """Read the committed compose template, Caddyfile, Homepage services, provisioning scripts, restore table and .env.example (tests/test_actual_retired.py, the tc2323 tests)."""
+tier = "Smoke"
+parameters = "template literals"
+expected = """No actual service, actual_data or finance_actual_data volume, ACTUAL_HOST, actual.admin or old actual. site, Actual tile, provision-actual.sh or firstboot call, ACTUAL in healthcheck.sh or provision-technitium.sh live lines, actual restore default, ACTUAL_SUBDOMAIN, ACTUAL_PORT or FINANCE_ACTUAL_* knob; ACTUAL_IMAGE_TAG is a version and ensure-local-images.sh still passes it as ACTUAL_API_VERSION."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2324]
+verifies = ["SR-099", "LLR-1807"]
+level = "Static"
+method = """Read the finance-auditor service from the committed compose template and .env.example (tests/test_actual_retired.py, the tc2324 tests)."""
+tier = "Smoke"
+parameters = "template literals"
+expected = """depends_on is exactly sure-web optional service_healthy plus tracker required service_healthy; no ACTUAL_URL, ACTUAL_SYNC_ID or ACTUAL_PASSWORD setting and no Actual volume; DATA_SOURCE defaults to sure in compose and .env.example."""
 automated = "Yes"
 status = "Drafted"

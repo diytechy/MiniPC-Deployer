@@ -42,7 +42,8 @@ docker compose -p homehub-sim \
    distroless services (oauth2-proxy, Dex) are probed functionally (/ping,
    OIDC discovery).
 2. **split-horizon DNS** — `dig @technitium` returns the sim LAN IP for the
-   tracker/actual/apex names. *(2026-10-19: the apex half is stale. Since
+   tracker and apex names (the actual. name went with Actual Budget, retired
+   2026-12-01). *(2026-10-19: the apex half is stale. Since
    2026-10-15 (`f59f796`) the provisioner adds no apex record, and the apex
    resolves publicly to an external website (since `43057f9`, 2026-10-19,
    each hub name is its own zone). The
@@ -50,12 +51,13 @@ docker compose -p homehub-sim \
    longer mirrors the real deploy and should be dropped there. Not verified by
    a sim run.)*
 3. **Caddy + auth** — through Caddy's **internal CA**: tracker → 302 to Dex.
-   The admin portal: the old `actual.` name → 302 into `actual.admin.`;
-   `actual.admin.` without a cookie → 302 to the admin sign-in with the original
+   The admin portal: the old `dns.` name → 302 into `dns.admin.`;
+   `dns.admin.` without a cookie → 302 to the admin sign-in with the original
    URL escaped in `rd`; the sign-in page is the custom template (password form,
    no provider button); a wrong password → 401; the right one → 302 and a cookie
-   scoped to `.admin.<domain>`, `Secure`; then `actual.admin.` → 200; the
-   tracker ignores the admin cookie.
+   scoped to `.admin.<domain>`, `Secure`; then `dns.admin.` → 200; the
+   tracker ignores the admin cookie. (Until 2026-12-01 this walk used
+   `actual.admin.`; Actual Budget is retired.)
 4. **oauth2-proxy + Dex** — unauthenticated → 302 to Dex, then a **full headless
    login** (curl cookie-jar dance) lands on the authenticated tracker page.
 5. **multi-user isolation** — `X-Forwarded-User` A vs B (direct to `tracker:8787`,
@@ -92,7 +94,7 @@ vantage — that stays a hardware/V3 remainder.
 | OIDC | `provider=google` | `provider=oidc`, issuer = Dex (`sim/dex/`) | no Google client needed to exercise the whole login path |
 | TLS | public ACME | Caddy `local_certs` internal CA (`sim/caddy/Caddyfile.sim`) | a local box can't ACME a real public domain |
 | admin login credential | `admin-auth/htpasswd`, written by firstboot from `ADMIN_AUTH_USER`/`_HASH` | committed fixture `sim/admin-auth/htpasswd.sim` (`simadmin` / `simpass`) | no firstboot in the sim; the credential is a sim fixture |
-| admin sites | five, each `@lan`-gated, throttled sign-in | `admin.`, `actual.admin.`, `dns.admin.`; no `@lan` gate, no throttle | the sim has never carried the LAN gates; both are proven by HomeHub's admin-portal harness |
+| admin sites | five, each `@lan`-gated, throttled sign-in | `admin.`, `dns.admin.`; no `@lan` gate, no throttle | the sim has never carried the LAN gates; both are proven by HomeHub's admin-portal harness |
 | ddns | none: the updater was retired 2026-10-15 (`f59f796`); the hub publishes no public record | none (the sim's disabled stub went with it) | nothing left to neutralise; Caddy's dns-01 token stays a fictional placeholder in `.env.sim` |
 | aux (Kuma/Dozzle) | loopback-bound, reached via `kuma.admin.` / `logs.admin.` | disabled | out of the V1 gate scope |
 | tracker data perms | (needs NagLight Dockerfile chown — see status.md) | `init-perms` one-shot chowns the volume to uid 1000 | surfaced a real NagLight bug; the sim reproduces the fixed end-state |

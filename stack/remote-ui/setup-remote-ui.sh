@@ -221,8 +221,7 @@ log "LAN-ONLY: never proxy this through Caddy or port-forward 3389 (SN-005)"
 #
 # THE VALUE IS MINTED ON THE DEV PC, not invented here: OperatorPassword
 # (GeneratedPassword) in the DPAPI store, emitted to .env as OPERATOR_PASSWORD
-# by Materialize-Deploy.ps1. Same shape as FINANCE_ACTUAL_PASSWORD, which
-# provision-actual.sh consumes the same way.
+# by Materialize-Deploy.ps1.
 #
 # IT IS THE SAME VALUE THE INSTALL ALREADY SET. cloud-init's `password:` field
 # takes AUTOINSTALL_PASSWORD_HASH, which is sha512-crypt DERIVED from this very

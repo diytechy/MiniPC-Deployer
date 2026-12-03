@@ -24,10 +24,6 @@
         href: https://dns.admin.{{HOMEPAGE_VAR_DOMAIN}}/
         description: DNS console (its own login as well)
         siteMonitor: http://172.28.92.1:5380
-    - Actual:
-        href: https://actual.admin.{{HOMEPAGE_VAR_DOMAIN}}/
-        description: Budget (its own password as well)
-        siteMonitor: http://actual:5006
     - HolyArrs:
         href: https://media.admin.{{HOMEPAGE_VAR_DOMAIN}}/
         siteMonitor: http://holyarrs:6262

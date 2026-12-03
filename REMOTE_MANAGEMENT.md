@@ -74,17 +74,17 @@ Provisioned by `stack/autoinstall/user-data`:
   | `kuma.admin.<domain>` | Uptime-Kuma — up-checks and alerts (its own login too) |
   | `logs.admin.<domain>` | Dozzle — live container logs, no SSH needed |
   | `dns.admin.<domain>` | Technitium's console (its own login too) |
-  | `actual.admin.<domain>` | Actual Budget (its own password too) |
 
   The login is `admin-auth`, a second oauth2-proxy in password mode (the
   credential is `ADMIN_AUTH_USER`/`ADMIN_AUTH_HASH` in `.env`; the password is
-  the one that used to open `actual.<domain>`). Its cookie is scoped to
+  the one that used to open the old `actual.<domain>`; Actual Budget was
+  retired on 2026-12-01). Its cookie is scoped to
   `.admin.<domain>`, so the tracker never sees it. Every admin site answers the
   LAN and the tunnel only and gives anything else 403. The tools themselves
   publish on the hub's **loopback only** — the old `http://<LAN_IP>:3001` and
   `:8081` ports are closed — and Technitium's `:5380` is fenced to loopback and
-  Caddy (`stack/dns-console/`). The old names `actual.<domain>` and
-  `dns.<domain>` redirect for one release.
+  Caddy (`stack/dns-console/`). The old name `dns.<domain>` redirects for one
+  release.
 - **When Caddy is the thing that is broken: the SSH fallback.** Every tool above
   stays reachable over a tunnel, because each publishes on the hub's loopback:
 
@@ -94,11 +94,10 @@ Provisioned by `stack/autoinstall/user-data`:
   | Uptime-Kuma | `ssh -L 3001:127.0.0.1:3001 hub@homehub` | `http://localhost:3001` |
   | Technitium | `ssh -L 5380:127.0.0.1:5380 hub@homehub` | `http://localhost:5380` |
   | Homepage | `ssh -L 3002:127.0.0.1:3002 hub@homehub` | `http://localhost:3002` |
-  | Actual | `ssh -L 5006:127.0.0.1:5006 hub@homehub` | `http://localhost:5006` |
   | Cockpit | `ssh -L 9090:127.0.0.1:9090 hub@homehub` | `https://localhost:9090` |
 
   Several `-L` flags can share one `ssh` session. The ports follow
-  `DOZZLE_PORT`, `UPTIMEKUMA_PORT`, `HOMEPAGE_PORT` and `ACTUAL_PORT` in `.env`.
+  `DOZZLE_PORT`, `UPTIMEKUMA_PORT` and `HOMEPAGE_PORT` in `.env`.
 - **Optional exit node (Tailscale), off by default.** `TAILSCALE_ADVERTISE_EXIT_NODE=true`
   makes `stack/tailscale/setup-tailscale.sh` offer the hub as an exit node with
   `tailscale set --advertise-exit-node` — never `up`, which needs the whole
@@ -166,20 +165,20 @@ disposable code; everything stateful sits in exactly two places on the host:
 
 | Where | What lives there | container update (`compose pull` + `up -d`, or a pin bump) | reimage (USB re-flash) |
 |---|---|---|---|
-| **Named Docker volumes** | Actual's server password + **SimpleFIN bank-sync credential** + budget files (`actual_data`) · Technitium zones/settings (`technitium_config`) · Caddy certs + ACME account (`caddy_data`) · tracker user data (`tracker_data`) · Vaultwarden vault + other tier-2 state | **survives** — pull/up recreates containers *around* unchanged volumes | **wiped** — restore from the volume backups (the `volume:` lines in `backup.env`, SR-013 + `restore.sh`), or re-do the small set of one-time in-app auths |
+| **Named Docker volumes** | Sure's ledger and its bank link (see `stack/sure/README.md`) · Technitium zones/settings (`technitium_config`) · Caddy certs + ACME account (`caddy_data`) · tracker user data (`tracker_data`) · Vaultwarden vault + other tier-2 state | **survives** — pull/up recreates containers *around* unchanged volumes | **wiped** — restore from the volume backups (the `volume:` lines in `backup.env`, SR-013 + `restore.sh`), or re-do the small set of one-time in-app auths |
 | **Host config files** | `/opt/homehub/stack/.env` (OAuth client secret, Cloudflare token, Technitium admin password, the admin sign-in hash and cookie secret) · `oauth2-proxy/authenticated-emails.txt` · `admin-auth/htpasswd` (re-written from `.env` by firstboot) · `provision/.token` · `/etc/homehub-backup/{backup.env,cifs.creds}` | survives | `.env` + the allow-list are **re-seeded from the USB payload** (carry your filled `.env` on the stick); `provision/.token` re-mints itself idempotently; `/etc/homehub-backup/*` must be restored by hand |
 
 Consequences worth internalizing:
 
 - **Individual container updates are credential-safe by construction.** The §3
   workflow above (`compose pull && up -d`, or bumping one `*_IMAGE_TAG` in
-  `.env`) never touches a volume — including Actual: the SimpleFIN link,
-  server password, and budgets all ride `actual_data` untouched.
-- **One-time in-app authentications live server-side in volumes, not `.env`:**
-  Actual's SimpleFIN credential is entered in Actual's own UI (stack/README §2
-  manual steps) and stored in `actual_data`. Volumes are portable — an
-  `actual_data` backed up from the V3.5 rehearsal VM restores onto the real
-  box, so "authenticate once" can genuinely mean once.
+  `.env`) never touches a volume.
+- **One-time in-app authentications live server-side in volumes, not `.env`.**
+  Volumes are portable — a volume backed up from the V3.5 rehearsal VM
+  restores onto the real box, so "authenticate once" can genuinely mean once.
+  (Actual Budget, which held the SimpleFIN credential in `actual_data`, was
+  retired on 2026-12-01; that volume stays on the hub, undeclared, until the
+  Owner has exported it — stack/README §2.)
 - **A reimage is the deliberate destructive case** — the disk (volumes
   included) is wiped. The recovery story is: the USB payload re-seeds `.env`,
   the baked images re-load, and the volumes come back from the SR-013 backup

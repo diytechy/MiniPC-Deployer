@@ -8,7 +8,9 @@
 #   admin-auth  — the ONE admin login in front of every *.admin.<domain> site
 #                 (ADMIN_PORTAL_PLAN, P1-P4; replaced per-site basic_auth)
 #   tracker     — the NagLight web container (image naglight:local, WI-10.1/10.4)
-#   actual      — Actual Budget (finances)
+#   (actual, Actual Budget, was retired 2026-12-01: Sure is the ledger. Its
+#    volume is no longer declared, so `down -v` cannot touch it before the
+#    Owner's export; see the note where the service used to be.)
 #   (ddns was retired 2026-10-15: the hub publishes no public record; the
 #    apex is served externally. See the note where the service used to be.)
 #
@@ -21,7 +23,7 @@
 #     real client IPs for per-client rules and must own :53.
 #   - Caddy publishes :80/:443 to the host for the reverse proxy + ACME.
 #   - tracker stays on the internal bridge; only Caddy reaches it.
-#   - Management UIs (Kuma, Dozzle, Homepage, Actual) publish on 127.0.0.1
+#   - Management UIs (Kuma, Dozzle, Homepage) publish on 127.0.0.1
 #     ONLY and are reached through Caddy's *.admin.<domain> sites; the loopback
 #     publish exists so each stays usable over `ssh -L` when Caddy is the thing
 #     that is broken (plan §4.6). The pinned `admin` network (bottom of file)
@@ -112,10 +114,9 @@ services:
       DOMAIN: ${DOMAIN}
       LAN_IP: ${LAN_IP}
       TRACKER_HOST: ${TRACKER_SUBDOMAIN}.${DOMAIN}
-      ACTUAL_HOST: ${ACTUAL_SUBDOMAIN}.${DOMAIN}
       SURE_HOST: ${SURE_SUBDOMAIN:-sure}.${DOMAIN}
       # The LLM gateway site (SR-043). Joined here from a bare subdomain label,
-      # exactly as TRACKER_HOST and ACTUAL_HOST above are. LAN/tunnel only: it
+      # exactly as TRACKER_HOST above is. LAN/tunnel only: it
       # resolves through Technitium's split-horizon record, never publicly.
       LLM_GATEWAY_HOST: ${LLM_GATEWAY_SUBDOMAIN}.${DOMAIN}
       # Office-wall kiosk site (SR-016). WALL_HOST is a T1 private name in the
@@ -208,7 +209,7 @@ services:
       CAMERA_VIEW_DOOR_OPEN_CIDR: ${CAMERA_VIEW_DOOR_OPEN_CIDR:-0.0.0.0/32}
     # THREE NETWORKS, and ALL must be named explicitly. Naming any network at
     # all opts a service OUT of the implicit `default`, so omitting `default`
-    # here would cut Caddy off from tracker, actual and oauth2-proxy in one edit
+    # here would cut Caddy off from tracker and oauth2-proxy in one edit
     # — a failure that presents as every site 502ing at once.
     networks:
       default:
@@ -413,8 +414,8 @@ services:
   # WHY A COOKIE AT ALL: basic_auth is scoped per origin by the browser, so five
   # sites meant five prompts. The cookie is scoped to .admin.<domain> and NOT the
   # bare domain, so the tracker and the public game relay never receive it and
-  # cannot replay it (harness T6). What it is worth: for Kuma, Technitium and
-  # Actual it is defence in depth in front of their own logins; for Dozzle and
+  # cannot replay it (harness T6). What it is worth: for Kuma and Technitium
+  # it is defence in depth in front of their own logins; for Dozzle and
   # Homepage it is the ONLY credential (P4).
   #
   # EVERY SETTING IS A FLAG, NOT AN OAUTH2_PROXY_* VARIABLE, and that is the
@@ -655,52 +656,28 @@ services:
       retries: 5
       start_period: 20s
 
-  actual:
-    image: actualbudget/actual-server:${ACTUAL_IMAGE_TAG}
-    container_name: actual
-    environment:
-      # The port INSIDE the container. Not the .env knob of the same name, which
-      # is the loopback HOST port below.
-      ACTUAL_PORT: "5006"
-    volumes:
-      - actual_data:/data
-    expose:
-      - "5006"
-    # LOOPBACK ONLY, and it exists for one reason: the SSH fallback (plan §4.6).
-    # Actual had no host port at all, so with Caddy broken there was no way to
-    # reach it; `ssh -L 5006:127.0.0.1:5006 hub@homehub` now works. It is not a
-    # LAN door — 127.0.0.1 is not reachable from any other machine.
-    ports:
-      - "127.0.0.1:${ACTUAL_PORT}:5006"
-    # `default` stays: finance-auditor reaches http://actual:5006 over it (FA
-    # IF-002). `admin` is how Caddy's actual.admin.<domain> site gets here.
-    networks:
-      - default
-      - admin
-    restart: unless-stopped
-    healthcheck:
-      # The actual-server image ships bash but NO wget/curl (verified in the
-      # homehub-sim, WI-10.14) — probe :5006 with bash's /dev/tcp instead of wget.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5006"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
+  # actual (Actual Budget) was RETIRED on 2026-12-01 (the Owner, answering
+  # OI-33): Sure is the ledger, and Finance-Auditor reads Sure. The service and
+  # its Caddy sites are gone; `actual_data` is deliberately NOT declared below
+  # any more, so `docker compose down -v` can never remove it: the volume stays
+  # on the hub, unused, until the Owner has exported it once and says yes to
+  # deleting it (SR-099).
 
   # ── finance-auditor — the daily finance audit pipeline (IF-004 ↔ FA IF-003) ──
   # Consumes the Finance-Auditor image (private sibling repo; resolver SR-006:
   #   bash scripts/ensure-local-images.sh   builds it with the ACTUAL_API_VERSION
-  # build-arg pinned to ACTUAL_IMAGE_TAG — the IF-002 coupling: REBUILD this image
-  # whenever the Actual pin bumps). Merged from FA's reference spec
-  # (deploy/compose.service.example.yml, DEC-19).
+  # build-arg pinned to ACTUAL_IMAGE_TAG: Finance-Auditor's Dockerfile still
+  # takes it for its Actual adapter, so the pin stays until that repo drops the
+  # adapter, though no Actual server runs here any more). Merged from FA's
+  # reference spec (deploy/compose.service.example.yml, DEC-19).
   #
   # PROFILE-GATED until Finance-Auditor passes its G-Release (live TC-033) and
   # G-Final (7-day AWOW run) — then promote to core + the baked payload (SR-014).
   # No ports and no healthcheck ON PURPOSE (scheduled daemon, no listening
   # surface; "did today's status post" is the liveness signal and the tracker's
   # automated-lane aging is the backstop — see FA's Dockerfile).
-  # PRIVACY (FA §3 firewall): raw finance data lives ONLY in the two volumes
-  # below; never bake secrets/snapshots into the image; snapshots must NEVER
+  # PRIVACY (FA §3 firewall): raw finance data lives ONLY in the snapshots
+  # volume below; never bake secrets/snapshots into the image; snapshots must NEVER
   # join OFFSITE_SETS (IceDrive is cloud) — LAN backup drive only.
   finance-auditor:
     image: finance-auditor:${FINANCE_AUDITOR_IMAGE_TAG}
@@ -709,22 +686,13 @@ services:
     environment:
       TZ: ${TIMEZONE}                  # RUN_AT is read as BOX-LOCAL time (FA SR-001)
       RUN_AT: ${FINANCE_RUN_AT}
-      # ROLLBACK ONLY since the 2026-10-22 cutover (SR-099, LLR-1205): FA reads
-      # these three only with DATA_SOURCE=actual, or as an image older than the
-      # Sure bridge. They stay passed so a rollback is one knob and a recreate,
-      # never a compose edit. Actual over the compose-internal bridge ONLY (FA
-      # IF-002/SR-003) — never the actual.admin.<domain> route, which sits
-      # behind a browser login.
-      ACTUAL_URL: http://actual:5006
-      ACTUAL_SYNC_ID: ${FINANCE_ACTUAL_SYNC_ID}        # ROLLBACK only
-      ACTUAL_PASSWORD: ${FINANCE_ACTUAL_PASSWORD}      # ROLLBACK only
-      # actual | sure. The template default stays actual (SR-099, LLR-1206):
-      # it is the one source a bare template satisfies unattended (firstboot's
-      # provision-actual.sh sets Actual's password), while sure also needs
-      # FINANCE_SURE_API_KEY, minted by hand in Sure, and fails FA's startup
-      # config check without it. The hub's own config selects sure (the
-      # Owner's cutover ruling, 2026-10-22). Actual stays installed.
-      DATA_SOURCE: ${FINANCE_DATA_SOURCE:-actual}
+      # The ledger FA reads: sure (SR-099, LLR-1807). Actual was retired on
+      # 2026-12-01 and no Actual server runs here, so its three settings
+      # (ACTUAL_URL, ACTUAL_SYNC_ID, ACTUAL_PASSWORD) and its API cache volume
+      # are no longer passed, and there is no rollback to it. Sure needs
+      # FINANCE_SURE_API_KEY, minted by hand in Sure; without it FA's startup
+      # config check fails, which is why this service is profile-gated.
+      DATA_SOURCE: ${FINANCE_DATA_SOURCE:-sure}
       SURE_URL: ${FINANCE_SURE_URL:-http://sure-web:3000}
       SURE_API_KEY: ${FINANCE_SURE_API_KEY:-}
       # X-Forwarded-User for the feed post (the tracker runs multi-user, so a
@@ -746,7 +714,6 @@ services:
       - sure
     volumes:
       - finance_snapshots:/snapshots          # LAN-only audit artifacts (FA SR-005/006)
-      - finance_actual_data:/data/actual      # ROLLBACK only: the @actual-app/api cache (DATA_SOURCE=actual)
       # The serving-periods DIRECTORY (holds serving-periods.json), read-only.
       # A DIRECTORY, never the file: replacing a bind-mounted file swaps its
       # inode and detaches the mount, so the container would keep reading the
@@ -755,9 +722,10 @@ services:
       # private repo and is placed on the box by hand. Absent file = FA posts
       # no finance gauge (it says so in its log), never a made-up table.
       - ${FINANCE_PERIODS_CONFIG_DIR:-/etc/homehub-finance}:/config:ro
-    # WHAT THE AUDITOR WAITS FOR AT START (SR-099, LLR-1204). Both ledgers are
-    # OPTIONAL `service_healthy` dependencies; the tracker, which every source
-    # posts to, stays required. Compose cannot key a dependency on DATA_SOURCE,
+    # WHAT THE AUDITOR WAITS FOR AT START (SR-099, LLR-1204). The ledger, Sure,
+    # is an OPTIONAL `service_healthy` dependency; the tracker, which every
+    # source posts to, stays required. (Actual was the other optional one until
+    # it was retired, 2026-12-01.) Compose cannot key a dependency on DATA_SOURCE,
     # and `required: false` (Compose >= 2.20; the hub runs v5.5.1) behaves the
     # way each source needs. Measured on a toy project, Compose v5.3.0, with
     # the hub's v5.5.1 parsing it the same way (2026-10-22):
@@ -784,15 +752,10 @@ services:
     # so its restart policy never fires, and the next fire (the next day's
     # RUN_AT) tries again: that day's finance gauge is lost. Compose cannot
     # close this; a bounded retry of connection failures belongs in
-    # Finance-Auditor. In actual mode FA connects at
-    # start; if Actual is down it exits and its restart policy retries, rather
-    # than sitting Created until the next `up`. A changed depends_on does not
+    # Finance-Auditor. A changed depends_on does not
     # change the container's config hash, so this edit recreates nothing.
     # `up -d --no-deps finance-auditor` ignores all of it, as always.
     depends_on:
-      actual:
-        condition: service_healthy
-        required: false
       sure-web:
         condition: service_healthy
         required: false
@@ -800,7 +763,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Sure household ledger: opt-in preparation beside unchanged Actual.
+  # Sure household ledger (Actual, which ran beside it, was retired 2026-12-01).
   # Implements: SR-060, SR-061, SR-062, LLR-1040..LLR-1042.
   # All raw ledger/storage/dumps are NEVER-OFFSITE, like finance_snapshots.
   # IMAGE: the Owner's FORK of Sure, built locally (scripts/build-sure-image.sh),
@@ -1185,8 +1148,8 @@ services:
       - ./homepage:/app/config:ro
     ports:
       - "127.0.0.1:${HOMEPAGE_PORT}:3000"     # loopback only — see the banner above
-    # The admin network ONLY. Its status dots (siteMonitor) probe Kuma, Dozzle
-    # and Actual by container name there, and Technitium via the admin gateway.
+    # The admin network ONLY. Its status dots (siteMonitor) probe Kuma and
+    # Dozzle by container name there, and Technitium via the admin gateway.
     networks:
       - admin
     restart: unless-stopped
@@ -1720,7 +1683,7 @@ services:
   #
   # ── ITS OWN NETWORK, AND THAT NETWORK IS `internal: true` ────────────────────
   # The single most important line in this block. Every other container here
-  # shares the default bridge, which is where the tracker, Actual and the finance
+  # shares the default bridge, which is where the tracker and the finance
   # snapshots live. A public unauthenticated service does not belong on it: a
   # code-execution bug in this process would otherwise start life next to budget
   # data. The relay makes no outbound calls, so an internal network costs it
@@ -2581,7 +2544,7 @@ networks:
 
   # The admin portal's network (ADMIN_PORTAL_PLAN §4.4). Members: caddy (at a
   # STATIC address), admin-auth and dozzle and homepage (this network only),
-  # uptime-kuma and actual (this and `default`).
+  # uptime-kuma (this and `default`).
   #
   # PINNED, and for the same reason as the two above: something outside Docker
   # has to name an address on it. admin-auth's --trusted-proxy-ip names Caddy's
@@ -2629,7 +2592,8 @@ volumes:
   caddy_config:
   tracker_data:
   tracker_drive_tokens:
-  actual_data:
+  # actual_data: NOT declared since Actual was retired (2026-12-01), so
+  # `down -v` cannot delete it before the Owner's export (SR-099).
   # UI-configured provider/indexer credentials. Local backup only.
   holyarrs_config:
   sabnzbd_config:
@@ -2639,9 +2603,9 @@ volumes:
   ntfy_data:
   ntfy_cache:
   # finance-auditor (IF-004): snapshots are LAN-only PRIVATE finance data —
-  # back up via volume: source, NEVER offsite; the api cache is re-creatable.
+  # back up via volume: source, NEVER offsite. (finance_actual_data, the
+  # re-creatable Actual API cache, went with Actual.)
   finance_snapshots:
-  finance_actual_data:
   # tier-2 opt-in volumes (SR-012) — created only when a profile first starts.
   immich_db:
   immich_model_cache:

@@ -99,7 +99,7 @@ resource: "generated"
 | [SR-096](SR-096.md) | AI-usage gauges every minute: the timer, the freshness target, and a Claude token renewed… |
 | [SR-097](SR-097.md) | The tracker checks a bearer token on every /api/* POST, and every hub poster sends it |
 | [SR-098](SR-098.md) | Finance-Auditor reads its serving periods from a read-only directory and its expected wee… |
-| [SR-099](SR-099.md) | Finance-Auditor waits for the ledger it reads, and an unhealthy or absent ledger never ho… |
+| [SR-099](SR-099.md) | Finance-Auditor waits for Sure, the ledger it reads, an unhealthy or absent ledger never … |
 | [SR-100](SR-100.md) | Sure is started by its own unit and switched by SURE_ENABLED, never by COMPOSE_PROFILES |
 | [SR-101](SR-101.md) | Every unit file the wall autoinstall places is also installed by wall-firstboot |
 | [SR-102](SR-102.md) | NVMe scratch volume: an 18 GiB ext4 LV with project quotas, created non-destructively |

@@ -7,7 +7,7 @@ a question about which of the two you are looking at.
 
 | | `homehub-backup` (bash) | `homehub-library-backup` (container) |
 |---|---|---|
-| **What it protects** | cifs **ingest** from Mini-serv, the five `volume:` sets (Actual, Technitium, Caddy, tracker, finance), the Mini-serv `path:` set | the **nine library `path:` sets** — the ~4 TB tree that had no archive at all |
+| **What it protects** | cifs **ingest** from Mini-serv, the `volume:` sets (Technitium, Caddy, tracker, finance; Actual's until it was retired on 2026-12-01), the Mini-serv `path:` set | the **nine library `path:` sets** — the ~4 TB tree that had no archive at all |
 | **How** | `tar` + `zstd` per set into `/mnt/backup-drive/config-history` — one dated copy per night plus a Fibonacci ladder of older samples (`BACKUP_LAYOUT=fib`, 2026-09-08; `flat` on the library drive before that, and a dated `run_<UTC>` on the archive drive root before that) | **FileBackup** in a container: per-file dedup, a content-addressed store, dated-snapshot history (`BackupHistory`) |
 | **Storage cost** | 7 dailies + 7 ladder rungs = **14 copies**, ~34 MB in total at the current 2.4 MB per run. Self-contained: the column to the right no longer versions it | one mirror + deltas; growth is bounded by **change rate**, not run count |
 | **Runs** | `homehub-backup.timer`, 03:00 box-local | `homehub-library-backup.timer`, also 03:00 box-local, in the same systemd transaction and ordered `After=homehub-backup.service` (so it follows the nightly run; **Q-FB6**, the Owner may move it) |
@@ -459,15 +459,17 @@ shim); the drive's physical response is a burn-in-only check.
 
 ## Docker-volume sources (SR-013 / OI-8)
 
-The box's OWN service state — `actual_data` (the finances), `technitium_config`,
+The box's OWN service state — `technitium_config`,
 `caddy_data`, `tracker_data`, any tier-2 volume — rides the same table and
 pipeline as the LAN shares: add `name=volume:VOL` lines to `BACKUP_SOURCES`
 (commented examples in `backup.env.example`) and, for the important ones, the
-set names to `OFFSITE_SETS`.
+set names to `OFFSITE_SETS`. Actual Budget was retired on 2026-12-01: its old
+`actual_data` volume has no container any more, so a hub that still backs it up
+names it `volume:actual_data` with no `@actual`, until the Owner deletes it.
 
 - **Quiesce (`volume:VOL@CONTAINER`)** — stops the container, copies, restarts
   it immediately (downtime = the copy, seconds). Use it for volumes holding live
-  databases (actual, technitium); a live copy can catch a mid-write state. The
+  databases (technitium); a live copy can catch a mid-write state. The
   EXIT trap restarts any still-stopped container on **every** exit path — a
   failed backup never leaves a service down — and a restart failure is a LOUD
   warning naming the manual fix.

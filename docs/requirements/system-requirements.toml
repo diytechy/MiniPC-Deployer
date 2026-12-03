@@ -95,7 +95,7 @@ constrains = ["IF-005"]
 [requirement.SR-005]
 title = "One admin sign-in for the single-user admin tools"
 sn_refs = ["SN-004"]
-requirement = """Caddy shall gate the admin, kuma.admin, logs.admin, dns.admin and actual.admin hosts with forward_auth to the admin-auth oauth2-proxy (htpasswd form, cookie scoped to .admin.<domain>) and shall NOT gate the tracker host."""
+requirement = """Caddy shall gate the admin, kuma.admin, logs.admin and dns.admin hosts with forward_auth to the admin-auth oauth2-proxy (htpasswd form, cookie scoped to .admin.<domain>) and shall NOT gate the tracker host."""
 rationale = """Only the multi-user tracker needs Google (D2); one login across several hosts needs a cookie, which basic_auth cannot give (admin portal P1, 2026-09-25)."""
 acceptance_criteria = """Caddyfile imports protect_admin on the admin-zone sites and nowhere else; no admin-zone site carries a basic_auth directive; the hsts snippet (HSTS with includeSubDomains) is imported by the admin-zone sites only, and no other site sends includeSubDomains. The camera page's basic_auth login and its own HSTS without includeSubDomains are SR-172's and outside this row; tests/test_admin_portal.py."""
 priority = "M"
@@ -188,7 +188,7 @@ constrains = ["IF-003"]
 [requirement.SR-014]
 title = "Host the Finance-Auditor pipeline"
 sn_refs = ["SN-011"]
-requirement = """The stack shall define a finance-auditor compose service per FA's IF-003 spec — profile-gated until FA's G-Final then promoted to core — with finance_snapshots + finance_actual_data volumes, FINANCE_* env knobs in .env.example, bridge-internal reachability to actual:5006 and tracker:8787, TZ-honored RUN_AT, and the image resolved via the SR-006 chain with --build-arg ACTUAL_API_VERSION pinned to ACTUAL_IMAGE_TAG; the snapshots volume shall be documented for LOCAL-only backup (never OFFSITE_SETS)."""
+requirement = """The stack shall define a finance-auditor compose service per FA's IF-003 spec — profile-gated until FA's G-Final then promoted to core — with its finance_snapshots volume, FINANCE_* env knobs in .env.example, bridge-internal reachability to tracker:8787 (and to sure-web:3000 over the sure network, SR-063), TZ-honored RUN_AT, and the image resolved via the SR-006 chain with --build-arg ACTUAL_API_VERSION pinned to ACTUAL_IMAGE_TAG for as long as Finance-Auditor's image takes it (its Actual adapter; Actual itself is retired, SR-099); the snapshots volume shall be documented for LOCAL-only backup (never OFFSITE_SETS)."""
 rationale = """FA is G3-complete and ships the image spec (its Dockerfile + DEC-19); the IF-002 pin coupling and the §3 privacy firewall are hosting-side obligations (SN-011)."""
 acceptance_criteria = """docker compose config lists finance-auditor only with its profile; every FINANCE_* ${VAR} has an .env.example key; ensure-local-images.sh builds finance-auditor:local with the ACTUAL_API_VERSION build-arg; backup.env.example carries the finance volume line with the never-offsite warning; no ports/healthcheck on the service (FA's documented design)."""
 priority = "S"
@@ -589,7 +589,7 @@ status = "Accepted"
 [requirement.SR-060]
 title = "Profile-gated Sure household ledger"
 sn_refs = ["SN-009"]
-requirement = """The stack shall define Sure web and worker plus dedicated Postgres and Redis under the sure profile; Actual remains unchanged until Owner cutover."""
+requirement = """The stack shall define Sure web and worker plus dedicated Postgres and Redis under the sure profile. (Actual stayed unchanged until the Owner's cutover; it was retired on 2026-12-01, SR-099.)"""
 rationale = "Finance-Auditor DEC-20/DEC-21 adoption; preparation is not deployment."
 acceptance_criteria = """Four services share profile sure; none publishes ports; named volumes persist data; healthchecks use image-shipped tools; Sure on by default per Owner direction 2026-10-09 through SURE_ENABLED and its own unit and never COMPOSE_PROFILES (SR-100)."""
 permutations = "profile={off,on}; dependency={healthy,unhealthy}; role={web,worker,postgres,redis}"
@@ -625,10 +625,10 @@ constrains = ["IF-031"]
 [requirement.SR-063]
 title = "Inert Sure bridge preparation"
 sn_refs = ["SN-009"]
-requirement = """Finance-Auditor shall receive Actual-default data source plus Sure URL/key and a separate non-secret tracker feed user."""
+requirement = """Finance-Auditor shall receive a Sure-default data source plus Sure URL/key and a separate non-secret tracker feed user."""
 rationale = "No finance cutover or token/user identity conflation during preparation."
-acceptance_criteria = """DATA_SOURCE defaults actual; Actual connection settings (ACTUAL_URL/ACTUAL_SYNC_ID/ACTUAL_PASSWORD) still passed and rollback-only; SURE_URL internal; FA shares sure network; dependency behaviour (Actual and Sure both optional) is set by SR-099; TRACKER_FEED_USER separate from feed token; deployment blocked until FA image includes empty-as-absent fix."""
-permutations = "source={actual,sure}; sure={present,absent}; feed_user={blank,set}"
+acceptance_criteria = """DATA_SOURCE defaults sure; no Actual connection setting (ACTUAL_URL/ACTUAL_SYNC_ID/ACTUAL_PASSWORD) is passed, Actual being retired; SURE_URL internal; FA shares sure network; dependency behaviour (Sure optional) is set by SR-099; TRACKER_FEED_USER separate from feed token; deployment blocked until FA image includes empty-as-absent fix."""
+permutations = "source={sure}; sure={present,absent}; feed_user={blank,set}"
 priority = "M"
 verification_method = "Test"
 status = "Drafted"
@@ -1029,12 +1029,12 @@ status = "Drafted"
 constrains = ["IF-068"]
 
 [requirement.SR-099]
-title = """Finance-Auditor waits for the ledger it reads, and an unhealthy or absent ledger never holds it"""
+title = """Finance-Auditor waits for Sure, the ledger it reads, an unhealthy or absent ledger never holds it, and Actual is no longer run or offered"""
 sn_refs = ["SN-011"]
-requirement = """The finance-auditor service shall declare optional (required: false) service_healthy dependencies on actual and sure-web and a required service_healthy dependency on tracker, keep its Actual-only settings passed and marked rollback-only, and keep the template's default data source actual."""
-rationale = """2026-10-22: after the cutover the hub reads Sure, yet the auditor started only once Actual was healthy and never waited for Sure, so an unhealthy Actual would stop the finance gauge for nothing and fail the hub's bulk up -d (firstboot exits on it). Compose cannot key a dependency on DATA_SOURCE, and a required dependency on a profile-disabled service (sure, on the hub) makes the whole project invalid."""
-acceptance_criteria = """depends_on is exactly actual and sure-web {service_healthy, required false} plus tracker {service_healthy}; ACTUAL_URL, ACTUAL_SYNC_ID, ACTUAL_PASSWORD and finance_actual_data stay passed and each is marked ROLLBACK; .env.example keeps FINANCE_DATA_SOURCE=actual and marks FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD rollback-only for FA; measured Compose behaviour: a starting ledger is waited for, an unhealthy one is a warning, a profile-off one drops out, --no-deps unaffected."""
-permutations = """source={actual,sure}; ledger={healthy,starting,unhealthy,profile off}; invocation={bulk up,named up,--no-deps}"""
+requirement = """The finance-auditor service shall declare an optional (required: false) service_healthy dependency on sure-web and a required service_healthy dependency on tracker, pass no Actual setting, and default its data source to sure. The stack shall neither run nor offer Actual Budget: no actual service, admin-portal tile, Caddy site, split-horizon record, first-boot bootstrap, health probe or restore default; and it shall not declare Actual's old actual_data volume, so no compose command can delete it before the Owner has exported it. Finance-Auditor's ACTUAL_API_VERSION build argument, pinned to ACTUAL_IMAGE_TAG, shall stay until Finance-Auditor drops its Actual adapter."""
+rationale = """2026-10-22: after the cutover the hub reads Sure, yet the auditor started only once Actual was healthy and never waited for Sure, so an unhealthy Actual would stop the finance gauge for nothing and fail the hub's bulk up -d (firstboot exits on it). Compose cannot key a dependency on DATA_SOURCE, and a required dependency on a profile-disabled service (sure, on the hub) makes the whole project invalid. 2026-12-01: the Owner retired Actual Budget; Sure is the household ledger, so Actual's service, its optional dependency and its rollback-only settings went, while its data stays on the hub for the Owner to export and delete."""
+acceptance_criteria = """depends_on is exactly sure-web {service_healthy, required false} plus tracker {service_healthy}; no ACTUAL_URL, ACTUAL_SYNC_ID, ACTUAL_PASSWORD or finance_actual_data mount is passed; DATA_SOURCE defaults to sure in compose and .env.example; compose has no actual service and declares neither actual_data nor finance_actual_data; the Caddyfile has no actual.admin or old actual. site; Homepage has no Actual tile; provision-actual.sh is gone and firstboot does not call it; healthcheck.sh and provision-technitium.sh name no Actual; restore-volumes' default table has no actual set; .env.example has no ACTUAL_SUBDOMAIN, ACTUAL_PORT or FINANCE_ACTUAL_* knob but keeps ACTUAL_IMAGE_TAG for the auditor's build argument; measured Compose behaviour: a starting ledger is waited for, an unhealthy one is a warning, a profile-off one drops out, --no-deps unaffected."""
+permutations = """source={sure}; ledger={healthy,starting,unhealthy,profile off}; invocation={bulk up,named up,--no-deps}"""
 priority = "M"
 verification_method = "Test"
 status = "Drafted"

@@ -28,7 +28,7 @@ ENVEX = STACK / ".env.example"
 HOMEPAGE = STACK / "homepage"
 ADMIN_AUTH = STACK / "admin-auth"
 
-ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "actual.admin", "metrics.admin",
+ADMIN_SITES = ("admin", "kuma.admin", "logs.admin", "dns.admin", "metrics.admin",
                "media.admin", "nzb.admin", "nvr.admin")
 PHASE_B = {  # label -> (upstream, compose service, bind knob, port knob)
     "photos": ("immich-server:2283", "immich-server", "IMMICH_BIND_IP", "IMMICH_PORT"),
@@ -76,7 +76,6 @@ def env_example():
     ("uptime-kuma", "UPTIMEKUMA_PORT", 3001),
     ("dozzle", "DOZZLE_PORT", 8080),
     ("homepage", "HOMEPAGE_PORT", 3000),
-    ("actual", "ACTUAL_PORT", 5006),
     ("holyarrs", "HOLYARRS_PORT", 6262),
     ("sabnzbd", "SABNZBD_PORT", 8080),
     ("frigate", "FRIGATE_PORT", 5000),
@@ -97,9 +96,9 @@ def test_admin_network_membership(compose):
     # finance data) has reason to reach them.
     for n in ("admin-auth", "dozzle", "homepage", "holyarrs", "sabnzbd", "frigate"):
         assert nets(n) == {"admin"}, n
-    # Kuma's monitors reach the stack by name; finance-auditor reaches Actual.
-    for n in ("uptime-kuma", "actual"):
-        assert nets(n) == {"default", "admin"}, n
+    # Kuma's monitors reach the stack by name. (Actual sat here too until it
+    # was retired on 2026-12-01; tests/test_actual_retired.py holds that.)
+    assert nets("uptime-kuma") == {"default", "admin"}
 
 
 def test_admin_auth_is_never_published(compose):
@@ -279,8 +278,7 @@ def test_dns_console_goes_through_the_admin_gateway(caddy_live):
         "no live site may reach the host via docker0: the fence admits the admin subnet only"
 
 
-@pytest.mark.parametrize("old,new", [("{$ACTUAL_HOST}", "actual.admin"),
-                                     ("dns.{$DOMAIN}", "dns.admin")])
+@pytest.mark.parametrize("old,new", [("dns.{$DOMAIN}", "dns.admin")])
 def test_old_names_are_gated_redirects(caddy_live, old, new):
     body = site(caddy_live, old)
     assert "@lan remote_ip {$LAN_CIDR}" in body
@@ -315,7 +313,6 @@ def test_env_example_carries_the_portal_knobs():
     assert env["ADMIN_AUTH_USER"] == "admin"
     assert env["ADMIN_AUTH_HASH"].startswith("REPLACE_WITH")
     assert env["ADMIN_AUTH_COOKIE_SECRET"].startswith("REPLACE_WITH")
-    assert env["ACTUAL_PORT"] == "5006"
     assert env["HOMEHUB_ALERT_TOPIC"] == "homehub-alerts"
     assert env["TAILSCALE_ADVERTISE_EXIT_NODE"] == "false"
     for gone in ("ACTUAL_BASICAUTH_USER", "ACTUAL_BASICAUTH_HASH",
@@ -364,7 +361,6 @@ def test_homepage_links_the_admin_names_and_probes_containers():
     expect = {"Uptime Kuma": ("kuma.admin", "http://uptime-kuma:3001"),
               "Dozzle": ("logs.admin", "http://dozzle:8080"),
               "Technitium": ("dns.admin", "http://172.28.92.1:5380"),
-              "Actual": ("actual.admin", "http://actual:5006"),
               "HolyArrs": ("media.admin", "http://holyarrs:6262"),
               "SABnzbd": ("nzb.admin", "http://sabnzbd:8080"),
               "Frigate NVR": ("nvr.admin", "http://frigate:5000")}

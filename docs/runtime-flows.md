@@ -111,13 +111,14 @@ sequenceDiagram
     end
 ```
 
-### Sure beside Actual and the nightly logical ledger dump (SR-060, SR-065, LLR-1040, LLR-1045)
+### Sure and the nightly logical ledger dump (SR-060, SR-065, LLR-1040, LLR-1045)
 
 Sure is on by default per Owner direction 2026-10-09, switched by
 `SURE_ENABLED` and started by `homehub-sure.service` (the next flow), never by
 naming its profile in `COMPOSE_PROFILES`. Database/cache have only the
-internal network; Rails retains provider egress. FA's template default is
-Actual; the hub's config selects Sure (cutover 2026-10-22, SR-099).
+internal network; Rails retains provider egress. FA reads Sure (cutover
+2026-10-22; Actual Budget retired 2026-12-01, SR-099), which is also its
+template default.
 Backup-source generation includes Sure only when SURE_ENABLED is true; logical
 dump tooling remains inside the matching database image. No gate or deployment
 is implied by this authored flow.
@@ -216,8 +217,9 @@ sequenceDiagram
 
 ### What Finance-Auditor waits for at start (SR-099, LLR-1204)
 
-Compose cannot key a dependency on `DATA_SOURCE`, so both ledgers are optional
-`service_healthy` dependencies and only the tracker is required. The behaviour
+The ledger, Sure, is an optional `service_healthy` dependency and only the
+tracker is required. (Until Actual Budget was retired on 2026-12-01 it was the
+second optional one: compose cannot key a dependency on `DATA_SOURCE`.) The behaviour
 below was measured on a toy project (Compose v5.3.0; the hub's v5.5.1 parses
 it the same way). On the hub `sure` is not in `COMPOSE_PROFILES`, so the
 `sure-web` branch is the profile-off one, and after a daemon restart (a
@@ -234,20 +236,12 @@ belongs in Finance-Auditor.
 sequenceDiagram
     participant Up as docker compose up -d
     participant Tracker as tracker
-    participant Actual as actual
     participant Web as sure-web
     participant FA as finance-auditor
     Note over Up,FA: SR-099, LLR-1204; --no-deps skips every step below
     Up->>Tracker: start, wait for healthy (required)
     alt tracker unhealthy
         Up-->>Up: FA stays Created; up exits 1
-    end
-    Up->>Actual: start if needed (optional)
-    alt Actual starting
-        Up->>Actual: wait until healthy or unhealthy
-    end
-    opt Actual unhealthy
-        Up-->>Up: warning only; continue
     end
     alt sure profile off (the hub)
         Up-->>Up: sure-web drops out of the project; no wait, no error
@@ -258,17 +252,10 @@ sequenceDiagram
         end
     end
     Up->>FA: start
-    alt DATA_SOURCE=sure
-        FA->>FA: build the Sure client, no request; schedule RUN_AT
-        FA->>Web: first GET at RUN_AT
-        alt Sure not answering yet (e.g. a reboot just before RUN_AT)
-            FA-->>FA: run fails, FA stays up; next try is the next RUN_AT (gauge lost that day)
-        end
-    else DATA_SOURCE=actual (rollback)
-        FA->>Actual: connect and download the budget now
-        alt Actual unreachable
-            FA-->>FA: exit nonzero; restart policy retries
-        end
+    FA->>FA: build the Sure client, no request; schedule RUN_AT
+    FA->>Web: first GET at RUN_AT
+    alt Sure not answering yet (e.g. a reboot just before RUN_AT)
+        FA-->>FA: run fails, FA stays up; next try is the next RUN_AT (gauge lost that day)
     end
 ```
 

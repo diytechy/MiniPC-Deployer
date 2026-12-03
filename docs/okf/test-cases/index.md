@@ -321,9 +321,8 @@ resource: "generated"
 | [TC-1346](TC-1346.md) | Run tests/test_tracker_bearer_and_finance_periods.py::test_every_tracker_poster_is_classi… |
 | [TC-1347](TC-1347.md) | Run tests/test_tracker_bearer_and_finance_periods.py -k tc1347 under pytest. |
 | [TC-1348](TC-1348.md) | Run tests/test_tracker_bearer_and_finance_periods.py::test_finance_auditor_reads_periods_… |
-| [TC-1349](TC-1349.md) | Run tests/test_finance_auditor_dependencies.py::test_both_ledgers_are_optional_healthy_de… |
-| [TC-1350](TC-1350.md) | Run tests/test_finance_auditor_dependencies.py::test_actual_settings_are_marked_rollback_… |
-| [TC-1351](TC-1351.md) | Run tests/test_finance_auditor_dependencies.py::test_template_default_source_stays_actual… |
+| [TC-1349](TC-1349.md) | Run tests/test_finance_auditor_dependencies.py::test_the_ledger_is_an_optional_healthy_de… |
+| [TC-1351](TC-1351.md) | Run tests/test_finance_auditor_dependencies.py::test_template_default_source_is_sure_tc13… |
 | [TC-1360](TC-1360.md) | Run tests/test_sure_unit.py -k tc1360 under pytest. |
 | [TC-1361](TC-1361.md) | Run tests/test_sure_unit.py -k tc1361 under pytest (the real firstboot block, stubbed sys… |
 | [TC-1362](TC-1362.md) | Run tests/test_sure_image_bake.py -k tc1362 under pytest (the real exporter and resolver,… |
@@ -880,6 +879,8 @@ resource: "generated"
 | [TC-2320](TC-2320.md) | Inspect the four setup scripts, firstboot.sh and stack/unit-env/ (tests/test_unit_env.py). |
 | [TC-2321](TC-2321.md) | Load ai_usage_feeder.py by path and call enabled_sources; inspect SOURCE_READERS, GAUGE_S… |
 | [TC-2322](TC-2322.md) | Run the real setup-ai-usage.sh against the stubbed system commands of tests/test_ai_usage… |
+| [TC-2323](TC-2323.md) | Read the committed compose template, Caddyfile, Homepage services, provisioning scripts, … |
+| [TC-2324](TC-2324.md) | Read the finance-auditor service from the committed compose template and .env.example (te… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

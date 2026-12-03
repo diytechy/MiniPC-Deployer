@@ -94,8 +94,8 @@ def test_finance_defaults_and_separate_user_sr063():
     # merge-order dependency, not a claim this static contract can establish.
     service = stack()["services"]["finance-auditor"]
     settings = service["environment"]
-    assert settings["DATA_SOURCE"] == "${FINANCE_DATA_SOURCE:-actual}"
-    assert env()["FINANCE_DATA_SOURCE"] == "actual"
+    assert settings["DATA_SOURCE"] == "${FINANCE_DATA_SOURCE:-sure}"
+    assert env()["FINANCE_DATA_SOURCE"] == "sure"
     assert settings["SURE_URL"] == "${FINANCE_SURE_URL:-http://sure-web:3000}"
     assert settings["SURE_API_KEY"] == "${FINANCE_SURE_API_KEY:-}"
     assert settings["TRACKER_FEED_USER"] == "${FINANCE_TRACKER_FEED_USER:-}"
@@ -103,9 +103,10 @@ def test_finance_defaults_and_separate_user_sr063():
     # Sure may only ever be an OPTIONAL startup dependency (SR-099): a required
     # one invalidates every project with the sure profile off (the hub's case).
     assert service["depends_on"]["sure-web"] == {"condition": "service_healthy", "required": False}
-    assert settings["ACTUAL_URL"] == "http://actual:5006"
-    # SR-063 must not still promise unchanged Actual dependencies: SR-099 made
-    # Actual optional, and no template can satisfy both rows.
+    # Actual is retired (SR-099): the auditor carries no Actual setting at all.
+    assert "ACTUAL_URL" not in settings
+    # SR-063 must not still promise unchanged Actual dependencies: SR-099 set
+    # them, and no template can satisfy both rows.
     with open(ROOT / "docs/requirements/system-requirements.toml", "rb") as handle:
         row = " ".join(str(v) for v in tomllib.load(handle)["requirement"]["SR-063"].values())
     assert "dependencies unchanged" not in row

@@ -189,9 +189,8 @@ resource: "generated"
 | [LLR-1201](LLR-1201.md) | Every hub poster attaches the shared bearer |
 | [LLR-1202](LLR-1202.md) | Read-only serving-periods directory |
 | [LLR-1203](LLR-1203.md) | Expected weekly net knob |
-| [LLR-1204](LLR-1204.md) | Both ledgers are optional healthy dependencies |
-| [LLR-1205](LLR-1205.md) | Actual-only settings kept and marked rollback-only |
-| [LLR-1206](LLR-1206.md) | Template default source stays actual |
+| [LLR-1204](LLR-1204.md) | Sure is an optional healthy dependency |
+| [LLR-1206](LLR-1206.md) | Template default source is sure |
 | [LLR-1210](LLR-1210.md) | Sure owner unit, its firstboot block and the knob in the bake and the resolver |
 | [LLR-1211](LLR-1211.md) | A docker-restarts watch: a crash loop alerts though no container ever reads unhealthy |
 | [LLR-1212](LLR-1212.md) | wall-firstboot step 5c refreshes the unit files only user-data used to place |
@@ -595,6 +594,7 @@ resource: "generated"
 | [LLR-1804](LLR-1804.md) | Per-unit key lists, rendered from the stack .env into root-only files the units load |
 | [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
 | [LLR-1806](LLR-1806.md) | The retired Gemini source: refused by name, its keeper removed, its CLI row gone |
+| [LLR-1807](LLR-1807.md) | Actual Budget is neither run nor offered; its data and the auditor's build pin are left a… |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

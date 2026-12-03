@@ -16,9 +16,9 @@
 #      3; any not baked are pulled here) with restart:unless-stopped, then
 #      (4b) assert caddy can actually READ the kiosk config it is about to serve.
 #   5. Wait for Technitium to be healthy, then run provision-technitium.sh
-#      (zero-touch DNS: zone, split-horizon records, forwarders, blocklists);
-#      then provision-actual.sh (A9d: set the minted Actual server password
-#      on the un-bootstrapped server — idempotent no-op afterwards).
+#      (zero-touch DNS: zone, split-horizon records, forwarders, blocklists).
+#      (Actual's bootstrap, provision-actual.sh, went with Actual, retired
+#      2026-12-01.)
 #   6. Point the HOST resolver at the local Technitium so the box itself uses it.
 #   7. Stamp .provisioned.
 #
@@ -1383,11 +1383,10 @@ else
     # never been executed is precisely how C22 happened.
     #
     # ORDERING IS ALREADY RIGHT AND IS WORTH SAYING OUT LOUD: this runs before
-    # `docker compose up -d`, which is before provision-technitium and
-    # provision-actual. So a restored actual_data is in place BEFORE the bootstrap
-    # step looks at it — and that step is idempotent, so it finds an
-    # already-bootstrapped server and no-ops (C21 stops recurring per reimage).
-    # Moving this step later would silently invert that.
+    # `docker compose up -d`, which is before provision-technitium. So a
+    # restored volume is in place BEFORE any service or provisioning step looks
+    # at it (C21 stops recurring per reimage). Moving this step later would
+    # silently invert that.
     STACK_DIR="$STACK_DIR" bash "$STACK_DIR/provision/restore-volumes.sh" "$__src" "$__restore_log" || true
     # The last command in the subshell must not decide its exit status by
     # accident; the parent reads the LOG, and the subshell is followed by || true.
@@ -2155,12 +2154,8 @@ done
 log "provisioning Technitium (zone + split-horizon + forwarders + blocklists)…"
 bash "$STACK_DIR/provision/provision-technitium.sh" --env "$STACK_DIR/.env"
 
-# ── 5b. Actual zero-touch bootstrap (A9d) ────────────────────────────────────
-# Sets the minted server password on the un-bootstrapped Actual so no UI step
-# stands between first boot and a working Finance-Auditor. Idempotent: an
-# already-bootstrapped server is a logged no-op.
-log "bootstrapping Actual (server password from FINANCE_ACTUAL_PASSWORD)…"
-bash "$STACK_DIR/provision/provision-actual.sh" --env "$STACK_DIR/.env"
+# (5b, Actual's zero-touch bootstrap, went with Actual Budget, retired
+# 2026-12-01: Sure is the ledger.)
 
 # ── 5c. The Samba file server (A14 + A13) ────────────────────────────────────
 # ORDER IS LOAD-BEARING:

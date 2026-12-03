@@ -91,12 +91,10 @@ services:
       default:
         aliases:
           - ${TRACKER_SUBDOMAIN}.${DOMAIN}
-          - ${ACTUAL_SUBDOMAIN}.${DOMAIN}
           - dns.${DOMAIN}
           - ${DOMAIN}
-          # the admin portal (Caddyfile.sim): sign-in host + two gated sites
+          # the admin portal (Caddyfile.sim): sign-in host + one gated site
           - admin.${DOMAIN}
-          - actual.admin.${DOMAIN}
           - dns.admin.${DOMAIN}
       # Second leg on the fixed-subnet network, so the gate can dial Caddy from a
       # KNOWN source address (see the simlan network comment at the bottom).

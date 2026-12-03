@@ -113,9 +113,11 @@ contracts; matching IF-IDs should be recorded there too:
 so ids are repo-local; each Contract cites the counterpart's id):
 
 - **IF-004** — the compose runtime for the `finance-auditor` service
-  (↔ FA IF-003): profile-gated service, the two finance volumes, `FINANCE_*`
-  knobs, and the resolver build pinning `ACTUAL_API_VERSION` to
-  `ACTUAL_IMAGE_TAG` (FA IF-002's coupling). The v2 Caddy detail-view route
+  (↔ FA IF-003): profile-gated service, its snapshots volume, `FINANCE_*`
+  knobs (the ledger is Sure; Actual Budget was retired on 2026-12-01 and its
+  cache volume and settings went with it), and the resolver build pinning
+  `ACTUAL_API_VERSION` to `ACTUAL_IMAGE_TAG` (FA IF-002's coupling), kept
+  only until Finance-Auditor drops its Actual adapter. The v2 Caddy detail-view route
   (FA IF-004) is deliberately not provided yet.
 
 **This repo ↔ OfficeWallNaglight** (`Provides` — the image side of the wall

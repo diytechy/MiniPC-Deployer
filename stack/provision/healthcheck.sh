@@ -6,7 +6,7 @@
 #   - Technitium API is up (uses the saved automation token if present).
 #   - Technitium resolves the split-horizon record for tracker.$DOMAIN → $LAN_IP.
 #   - tracker /api/today returns JSON.
-#   - Actual Budget answers.
+#   (Actual Budget's check went with Actual, retired 2026-12-01.)
 #
 # Usage: healthcheck.sh [--env PATH] [--dns HOST] [--api-host URL]
 set -uo pipefail
@@ -56,7 +56,7 @@ load_env_file() {
 }
 load_env_file "$ENV_FILE"
 : "${DOMAIN:?DOMAIN not set}"; : "${LAN_IP:?LAN_IP not set}"
-TRACKER_SUBDOMAIN="${TRACKER_SUBDOMAIN:-tracker}"; ACTUAL_SUBDOMAIN="${ACTUAL_SUBDOMAIN:-actual}"
+TRACKER_SUBDOMAIN="${TRACKER_SUBDOMAIN:-tracker}"
 fails=0
 ok()   { echo "PASS $1"; }
 bad()  { echo "FAIL $1"; fails=$((fails+1)); }
@@ -125,10 +125,5 @@ elif [ -z "$_tracker_state" ] || [ "$_tracker_state" = "<no value>" ]; then
         echo "WARN tracker is running but declares no healthcheck — not probed"
     else bad "tracker is not running"; fi
 else bad "tracker healthcheck is '${_tracker_state}' (docker probes /api/today from inside the bridge network)"; fi
-
-# 4. actual (behind Caddy)
-if curl -fksS -o /dev/null "https://${ACTUAL_SUBDOMAIN}.${DOMAIN}/" 2>/dev/null; then
-    ok "Actual Budget responds"
-else echo "WARN Actual not reachable via https://${ACTUAL_SUBDOMAIN}.${DOMAIN}/ (may need LAN DNS)"; fi
 
 echo "----"; [ "$fails" -eq 0 ] && { echo "ALL CHECKS PASSED"; exit 0; } || { echo "$fails CHECK(S) FAILED"; exit 1; }

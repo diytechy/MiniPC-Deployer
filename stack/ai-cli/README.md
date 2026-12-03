@@ -280,10 +280,12 @@ registry at `AI_CLI_REGISTRY`) from the pins in `ai-clis.manifest.tsv`: version,
 https URL, sha256, size, archive kind, whole-tree inventory. Each install is
 staged under `/opt/homehub/ai-clis/.staging`, checked as the effective service
 account, published under an identity directory
-(`<version>-<sha12>-w<wrapper rev>`, plus the Node pin for Gemini), and linked
-from `/usr/local/bin/<name>` by a recorded, reversible activation. Gemini's
-private Node runtime lives in the same root-owned prefix and is never linked
-into `/usr/local/bin`.
+(`<version>-<sha12>-w<wrapper rev>`, plus the pin of a runtime row the CLI
+requires), and linked from `/usr/local/bin/<name>` by a recorded, reversible
+activation. A runtime row (`required-by:<key>`, kind `nodetar`) lives in the
+same root-owned prefix and is never linked into `/usr/local/bin`; no current
+row needs one since the Gemini CLI and its private Node were dropped from the
+manifest (HomeHub WI-214).
 
 **`agy`, the Antigravity CLI (2026-11-22, SR-197).** Row `agy`, needed by
 `source:antigravity`: Google's own pinned tarball for 1.5.14
@@ -347,7 +349,7 @@ sudo python3 .../gauge_login.py login <source>                   # one sign-in, 
 From the dev PC: HomeHub `RefreshGaugeLogins.cmd` (runs the above over `ssh -t`).
 The files are not executable on the hub: always run them through `python3`.
 
-* **Sources:** `claude`, `claude2`, `codex`, `antigravity` (alias `agy`), `gemini`,
+* **Sources:** `claude`, `claude2`, `codex`, `antigravity` (alias `agy`),
   `opencode`, `google-health` (alias `weight`), plus `myair` and `tracker-sheet`,
   which have no tool-run sign-in and print their manual step.
 * **States:** `live`, `DEAD` (the feeder printed an authentication failure for it, or

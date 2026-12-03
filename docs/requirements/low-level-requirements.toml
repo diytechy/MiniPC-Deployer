@@ -883,35 +883,14 @@ status = "Drafted"
 sr_refs = ["SR-067"]
 title = "Claude account 2 reader"
 detail = """parse_claude and parse_claude_scoped take the gauge table as a parameter (account 1 is the default, so its ids and messages are unchanged); read_claude2 reads AI_USAGE_CLAUDE2_CREDENTIALS only and never falls back to account 1's file; ids ai-usage-claude2-session|weekly|weekly-fable group under provider claude2 by the panel's regex; the optional Fable gauge keeps its id order after -weekly."""
-test_refs = "TC-1118"
+test_refs = "TC-1118;TC-1127"
 status = "Drafted"
 
 [design.LLR-1048]
 sr_refs = ["SR-067"]
 title = "Templated Claude refresher and its migration"
-detail = """One template, one instance per reader name (@claude, @claude2). The template carries no User=, ReadWritePaths= or CLAUDE_CONFIG_DIR; the per-instance drop-in does: account 1 gets ~/.claude and ~/.claude.json (the old unit's paths), account 2 gets ~/.claude-2 and CLAUDE_CONFIG_DIR only. claude2 and gemini units exist only when named in AI_USAGE_SOURCES and are removed when dropped. A box with the un-templated pair has its timer disabled and its files and drop-in removed before the @claude timer is enabled; every migration line is a no-op on a box that never had it."""
+detail = """One template, one instance per reader name (@claude, @claude2). The template carries no User=, ReadWritePaths= or CLAUDE_CONFIG_DIR; the per-instance drop-in does: account 1 gets ~/.claude and ~/.claude.json (the old unit's paths), account 2 gets ~/.claude-2 and CLAUDE_CONFIG_DIR only. claude2 units exist only when claude2 is named in AI_USAGE_SOURCES and are removed when it is dropped (the retired Gemini keeper's are removed on every run, LLR-1806). A box with the un-templated pair has its timer disabled and its files and drop-in removed before the @claude timer is enabled; every migration line is a no-op on a box that never had it."""
 test_refs = "TC-1119"
-status = "Drafted"
-
-[design.LLR-1049]
-sr_refs = ["SR-067"]
-title = "Gemini quota parser"
-detail = """The lowest remainingFraction among the configured models (every bucket when none) becomes the consumed percent (100 x (1 - fraction)); the window is the 24 hours ending at that bucket's own resetTime and check_window refuses a bucket whose reset is more than a day out. A bucket with no modelId or no numeric fraction is skipped as the CLI skips it; any other fault (fraction outside 0..1, unusable window, a configured model with no bucket) refuses the whole reading because the answer is a minimum. The label names the model set, falling back to a count and never to a truncated list."""
-test_refs = "TC-1120"
-status = "Drafted"
-
-[design.LLR-1050]
-sr_refs = ["SR-067"]
-title = "Gemini reader: two calls with the CLI's own token"
-detail = """loadCodeAssist (project id from cloudaicompanionProject, else AI_USAGE_GEMINI_PROJECT) then retrieveUserQuota {project}, both POST over the https-only no-redirect no-proxy vendor opener. Reads access_token and expiry_date only; never refresh_token, never writes the file, contains no Google token endpoint, grant type or refresh token. An access token past its expiry_date is an AuthFailure raised before any request. No currentTier means refused: the feeder never calls onboardUser."""
-test_refs = "TC-1121;TC-1127"
-status = "Drafted"
-
-[design.LLR-1051]
-sr_refs = ["SR-067"]
-title = "Gemini token keeper"
-detail = """Runs gemini --acp and sends initialize then authenticate{oauth-personal} and nothing else, so the CLI's own refreshAuth renews the token with no model call (gemini -p /stats is rejected: headless mode sends the text to the model). Refuses before starting when settings.auth.selectedType is not oauth-personal (authenticate would clear the cached credentials) or when no cached credential exists (it would begin an interactive login). Prints one status line and nothing the CLI said. 4-minute timer, because google-auth-library renews only inside its 5-minute eager window (interval plus AccuracySec plus RandomizedDelaySec must stay under it); 60 s self-bound, 90 s unit bound, no stacking. NOT PROVEN against a live CLI."""
-test_refs = "TC-1122"
 status = "Drafted"
 
 [design.LLR-1052]
@@ -945,14 +924,14 @@ status = "Drafted"
 [design.LLR-1056]
 sr_refs = ["SR-067"]
 title = "Sign-in guidance printed by setup"
-detail = """Prints claude auth login --claudeai (never claude setup-token, whose token lacks user:profile), the account 2 command with CLAUDE_CONFIG_DIR, and the Gemini command with NO_BROWSER=true, for the sources named in AI_USAGE_SOURCES."""
+detail = """Prints claude auth login --claudeai (never claude setup-token, whose token lacks user:profile), and the account 2 command with CLAUDE_CONFIG_DIR, for the sources named in AI_USAGE_SOURCES."""
 test_refs = "TC-1119;TC-1129"
 status = "Drafted"
 
 [design.LLR-1057]
 sr_refs = ["SR-067"]
 title = "Knobs documented"
-detail = """Every AI_USAGE_* knob in .env.example except the feeder's plumbing appears in docs/config-reference.md with its default and meaning; the example AI_USAGE_SOURCES line is claude,claude2,codex,gemini,opencode while the absent-knob default stays codex,claude,opencode; the reload steps are recorded."""
+detail = """Every AI_USAGE_* knob in .env.example except the feeder's plumbing appears in docs/config-reference.md with its default and meaning; the example AI_USAGE_SOURCES line is claude,codex,antigravity,opencode while the absent-knob default stays codex,claude,opencode; the reload steps are recorded."""
 test_refs = "TC-1128"
 status = "Drafted"
 
@@ -1239,7 +1218,7 @@ status = "Drafted"
 [design.LLR-1106]
 sr_refs = ["SR-076"]
 title = "Whole-tree inventories"
-detail = """After extraction every path in the row's inventory must exist (Codex: bin/codex, bin/codex-code-mode-host, codex-package.json, codex-path/rg, codex-resources/bwrap, codex-resources/zsh/bin/zsh; Gemini: gemini.js with all of its sibling chunk files). For a .js entry the static relative imports (import "./x.js", import ... from "./x.js", export * from "./x.js", at line start) are followed recursively and each must resolve to a file in the tree; comments and strings that merely mention an import do not count. The real Gemini 0.63.0 bundle (491 entries) and the pinned Node 22.20.0 were extracted with this check on 2026-10-11 under WSL and ran their --version (as root through a stand-in for runuser, not as the service account)."""
+detail = """After extraction every path in the row's inventory must exist (Codex: bin/codex, bin/codex-code-mode-host, codex-package.json, codex-path/rg, codex-resources/bwrap, codex-resources/zsh/bin/zsh; a Node-run CLI: its .js entry with all of its sibling chunk files). For a .js entry the static relative imports (import "./x.js", import ... from "./x.js", export * from "./x.js", at line start) are followed recursively and each must resolve to a file in the tree; comments and strings that merely mention an import do not count. The real Gemini 0.63.0 bundle (491 entries; that row was deleted with the Gemini source) and the pinned Node 22.20.0 were extracted with this check on 2026-10-11 under WSL and ran their --version (as root through a stand-in for runuser, not as the service account)."""
 test_refs = "TC-1193;tests/test_provision_ai_clis.py"
 status = "Drafted"
 
@@ -1288,7 +1267,7 @@ status = "Drafted"
 [design.LLR-1113]
 sr_refs = ["SR-079"]
 title = "Effective service account through all of setup-ai-usage.sh"
-detail = """AI_CLI_USER when AI_CLI_ENABLED is true else AI_USAGE_USER_ACCOUNT, applied to the usage unit's User/Group drop-in, the Codex-home ownership, REFRESH_HOME, every refresher drop-in (claude, claude2, gemini ReadWritePaths) and the printed recipes; one log line names it; two differing names no longer refuse. Built by branch feat-ai-cli-integration; this row is written by the registry owner from the plan and its symbols are the plan's names."""
+detail = """AI_CLI_USER when AI_CLI_ENABLED is true else AI_USAGE_USER_ACCOUNT, applied to the usage unit's User/Group drop-in, the Codex-home ownership, REFRESH_HOME, every refresher drop-in (claude, claude2 ReadWritePaths) and the printed recipes; one log line names it; two differing names no longer refuse. Built by branch feat-ai-cli-integration; this row is written by the registry owner from the plan and its symbols are the plan's names."""
 test_refs = "TC-1205;TC-1208;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
@@ -1323,14 +1302,14 @@ status = "Drafted"
 [design.LLR-1118]
 sr_refs = ["SR-080"]
 title = "Credential-path mappings"
-detail = """claude <home>/.claude/.credentials.json; claude2 <home>/.claude-2/.credentials.json; gemini <home>/.gemini/oauth_creds.json; opencode <home>/.local/share/opencode/auth.json, with <home> the effective account's real home. Any other value is unsupported-path with the fix 'set <KNOB>=<default path>'; the word blank never appears because the feeder treats blank as unset. .env.example carries these defaults for every source it lists."""
+detail = """claude <home>/.claude/.credentials.json; claude2 <home>/.claude-2/.credentials.json; opencode <home>/.local/share/opencode/auth.json, with <home> the effective account's real home. Any other value is unsupported-path with the fix 'set <KNOB>=<default path>'; the word blank never appears because the feeder treats blank as unset. .env.example carries these defaults for every source it lists."""
 test_refs = "TC-1212;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
 [design.LLR-1119]
 sr_refs = ["SR-080"]
 title = "Login-state matrix and no secrets"
-detail = """Run as the account with test -r/-s, content never read: login owed, permissions wrong (owner, mode and the exact chown/chmod; no recipe), credential present (not verified), verified (the feeder's last cycle logged live). Gemini additionally requires security.auth.selectedType = oauth-personal: missing is 'auth type not selected', anything else 'wrong auth type <x>'. A canary credential never appears in output and the happy path says none of missing, not found or refus."""
+detail = """Run as the account with test -r/-s, content never read: login owed, permissions wrong (owner, mode and the exact chown/chmod; no recipe), credential present (not verified), verified (the feeder's last cycle logged live). A canary credential never appears in output and the happy path says none of missing, not found or refus."""
 test_refs = "TC-1213;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
@@ -4635,7 +4614,7 @@ status = "Drafted"
 [design.LLR-1803]
 sr_refs = ["SR-006"]
 title = "The resolver builds one image alone on request and refuses a build whose source stamp did not land"
-detail = """scripts/ensure-local-images.sh takes --only NAME (also --only=NAME), NAME one of naglight, finance-auditor, filebackup and gunmaster3-relay; --only-filebackup is the older spelling of --only filebackup. Any other name, or --only with none, exits 2 before docker is called. With --only, ensure_image skips every other ref, the Sure and caddy-cloudflare builds are skipped, and the run ends once that image is resolved; --only gunmaster3-relay builds the relay whatever GAME_RELAY_ENABLED says, because naming it is the request. After a sibling build, verify_stamp reads homehub.source.revision back from the built image with docker image inspect --format and fails, naming the label and the ref, when it is empty, <no value>, unknown or unknown+dirty; otherwise it logs the first 12 characters of the commit and any +dirty. The public-image arm logs that the image will carry NO source stamp before it pulls. vmtest/export-images.sh still only warns on an unstamped image (WI-068 leaves that policy to the Owner). The usage header, the stack, tracker, vmtest and remote-management READMEs, the compose comment, stack/.env.example, the export and sim script headers and the deprecated tracker Dockerfile give the stamped command, not a plain docker build."""
+detail = """scripts/ensure-local-images.sh takes --only NAME (also --only=NAME), NAME one of naglight, finance-auditor, filebackup and gunmaster3-relay; --only-filebackup is the older spelling of --only filebackup. Any other name, or --only with none, exits 2 before docker is called. With --only, ensure_image skips every other ref, the Sure and caddy-cloudflare builds are skipped, and the run ends once that image is resolved; --only gunmaster3-relay builds the relay whatever GAME_RELAY_ENABLED says, because naming it is the request. After a sibling build, verify_stamp reads homehub.source.revision back from the built image with docker image inspect --format and fails, naming the label and the ref, when it is empty, <no value>, unknown or unknown+dirty; otherwise it logs the first 12 characters of the commit and any +dirty. The public-image arm logs that the image will carry NO source stamp before it pulls. vmtest/export-images.sh still only warns on an unstamped image (that policy is left to the Owner). The usage header, the stack, tracker, vmtest and remote-management READMEs, the compose comment, stack/.env.example, the export and sim script headers and the deprecated tracker Dockerfile give the stamped command, not a plain docker build."""
 test_refs = "TC-2313, TC-2314, TC-2315"
 status = "Drafted"
 
@@ -4651,4 +4630,11 @@ sr_refs = ["SR-198"]
 title = "The AI CLI service starts each tool with a fixed minimal environment"
 detail = """ai_cli_service.run_session builds the child's environment from CHILD_ENV_PASSTHROUGH (HOME, USER, LOGNAME, SHELL, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR) where set, then PATH, then the session's own overrides; nothing else of the service's environment reaches the tool."""
 test_refs = "TC-2319"
+status = "Drafted"
+
+[design.LLR-1806]
+sr_refs = ["SR-067"]
+title = "The retired Gemini source: refused by name, its keeper removed, its CLI row gone"
+detail = """ai_usage_feeder.py holds no Gemini reader, gauge or AI_USAGE_GEMINI_* knob; RETIRED_SOURCES maps `gemini` to its reason, and enabled_sources raises SystemExit("REFUSED: AI_USAGE_SOURCES names retired source(s): gemini (retired ... the `antigravity` source)") before the unknown-name check, so an unknown name is still reported as unknown. setup-ai-usage.sh refuses the same line (exit 2, nothing installed or enabled) right after its feed-URL check, and on every other run disables homehub-gemini-refresh.timer and removes homehub-gemini-refresh.{service,timer} and homehub-gemini-refresh.service.d from the unit directory whatever AI_USAGE_SOURCES says; the account's ~/.gemini is left alone (Antigravity keeps its sign-in there). gemini_auth_refresh.py and its unit and timer are deleted; ai-clis.manifest.tsv has no gemini or node row; wrapper.template has no #gemini# line; install-updater-controls.sh has no --gemini option (an existing /etc/gemini-cli/settings.json is left inert); gauge_login.py and ai-cli-status.sh list no gemini source. The provisioner's generic runtime-row machinery (kind nodetar, required-by:<key>, @NODE@) is kept and is exercised by a fictional Node-run lab row."""
+test_refs = "TC-2321;TC-2322"
 status = "Drafted"

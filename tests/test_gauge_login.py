@@ -53,14 +53,13 @@ class Sandbox(object):
         self.env_file.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
         self.feeder_log = tmp_path / "feeder.log"
         self.weight_log = tmp_path / "weight.log"
-        self.gemini_log = tmp_path / "gemini.log"
-        for f in (self.feeder_log, self.weight_log, self.gemini_log):
+        for f in (self.feeder_log, self.weight_log):
             f.write_text("", encoding="utf-8")
         self.environ = {
             "GAUGE_LOGIN_ENV_FILE": str(self.env_file), "GAUGE_LOGIN_ACCOUNT": "alice",
             "GAUGE_LOGIN_HOME": self.home.as_posix(), "GAUGE_LOGIN_RUNAS": "",
             "GAUGE_LOGIN_NOW": str(NOW), "GAUGE_LOGIN_FEEDER_LOG": str(self.feeder_log),
-            "GAUGE_LOGIN_WEIGHT_LOG": str(self.weight_log), "GAUGE_LOGIN_GEMINI_LOG": str(self.gemini_log),
+            "GAUGE_LOGIN_WEIGHT_LOG": str(self.weight_log),
             "GAUGE_LOGIN_CODEX_HOME": self.codex_home.as_posix(),
             "GAUGE_LOGIN_SYSTEMCTL": "no-such-systemctl-for-the-tests",
             "GAUGE_LOGIN_VERIFY_SECONDS": verify_seconds, "GAUGE_LOGIN_POLL_SECONDS": "0",
@@ -124,7 +123,7 @@ class Sandbox(object):
         self.weight_log.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
-USAGE = ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=claude,claude2,codex,gemini,opencode"]
+USAGE = ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=claude,claude2,codex,opencode"]
 
 
 def live(*keys):
@@ -179,7 +178,7 @@ def test_unavailable_without_an_auth_line_is_not_a_dead_login(tmp_path):
     assert row_of(sb.ctx(), "claude")["state"] == "unavailable"
 
 
-@pytest.mark.parametrize("source", ["claude", "claude2", "codex", "antigravity", "gemini", "opencode"])
+@pytest.mark.parametrize("source", ["claude", "claude2", "codex", "antigravity", "opencode"])
 def test_every_usage_sources_authentication_line_is_recognised(source):
     run = gl.parse_invocations(json.dumps({"MESSAGE": auth_failed(source), "_SYSTEMD_INVOCATION_ID": "x",
                                            "__REALTIME_TIMESTAMP": "1"}), gl.USAGE_LINE, gl.CYCLE_END)
@@ -205,7 +204,7 @@ def test_the_no_usable_key_and_real_feeder_failure_lines_are_recognised(tmp_path
 def test_owed_when_there_is_no_usable_credential(tmp_path):
     sb = Sandbox(tmp_path, USAGE)
     ctx = sb.ctx()
-    for name in ("claude", "claude2", "codex", "gemini", "opencode"):
+    for name in ("claude", "claude2", "codex", "opencode"):
         assert row_of(ctx, name)["state"] == "owed", name
     sb.write(".claude/.credentials.json", "")                 # an empty file is not a sign-in
     assert row_of(sb.ctx(), "claude")["state"] == "owed"
@@ -215,7 +214,6 @@ def test_off_when_not_configured(tmp_path):
     sb = Sandbox(tmp_path, ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=codex,claude,opencode"])
     ctx = sb.ctx()
     assert row_of(ctx, "claude2")["state"] == "off"
-    assert row_of(ctx, "gemini")["state"] == "off"
     assert row_of(ctx, "google-health")["state"] == "off"      # WEIGHT_ENABLED unset
     assert row_of(ctx, "myair")["state"] == "off"
     off_entirely = Sandbox(tmp_path / "b", ["AI_USAGE_ENABLED=false", "AI_USAGE_SOURCES=claude"])
@@ -490,7 +488,6 @@ def test_the_cli_logins_run_as_the_account_from_its_home_with_the_units_environm
     assert "CLAUDE_CONFIG_DIR=%s/.claude-2" % sb.home.as_posix() in gl.cli_login_argv(ctx, "claude2")
     codex = gl.cli_login_argv(ctx, "codex")
     assert "CODEX_HOME=" + sb.codex_home.as_posix() in codex and codex[-1].endswith("codex login --device-auth")
-    assert "NO_BROWSER=true" in gl.cli_login_argv(ctx, "gemini")
 
 
 def test_claude2_signin_that_changes_account_1_is_reported_loudly(tmp_path, monkeypatch, capsys):
@@ -673,7 +670,7 @@ def _menu_box(tmp_path):
                       "extra": [auth_failed("codex")]})
     sb.codex_home.mkdir(parents=True)
     (sb.codex_home / "auth.json").write_text("{}", encoding="utf-8")       # codex: DEAD
-    return sb                                                  # claude2, gemini, opencode: owed
+    return sb                                                  # claude2, opencode: owed
 
 
 def test_the_menu_asks_only_about_dead_and_due_soon_and_lists_the_rest(tmp_path, monkeypatch, capsys):
@@ -684,8 +681,8 @@ def test_the_menu_asks_only_about_dead_and_due_soon_and_lists_the_rest(tmp_path,
     out = capsys.readouterr().out
     prompts = [p for p in asked if "now (" in p]
     assert [p.split()[2] for p in prompts] == ["claude", "codex"], asked      # DUE SOON, DEAD
-    assert not any("claude2" in p or "gemini" in p or "opencode" in p for p in prompts)
-    assert "Not asked about (owed or unavailable): claude2, gemini, opencode" in out
+    assert not any("claude2" in p or "opencode" in p for p in prompts)
+    assert "Not asked about (owed or unavailable): claude2, opencode" in out
     assert "login <source>" in out
 
 
@@ -779,7 +776,6 @@ def test_carries_no_usable_key_is_an_auth_failure_only_for_claude():
         assert gl.auth_source("ai-usage: %s: credential /h/.credentials.json carries no usable key" % source) == source
     # opencode: a renamed schema produced these words from a perfectly good key.
     assert gl.auth_source("ai-usage: opencode: credential /h/auth.json carries no usable key") is None
-    assert gl.auth_source("ai-usage: gemini: credential /h/oauth_creds.json carries no usable key") is None
     assert gl.auth_source(auth_failed("opencode")) == "opencode"               # the real auth line still counts
 
 
@@ -955,7 +951,7 @@ def test_antigravity_is_a_usage_source_with_four_gauges_and_no_knob_tc2245(tmp_p
     assert ctx.cred_path("antigravity") == sb.home.as_posix() + "/" + AG_CRED
     row = row_of(ctx, "antigravity")
     assert row["state"] == "owed" and AG_CRED in row["detail"]
-    # off when the source is not listed (Owner ruling D5: gemini and claude2 read `off`)
+    # off when the source is not listed, as claude2 is
     assert row_of(Sandbox(tmp_path / "off", USAGE).ctx(), "antigravity")["state"] == "off"
 
 
@@ -1115,5 +1111,6 @@ def test_agy_is_an_alias_and_status_lists_antigravity_in_order_tc2245(tmp_path):
     sb = Sandbox(tmp_path, AG)
     data = json.loads(run_cli(sb, "status", "--json").stdout)
     assert [r["source"] for r in data] == gl.ORDER
-    assert gl.ORDER.index("codex") < gl.ORDER.index("antigravity") < gl.ORDER.index("gemini")
+    assert gl.ORDER.index("codex") < gl.ORDER.index("antigravity")
+    assert "gemini" not in gl.ORDER and "gemini" not in gl.KIND    # deleted, HomeHub WI-214
     assert next(r for r in data if r["source"] == "antigravity")["state"] == "owed"

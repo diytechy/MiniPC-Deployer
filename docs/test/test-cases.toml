@@ -2064,37 +2064,7 @@ level = "Integration"
 method = """Run tests/test_ai_usage_sources_and_auth.py setup cases: the real setup-ai-usage.sh against stubbed id/getent/install/systemctl."""
 tier = "Smoke"
 parameters = "box={fresh;legacy;source-dropped}"
-expected = """Account 1's drop-in keeps the old two paths; the legacy pair is retired before the @claude timer is enabled; account 2 gets only its own directory; claude2 and gemini units appear and disappear with AI_USAGE_SOURCES; a second run changes nothing."""
-automated = "Yes"
-status = "Drafted"
-
-[test.TC-1120]
-verifies = ["SR-067", "LLR-1049"]
-level = "Unit"
-method = "Run tests/test_ai_usage_sources_and_auth.py Gemini parser cases under pytest."
-tier = "Smoke"
-parameters = "bucket={min;filtered;missing-model;bad-fraction;bad-window;weekly}"
-expected = """The lowest remaining fraction is posted inverted as daily with a label naming the models; every malformed case refuses the whole reading."""
-automated = "Yes"
-status = "Drafted"
-
-[test.TC-1121]
-verifies = ["SR-067", "LLR-1050"]
-level = "Unit"
-method = "Run tests/test_ai_usage_sources_and_auth.py Gemini reader cases under pytest."
-tier = "Smoke"
-parameters = "token={valid;expired;absent-expiry}"
-expected = """Exactly loadCodeAssist then retrieveUserQuota with the CLI's bearer; the credential file is unchanged and no refresh token is sent; an expired token makes no request; a missing currentTier is refused and never onboarded; the code contains no Google token endpoint."""
-automated = "Yes"
-status = "Drafted"
-
-[test.TC-1122]
-verifies = ["SR-067", "LLR-1051"]
-level = "Unit"
-method = "Run tests/test_ai_usage_sources_and_auth.py Gemini keeper cases against a fake ACP CLI."
-tier = "Smoke"
-parameters = "cli={ok;refuse;silent;missing}"
-expected = """initialize then authenticate and no prompt; refuses without oauth-personal or without a credential; prints nothing the CLI said; recognises the CLI's interactive sign-in prompt as a dead login (exit 4); gives up on a silent CLI."""
+expected = """Account 1's drop-in keeps the old two paths; the legacy pair is retired before the @claude timer is enabled; account 2 gets only its own directory; claude2 units appear and disappear with AI_USAGE_SOURCES; a second run changes nothing."""
 automated = "Yes"
 status = "Drafted"
 
@@ -2139,11 +2109,11 @@ automated = "Yes"
 status = "Drafted"
 
 [test.TC-1127]
-verifies = ["SR-067", "LLR-1050"]
+verifies = ["SR-067", "LLR-1047"]
 level = "Integration"
-method = """Run tests/test_ai_usage_sources_and_auth.py whole-cycle case with claude2 and gemini credentials in a throwaway HOME."""
+method = """Run tests/test_ai_usage_sources_and_auth.py whole-cycle case with claude2 credentials in a throwaway HOME."""
 tier = "Smoke"
-parameters = "source={claude2;gemini}"
+parameters = "source={claude2}"
 expected = "No byte under the throwaway HOME changes and the only file written is the state file."
 automated = "Yes"
 status = "Drafted"
@@ -2164,7 +2134,7 @@ level = "Unit"
 method = "Run tests/test_ai_usage_sources_and_auth.py setup guidance cases under pytest."
 tier = "Smoke"
 parameters = "command={claude auth login;setup-token}"
-expected = """setup-ai-usage.sh never suggests claude setup-token and prints the account 2 and Gemini sign-in commands when those sources are named."""
+expected = """setup-ai-usage.sh never suggests claude setup-token and prints the account 2 sign-in command when that source is named."""
 automated = "Yes"
 status = "Drafted"
 
@@ -2703,18 +2673,18 @@ verifies = ["SR-076", "LLR-1104", "LLR-1106"]
 level = "Unit"
 method = """Run tests/test_provision_ai_clis.py manifest and identity cases under pytest (under WSL): the shipped manifest parsed against the feeder's SOURCE_READERS, plus fixtures through the real script for the identity string, Node never linked, a changed Node pin, a changed WRAPPER_REV and an untrusted directory at an identity path."""
 tier = "Full"
-parameters = """row={claude,codex,opencode,gemini,node,agy}; identity-input={version,hash,wrapper revision,node pin}; final-dir={absent,untrusted}"""
-expected = """Every row has fourteen fields, a version equal to its URL's token and matching its regex, https only, and each source:<name> is a feeder reader; Codex and Gemini are whole-tree with the stated inventories; the identity is <version>-<sha12>-w1 (+ -d<node>); a new Node pin or wrapper revision installs fresh beside the old directory and relinks; an untrusted directory is replaced, never reused; no node link exists in the bin directory and no wrapper mentions /opt/node."""
+parameters = """row={claude,codex,opencode,agy}; lab-row={nodecli,node}; identity-input={version,hash,wrapper revision,node pin}; final-dir={absent,untrusted}"""
+expected = """Every row has fourteen fields, a version equal to its URL's token and matching its regex, https only, and each source:<name> is a feeder reader; Codex is whole-tree with the stated inventory, as is the lab's Node-run CLI; the identity is <version>-<sha12>-w1 (+ -d<node>); a new Node pin or wrapper revision installs fresh beside the old directory and relinks; an untrusted directory is replaced, never reused; no node link exists in the bin directory and no wrapper mentions /opt/node."""
 automated = "Yes"
 status = "Drafted"
 
 [test.TC-1194]
 verifies = ["SR-077", "LLR-1112"]
 level = "Unit"
-method = """Run the no-op cases in tests/test_provision_ai_clis.py: snapshot inode, mtime, size and mode of the prefix, state, bin, temp and unit trees, re-run, compare; and a pending Gemini beside completed CLIs."""
+method = """Run the no-op cases in tests/test_provision_ai_clis.py: snapshot inode, mtime, size and mode of the prefix, state, bin, temp and unit trees, re-run, compare; and a pending Node-run CLI (the lab's nodecli) beside completed CLIs."""
 tier = "Full"
-parameters = "state={converged,gemini pending}; observe={snapshot,curl log}"
-expected = """The converged re-run makes zero curl calls and the snapshot is identical, state.json included; with Gemini failing, the next run requests only the Gemini URL."""
+parameters = "state={converged,nodecli pending}; observe={snapshot,curl log}"
+expected = """The converged re-run makes zero curl calls and the snapshot is identical, state.json included; with the Node-run CLI failing, the next run requests only its URL."""
 automated = "Yes"
 status = "Drafted"
 
@@ -2814,7 +2784,7 @@ level = "Unit"
 method = """Run the account and enabled-set cases in tests/test_provision_ai_clis.py reading the account the fake runuser was asked for."""
 tier = "Full"
 parameters = """consumers={cli only alice,usage only bob,both differing,defaults}; account={hub,root,invalid}; openai-route={none,catalogued,enabled}; registry={shipped,custom}; manifest={malformed,http}"""
-expected = """The consumer check runs as AI_CLI_USER when the CLI service is enabled and otherwise as AI_USAGE_USER_ACCOUNT, default homehub-ai; hub, root and invalid names are exit 2; a CLI-only deployment installs only Claude unless an enabled route in the (possibly custom) registry is OPENAI-family, in which case Codex too; a usage-only deployment installs only the listed sources and no Node unless Gemini is listed; a malformed or http manifest is exit 2."""
+expected = """The consumer check runs as AI_CLI_USER when the CLI service is enabled and otherwise as AI_USAGE_USER_ACCOUNT, default homehub-ai; hub, root and invalid names are exit 2; a CLI-only deployment installs only Claude unless an enabled route in the (possibly custom) registry is OPENAI-family, in which case Codex too; a usage-only deployment installs only the listed sources and no Node unless a CLI that requires it is listed; a malformed or http manifest is exit 2."""
 automated = "Yes"
 status = "Drafted"
 
@@ -2843,7 +2813,7 @@ verifies = ["SR-079", "LLR-1115"]
 level = "Integration"
 method = "Run tests/test_ai_cli_integration.py Codex-home cases against the real unit file."
 tier = "Full"
-parameters = "sources={claude,gemini; codex,claude}"
+parameters = "sources={claude,claude2; codex,claude}"
 expected = """A fresh usage install with no codex source creates the path read from the unit's ReadWritePaths, empty, mode 0700, owned by the effective account."""
 automated = "Yes"
 status = "Drafted"
@@ -2873,7 +2843,7 @@ verifies = ["SR-079", "LLR-1117"]
 level = "Unit"
 method = "Run tests/test_ai_cli_integration.py updater-file cases."
 tier = "Full"
-parameters = "file={claude managed-settings,gemini settings}"
+parameters = "file={claude managed-settings}"
 expected = "Each file parses and carries exactly the stated keys."
 automated = "Yes"
 status = "Drafted"
@@ -2893,7 +2863,7 @@ verifies = ["SR-080", "LLR-1118"]
 level = "Integration"
 method = """Run tests/test_ai_cli_integration.py credential-path cases, including the feeder integration that resolves each knob from the default values."""
 tier = "Full"
-parameters = "knob={claude,claude2,gemini,opencode}; value={default,other}"
+parameters = "knob={claude,claude2,opencode}; value={default,other}"
 expected = """Each default is accepted and resolves in the feeder; each other value is unsupported-path naming the exact default path and never the word blank."""
 automated = "Yes"
 status = "Drafted"
@@ -2903,7 +2873,7 @@ verifies = ["SR-080", "LLR-1119"]
 level = "Integration"
 method = "Run tests/test_ai_cli_integration.py login-matrix cases with a canary credential."
 tier = "Full"
-parameters = """login={absent,root-owned 0600,present,verified}; gemini-auth={unset,gemini-api-key,oauth-personal}"""
+parameters = """login={absent,root-owned 0600,present,verified}"""
 expected = """Each state yields exactly its message; root-owned 0600 is permissions wrong with no recipe; the canary never appears; the happy path has none of missing, not found or refus."""
 automated = "Yes"
 status = "Drafted"
@@ -9556,5 +9526,25 @@ method = "Inspect the four setup scripts, firstboot.sh and stack/unit-env/ (test
 tier = "Smoke"
 parameters = """script={setup-ai-cli.sh;setup-ai-usage.sh;setup-sleep.sh;setup-weight.sh;firstboot.sh}"""
 expected = """Each setup script runs the renderer for its unit before daemon-reload; firstboot renders every unit before it enables devpc-wake and installs homehub-unit-env.path, whose PathChanged is the stack .env and whose unit runs the renderer."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2321]
+verifies = ["SR-067", "LLR-1806"]
+level = "Unit"
+method = """Load ai_usage_feeder.py by path and call enabled_sources; inspect SOURCE_READERS, GAUGE_SPECS, the feeder and .env.example text, the stack/ai-usage files, ai-clis.manifest.tsv, wrapper.template and install-updater-controls.sh (tests/test_gemini_source_retired.py)."""
+tier = "Smoke"
+parameters = """sources={gemini;claude,gemini,opencode; codex , gemini ;claude,geminy;claude,codex,antigravity,opencode}"""
+expected = """Every line naming gemini raises SystemExit with REFUSED, gemini, retired and antigravity in the message; claude,geminy is refused as unknown; no gemini reader, gauge, ai-usage-gemini-daily id or AI_USAGE_GEMINI_ knob is left; the antigravity reader and its four gauge keys remain; the keeper files, the gemini and node manifest rows, the #gemini# template lines and the --gemini option are gone."""
+automated = "Yes"
+status = "Drafted"
+
+[test.TC-2322]
+verifies = ["SR-067", "LLR-1806"]
+level = "Integration"
+method = """Run the real setup-ai-usage.sh against the stubbed system commands of tests/test_ai_usage_sources_and_auth.py (tests/test_gemini_source_retired.py)."""
+tier = "Smoke"
+parameters = """sources={claude,codex,gemini,opencode;claude,codex,antigravity,opencode;claude,codex,opencode}; box={fresh;old-gemini-keeper}"""
+expected = """A line naming gemini exits 2 with REFUSED, gemini and retired in the output and enables nothing; with antigravity no Gemini keeper file or drop-in is installed and homehub-antigravity-usage.timer is enabled; on a box holding the old keeper's unit, timer and drop-in, a run without gemini removes all three and calls disable --now homehub-gemini-refresh.timer."""
 automated = "Yes"
 status = "Drafted"

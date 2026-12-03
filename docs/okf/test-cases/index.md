@@ -132,14 +132,11 @@ resource: "generated"
 | [TC-1117](TC-1117.md) | Run tests/test_sure_backup.py mock-Docker case daemon-failed under pytest. |
 | [TC-1118](TC-1118.md) | Run tests/test_ai_usage_sources_and_auth.py claude2 cases under pytest. |
 | [TC-1119](TC-1119.md) | Run tests/test_ai_usage_sources_and_auth.py setup cases: the real setup-ai-usage.sh again… |
-| [TC-1120](TC-1120.md) | Run tests/test_ai_usage_sources_and_auth.py Gemini parser cases under pytest. |
-| [TC-1121](TC-1121.md) | Run tests/test_ai_usage_sources_and_auth.py Gemini reader cases under pytest. |
-| [TC-1122](TC-1122.md) | Run tests/test_ai_usage_sources_and_auth.py Gemini keeper cases against a fake ACP CLI. |
 | [TC-1123](TC-1123.md) | Run tests/test_ai_usage_sources_and_auth.py Codex error cases with a fake app-server chil… |
 | [TC-1124](TC-1124.md) | Run tests/test_ai_usage_sources_and_auth.py classification cases under pytest. |
 | [TC-1125](TC-1125.md) | Run tests/test_ai_usage_sources_and_auth.py history cases under pytest. |
 | [TC-1126](TC-1126.md) | Run tests/test_ai_usage_sources_and_auth.py marker cases under pytest. |
-| [TC-1127](TC-1127.md) | Run tests/test_ai_usage_sources_and_auth.py whole-cycle case with claude2 and gemini cred… |
+| [TC-1127](TC-1127.md) | Run tests/test_ai_usage_sources_and_auth.py whole-cycle case with claude2 credentials in … |
 | [TC-1128](TC-1128.md) | Run tests/test_ai_usage_sources_and_auth.py documentation cases under pytest. |
 | [TC-1129](TC-1129.md) | Run tests/test_ai_usage_sources_and_auth.py setup guidance cases under pytest. |
 | [TC-1136](TC-1136.md) | Run tests/test_weight_auth_expiry.py classification cases under pytest against a loopback… |
@@ -881,6 +878,8 @@ resource: "generated"
 | [TC-2318](TC-2318.md) | Run stack/unit-env/render-unit-env.py against a fixture stack .env with fake secrets into… |
 | [TC-2319](TC-2319.md) | Call ai_cli_service.run_session with a child that prints its environment, with fake feed … |
 | [TC-2320](TC-2320.md) | Inspect the four setup scripts, firstboot.sh and stack/unit-env/ (tests/test_unit_env.py). |
+| [TC-2321](TC-2321.md) | Load ai_usage_feeder.py by path and call enabled_sources; inspect SOURCE_READERS, GAUGE_S… |
+| [TC-2322](TC-2322.md) | Run the real setup-ai-usage.sh against the stubbed system commands of tests/test_ai_usage… |
 | [TC-901](TC-901.md) | Run tests/test_wall_sensor_models.py under pytest; bash -n stack/autoinstall/wall/wall-fi… |
 | [TC-910](TC-910.md) | Run tests/test_wall_local_capabilities.py under pytest with a fake evdev module. |
 | [TC-911](TC-911.md) | Run tests/test_wall_local_capabilities.py under pytest against a fake sysfs backlight tre… |

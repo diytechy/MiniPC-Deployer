@@ -16,8 +16,7 @@
 # LOGIN STATES, each credential checked AS THE ACCOUNT (runuser -u ACCT --
 # test -r / -s); the file's CONTENT is never read:
 #   login owed | permissions wrong | credential present (not verified) | verified
-#   plus unsupported-path (the knob differs from where sign-in writes it) and,
-#   for gemini, `auth type not selected` / `wrong auth type <x>`.
+#   plus unsupported-path (the knob differs from where sign-in writes it).
 #
 # Always exits 0: a diagnostic must not be able to fail the thing it reports on.
 #
@@ -110,12 +109,11 @@ def as_account(*cmd):
 # --- what the box is configured to need --------------------------------------
 
 USAGE_CLI = {"claude": "claude", "claude2": "claude", "codex": "codex",
-             "gemini": "gemini", "opencode": "opencode", "antigravity": "agy"}
+             "opencode": "opencode", "antigravity": "agy"}
 # (source, knob, supported path under HOME)
 USAGE_KNOBS = {
     "claude": ("AI_USAGE_CLAUDE_CREDENTIALS", HOME + "/.claude/.credentials.json"),
     "claude2": ("AI_USAGE_CLAUDE2_CREDENTIALS", HOME + "/.claude-2/.credentials.json"),
-    "gemini": ("AI_USAGE_GEMINI_CREDENTIALS", HOME + "/.gemini/oauth_creds.json"),
     "opencode": ("AI_USAGE_OPENCODE_AUTH", HOME + "/.local/share/opencode/auth.json"),
 }
 # Antigravity has NO knob: agy decides where its login lives (a file, on a box
@@ -407,24 +405,11 @@ def recipe(check, reason):
         return base + "/usr/local/bin/codex login --device-auth"
     if kind == "opencode":
         return base + "sh -c 'cd ~ && /usr/local/bin/opencode auth login'"
-    if kind == "gemini":
-        return (base + "NO_BROWSER=true sh -c 'cd ~ && /usr/local/bin/gemini'")
     if kind == "antigravity":
         # gauge_login.py login antigravity is the guided form of the same run.
         return (base + "AGY_CLI_DISABLE_AUTO_UPDATE=true AGY_CLI_HIDE_ACCOUNT_INFO=true "
                 + "sh -c 'cd %s 2>/dev/null || cd ~; exec /usr/local/bin/agy'" % ANTIGRAVITY_STATE_DIR)
     return None
-
-
-def gemini_auth_type():
-    rc, out = as_account("cat", HOME + "/.gemini/settings.json")
-    if rc != 0:
-        return None
-    try:
-        data = json.loads(out)
-        return data["security"]["auth"]["selectedType"]
-    except (ValueError, KeyError, TypeError):
-        return None
 
 
 results = []      # (label, state, detail lines, owed?)
@@ -456,16 +441,6 @@ for c in checks:
         # Readable but empty: the login never completed.
         results.append((label, "login owed", [recipe(c, "owed")], True))
         continue
-    if c["kind"] == "gemini":
-        selected = gemini_auth_type()
-        if selected is None:
-            results.append((label, "auth type not selected",
-                            ['sign in with "Login with Google"', recipe(c, "type")], True))
-            continue
-        if selected != "oauth-personal":
-            results.append((label, "wrong auth type %s" % selected,
-                            ['sign in with "Login with Google"', recipe(c, "type")], True))
-            continue
     if c["source"] and c["source"] in POST_FAILING:
         results.append((label, "credentials OK, posting failing",
                         ["the feeder reads this login fine but its POST to the tracker failed "

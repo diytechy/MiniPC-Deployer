@@ -1,5 +1,8 @@
-"""TC-1118..TC-1129 — the AI-usage feeder's second account, Gemini, the Codex
-error message, and the expired-login rule (plan R2 / G2, AI half).
+"""TC-1118..TC-1129 — the AI-usage feeder's second account, the Codex error
+message, and the expired-login rule (plan R2 / G2, AI half). The Gemini reader
+and its token keeper, tested here until 2026-12-03, were deleted with that
+source (HomeHub WI-214); tests/test_gemini_source_retired.py covers the
+refusal and the clean-up.
 
 Everything here goes through the module's PUBLIC seams (`run_cycle` with injected
 readers, `read_*` with `http_json` replaced, the shipped unit files and the real
@@ -8,10 +11,7 @@ matter are made against the OTHER side of each contract:
 
   * the wire body NagLight receives, not the dict the reader built;
   * the state file on disk, re-read by a fresh `load_state`;
-  * the panel's own provider regex, quoted from `js/views/gauges.js`;
-  * Gemini CLI's `BucketInfo` / `LoadCodeAssistResponse` shapes, quoted from
-    gemini-cli `types.ts` (HEAD 9b6e026) -- the only evidence there is, because
-    no live call was possible.
+  * the panel's own provider regex, quoted from `js/views/gauges.js`.
 
 Verifies: TC-1118..TC-1129 (SR-067, SR-068, SR-069; LLR-1047..LLR-1057)
 """
@@ -37,11 +37,6 @@ _spec = importlib.util.spec_from_file_location("ai_usage_feeder_sources", AI_DIR
 feeder = importlib.util.module_from_spec(_spec)
 sys.modules["ai_usage_feeder_sources"] = feeder
 _spec.loader.exec_module(feeder)
-
-_kspec = importlib.util.spec_from_file_location("gemini_auth_refresh", AI_DIR / "gemini_auth_refresh.py")
-keeper = importlib.util.module_from_spec(_kspec)
-sys.modules["gemini_auth_refresh"] = keeper
-_kspec.loader.exec_module(keeper)
 
 # 2026-09-09 08:53 UTC: an instant at which every window in the fixtures below
 # is open (the same instant tests/test_ai_usage_feeder.py derives).
@@ -131,7 +126,7 @@ def test_claude2_gauges_group_under_their_own_provider_not_claude_sr067():
     # a reset, so each needs a ring of its own rather than a band inside one.
     # (Three until 2026-11-23, when Google folded Argon into the Gemini pool.)
     assert providers == {"codex": {"codex"}, "claude": {"claude"},
-                         "claude2": {"claude2"}, "gemini": {"gemini"},
+                         "claude2": {"claude2"},
                          "opencode": {"opencode"},
                          "antigravity": {"antigravity", "antigravity3p"}}
     owners = [p for ps in providers.values() for p in ps]
@@ -341,8 +336,7 @@ def test_setup_installs_account_one_exactly_as_the_old_unit_did_sr067(tmp_path):
     assert "enable --now homehub-claude-refresh@claude.timer" in calls
     # Nothing opt-in leaks onto a box that did not ask for it.
     assert not (units / "homehub-claude-refresh@claude2.service.d").exists()
-    assert not (units / "homehub-gemini-refresh.timer").exists()
-    assert not [c for c in calls if c.startswith("enable") and ("claude2" in c or "gemini" in c)]
+    assert not [c for c in calls if c.startswith("enable") and "claude2" in c]
 
 
 def test_setup_migrates_the_old_unit_and_never_has_both_timers_enabled_sr067(tmp_path):
@@ -417,9 +411,8 @@ def test_setup_gives_account_two_only_its_own_directory_sr067(tmp_path):
     # prints a sign-in recipe only for a login that is actually owed).
     knobs = {"AI_USAGE_CLAUDE_CREDENTIALS": "/home/homehub-ai/.claude/.credentials.json",
              "AI_USAGE_CLAUDE2_CREDENTIALS": "/home/homehub-ai/.claude-2/.credentials.json",
-             "AI_USAGE_GEMINI_CREDENTIALS": "/home/homehub-ai/.gemini/oauth_creds.json",
              "AI_USAGE_OPENCODE_AUTH": "/home/homehub-ai/.local/share/opencode/auth.json"}
-    done, units, calls = run_setup(tmp_path, "claude,claude2,codex,gemini,opencode",
+    done, units, calls = run_setup(tmp_path, "claude,claude2,codex,opencode",
                                    extra_env=dict(knobs, AI_USAGE_USER_ACCOUNT="homehub-ai",
                                                   # Git Bash would rewrite these POSIX paths for the status step's python
                                                   MSYS2_ENV_CONV_EXCL=";".join(knobs),
@@ -436,23 +429,17 @@ def test_setup_gives_account_two_only_its_own_directory_sr067(tmp_path):
     one = (units / "homehub-claude-refresh@claude.service.d" / "10-account.conf").read_text(encoding="utf-8")
     assert ".claude-2" not in one, "account 1's instance must not be able to write account 2's"
     assert "enable --now homehub-claude-refresh@claude2.timer" in calls
-    assert "enable --now homehub-gemini-refresh.timer" in calls
-    gem = (units / "homehub-gemini-refresh.service.d" / "10-account.conf").read_text(encoding="utf-8")
-    assert "ReadWritePaths=-/home/homehub-ai/.gemini" in gem
     # The operator is told the right sign-in command for every source.
     assert "claude auth login" in done.stdout
     assert "CLAUDE_CONFIG_DIR=/home/homehub-ai/.claude-2" in done.stdout
-    assert "NO_BROWSER=true" in done.stdout and "gemini" in done.stdout
 
 
 def test_dropping_a_source_removes_its_keeper_sr067(tmp_path):
-    run_setup(tmp_path, "claude,claude2,codex,gemini,opencode")
+    run_setup(tmp_path, "claude,claude2,codex,opencode")
     done, units, calls = run_setup(tmp_path, "claude,codex,opencode")
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (units / "homehub-claude-refresh@claude2.service.d").exists()
-    assert not (units / "homehub-gemini-refresh.timer").exists()
     assert "disable --now homehub-claude-refresh@claude2.timer" in calls
-    assert "disable --now homehub-gemini-refresh.timer" in calls
 
 
 def test_setup_no_longer_tells_the_operator_to_run_setup_token_sr067():
@@ -479,267 +466,8 @@ def test_setup_script_parses_sr067():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# TC-1120 — the Gemini quota parser (LLR-1049)
+# http_json's POST path (kept: the Gemini reader that used it is deleted)
 # ═══════════════════════════════════════════════════════════════════════════
-#
-# The fixture shape is gemini-cli types.ts `RetrieveUserQuotaResponse`:
-#   buckets?: [{remainingAmount?: string, remainingFraction?: number,
-#               resetTime?: string, tokenType?: string, modelId?: string}]
-
-def bucket(model, fraction, reset_in=5 * 3600, **extra):
-    out = {"modelId": model, "remainingFraction": fraction,
-           "resetTime": feeder.rfc3339_utc(NOW + reset_in), "tokenType": "REQUESTS"}
-    out.update(extra)
-    return out
-
-
-def quota(*buckets):
-    return {"buckets": list(buckets)}
-
-
-def test_gemini_reports_the_most_consumed_bucket_inverted_from_remaining_sr067():
-    out = feeder.parse_gemini_quota(quota(
-        bucket("gemini-2.5-pro", 0.60), bucket("gemini-2.5-flash", 0.25),
-        bucket("gemini-2.5-flash-lite", 0.90)), NOW)
-    reading = out["ai-usage-gemini-daily"]
-    assert reading.percent == pytest.approx(75.0)         # 25 % remaining = 75 % consumed
-    assert reading.window_end == NOW + 5 * 3600
-    assert reading.window_seconds == 24 * 3600
-
-
-def test_gemini_wire_body_is_remaining_daily_and_windowed_sr067(tmp_path):
-    env = base_env(tmp_path, AI_USAGE_SOURCES="gemini")
-    rec, _p, failures = cycle(env, {"gemini": lambda e: feeder.parse_gemini_quota(
-        quota(bucket("gemini-2.5-pro", 0.25)), e["_now"])}, NOW)
-    assert failures == []
-    body = rec.bodies[0]
-    assert body["id"] == "ai-usage-gemini-daily"
-    assert body["value"] == pytest.approx(25.0), "the wire carries REMAINING"
-    assert body["window"]["kind"] == "daily"
-    assert body["direction"] == "down" and body["unit"] == "%"
-    assert body["observed_at"] == feeder.rfc3339_utc(NOW)
-
-
-def test_gemini_buckets_the_cli_itself_skips_are_skipped_sr067():
-    """config.ts refreshUserQuota: `if (!bucket.modelId || remainingFraction == null) continue`."""
-    out = feeder.parse_gemini_quota(quota(
-        {"modelId": "no-fraction", "resetTime": feeder.rfc3339_utc(NOW + 3600)},
-        {"remainingFraction": 0.01, "resetTime": feeder.rfc3339_utc(NOW + 3600)},   # no modelId
-        bucket("gemini-2.5-pro", 0.5)), NOW)
-    assert out["ai-usage-gemini-daily"].percent == pytest.approx(50.0)
-
-
-def test_gemini_a_configured_model_list_narrows_the_minimum_sr067():
-    payload = quota(bucket("gemini-2.5-pro", 0.60), bucket("gemini-2.5-flash", 0.05))
-    assert feeder.parse_gemini_quota(payload, NOW, ["gemini-2.5-pro"])[
-        "ai-usage-gemini-daily"].percent == pytest.approx(40.0)
-    assert feeder.parse_gemini_quota(payload, NOW)[
-        "ai-usage-gemini-daily"].percent == pytest.approx(95.0)
-
-
-def test_gemini_a_configured_model_with_no_bucket_refuses_the_whole_reading_sr067():
-    """The answer is a MINIMUM: a quietly absent model could be the lowest one."""
-    with pytest.raises(feeder.SourceFailure) as caught:
-        feeder.parse_gemini_quota(quota(bucket("gemini-2.5-pro", 0.5)), NOW,
-                                  ["gemini-2.5-pro", "gemini-3-ultra"])
-    message = str(caught.value)
-    assert "gemini-3-ultra" in message and "gemini-2.5-pro" in message   # names what WAS returned
-
-
-@pytest.mark.parametrize("bad", [1.5, -0.1, float("nan"), float("inf")])
-def test_gemini_an_out_of_range_fraction_refuses_the_reading_sr067(bad):
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(quota(bucket("a", 0.5), bucket("b", bad)), NOW)
-
-
-def test_gemini_a_bucket_with_an_unusable_window_is_never_quietly_dropped_sr067():
-    """Dropping it could drop the lowest bucket and report headroom that is not there."""
-    low = bucket("gemini-2.5-pro", 0.01)
-    low["resetTime"] = "not a time"
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(quota(low, bucket("gemini-2.5-flash", 0.9)), NOW)
-    no_reset = bucket("gemini-2.5-pro", 0.01)
-    del no_reset["resetTime"]
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(quota(no_reset, bucket("gemini-2.5-flash", 0.9)), NOW)
-
-
-def test_gemini_a_non_daily_bucket_is_refused_not_mis_sized_as_daily_sr067():
-    weekly = bucket("gemini-2.5-pro", 0.5, reset_in=5 * 24 * 3600)
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(quota(weekly), NOW)
-    past = bucket("gemini-2.5-pro", 0.5, reset_in=-3 * 3600)
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(quota(past), NOW)
-
-
-@pytest.mark.parametrize("payload", [None, [], {}, {"buckets": None}, {"buckets": "x"},
-                                     {"buckets": []}, {"buckets": [{}, 3, None]}])
-def test_gemini_anything_unrecognised_is_unavailable_sr067(payload):
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_quota(payload, NOW)
-
-
-def test_gemini_the_label_says_which_bucket_the_number_is_sr067():
-    assert feeder.gemini_label([]) == "Gemini daily (all models)"
-    assert feeder.gemini_label(["gemini-2.5-pro", "gemini-2.5-flash"]) == \
-        "Gemini daily (gemini-2.5-pro, gemini-2.5-flash)"
-    long_list = ["gemini-model-number-%02d-preview-long-name" % i for i in range(8)]
-    label = feeder.gemini_label(long_list)
-    assert label == "Gemini daily (lowest of 8 models)", "never a silently truncated list"
-    assert len(label) <= feeder.RUNE_LIMIT
-
-
-def test_gemini_the_posted_label_follows_the_configured_models_sr067(tmp_path):
-    env = base_env(tmp_path, AI_USAGE_SOURCES="gemini",
-                   AI_USAGE_GEMINI_MODELS="gemini-2.5-pro, gemini-2.5-flash,gemini-2.5-pro")
-    rec, _p, _f = cycle(env, {"gemini": lambda e: feeder.parse_gemini_quota(
-        quota(bucket("gemini-2.5-pro", 0.5), bucket("gemini-2.5-flash", 0.4)), e["_now"],
-        feeder.parse_gemini_models(e["AI_USAGE_GEMINI_MODELS"]))}, NOW)
-    assert rec.bodies[0]["label"] == "Gemini daily (gemini-2.5-pro, gemini-2.5-flash)"
-
-
-def test_gemini_a_malformed_model_list_fails_the_reading_not_the_cycle_sr067(tmp_path):
-    env = base_env(tmp_path, AI_USAGE_SOURCES="gemini", AI_USAGE_GEMINI_MODELS="ok-model, bad model!")
-    assert feeder.gauge_specs(env)           # never raises
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_models(env["AI_USAGE_GEMINI_MODELS"])
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TC-1121 — the Gemini reader: two calls, the CLI's token, no refresh (LLR-1050)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def gemini_creds(tmp_path, expiry_ms=None, **extra):
-    path = tmp_path / ".gemini" / "oauth_creds.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"access_token": "AT-" + SENTINEL, "refresh_token": "RT-" + SENTINEL,
-            "token_type": "Bearer", "scope": "x"}
-    data["expiry_date"] = (NOW + 1800) * 1000 if expiry_ms is None else expiry_ms
-    data.update(extra)
-    path.write_text(json.dumps(data), encoding="utf-8")
-    return path
-
-
-LOAD_OK = {"currentTier": {"id": "free-tier", "name": "Gemini Code Assist"},
-           "cloudaicompanionProject": "projects-abc-123"}
-
-
-class Calls(object):
-    """http_json replaced: records (url, headers, data) and answers by method."""
-
-    def __init__(self, answers):
-        self.answers = answers
-        self.seen = []
-
-    def __call__(self, url, headers, timeout, data=None):
-        self.seen.append((url, dict(headers), data))
-        for suffix, answer in self.answers.items():
-            if url.endswith(suffix):
-                if isinstance(answer, Exception):
-                    raise answer
-                return answer
-        raise AssertionError("unexpected call: " + url)
-
-
-def test_gemini_reader_makes_the_two_calls_the_cli_makes_and_nothing_else_sr067(monkeypatch, tmp_path):
-    creds = gemini_creds(tmp_path)
-    before = creds.read_bytes()
-    calls = Calls({":loadCodeAssist": LOAD_OK,
-                   ":retrieveUserQuota": quota(bucket("gemini-2.5-pro", 0.4))})
-    monkeypatch.setattr(feeder, "http_json", calls)
-    out = feeder.read_gemini({"AI_USAGE_GEMINI_CREDENTIALS": str(creds), "_now": NOW})
-    assert out["ai-usage-gemini-daily"].percent == pytest.approx(60.0)
-
-    urls = [u for u, _h, _d in calls.seen]
-    assert urls == ["https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-                    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"]
-    # server.ts: loadCodeAssist first, with the CLI's own client metadata ...
-    load_body = calls.seen[0][2]
-    assert load_body == {"metadata": {"ideType": "IDE_UNSPECIFIED",
-                                      "platform": "PLATFORM_UNSPECIFIED",
-                                      "pluginType": "GEMINI"}}
-    # ... then retrieveUserQuota with the project it named (config.ts).
-    assert calls.seen[1][2] == {"project": "projects-abc-123"}
-    for _u, headers, _d in calls.seen:
-        assert headers["Authorization"] == "Bearer AT-" + SENTINEL
-        assert "Python-urllib" not in headers["User-Agent"]
-    # SR-021: it reads the CLI's file and never touches it, and never SENDS the
-    # refresh token anywhere.
-    assert creds.read_bytes() == before
-    for _u, headers, data in calls.seen:
-        assert "RT-" + SENTINEL not in json.dumps([headers, data])
-
-
-def test_gemini_reader_never_mints_or_refreshes_a_google_token_sr067():
-    """Asserted against the module's CODE (docstrings and comments may explain the
-    rule): no token endpoint, no grant type, no refresh token anywhere a program
-    could use one."""
-    tree = ast.parse((AI_DIR / "ai_usage_feeder.py").read_text(encoding="utf-8"))
-    docstrings = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)):
-            body = node.body
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-                docstrings.add(id(body[0].value))
-    strings = [n.value for n in ast.walk(tree)
-               if isinstance(n, ast.Constant) and isinstance(n.value, str)
-               and id(n) not in docstrings]
-    offenders = [s for s in strings
-                 if re.search(r"oauth2\.googleapis|grant_type|refresh_token|client_secret|accounts\.google", s)]
-    assert not offenders, offenders
-
-
-def test_gemini_reader_stops_at_an_expired_token_and_says_so_without_calling_sr067(monkeypatch, tmp_path):
-    creds = gemini_creds(tmp_path, expiry_ms=(NOW - 60) * 1000)
-    calls = Calls({})
-    monkeypatch.setattr(feeder, "http_json", calls)
-    with pytest.raises(feeder.AuthFailure) as caught:
-        feeder.read_gemini({"AI_USAGE_GEMINI_CREDENTIALS": str(creds), "_now": NOW})
-    assert caught.value.code == "access_token_expired"
-    assert calls.seen == [], "an expired token must not be spent on a request"
-
-
-def test_gemini_reader_without_an_expiry_lets_the_server_decide_sr067(monkeypatch, tmp_path):
-    path = tmp_path / ".gemini" / "oauth_creds.json"
-    path.parent.mkdir()
-    path.write_text(json.dumps({"access_token": "AT"}), encoding="utf-8")
-    monkeypatch.setattr(feeder, "http_json", Calls({
-        ":loadCodeAssist": LOAD_OK, ":retrieveUserQuota": quota(bucket("m", 0.5))}))
-    assert feeder.read_gemini({"AI_USAGE_GEMINI_CREDENTIALS": str(path), "_now": NOW})
-
-
-def test_gemini_reader_never_onboards_an_account_sr067(monkeypatch, tmp_path):
-    """No `currentTier` is the case where the CLI would call onboardUser. The
-    feeder refuses, names the fix, and makes no mutating call."""
-    creds = gemini_creds(tmp_path)
-    calls = Calls({":loadCodeAssist": {"allowedTiers": [{"id": "free-tier", "isDefault": True}]}})
-    monkeypatch.setattr(feeder, "http_json", calls)
-    with pytest.raises(feeder.SourceFailure, match="not been onboarded"):
-        feeder.read_gemini({"AI_USAGE_GEMINI_CREDENTIALS": str(creds), "_now": NOW})
-    assert [u for u, _h, _d in calls.seen] == [
-        "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"]
-    assert not [u for u, _h, _d in calls.seen if "onboardUser" in u]
-
-
-def test_gemini_project_comes_from_the_server_then_the_operator_then_nowhere_sr067():
-    named = dict(LOAD_OK)
-    assert feeder.parse_gemini_project(named, "operator-proj") == "projects-abc-123"
-    unnamed = {"currentTier": {"id": "standard-tier"}}
-    assert feeder.parse_gemini_project(unnamed, "operator-proj") == "operator-proj"
-    with pytest.raises(feeder.SourceFailure, match="no project id"):
-        feeder.parse_gemini_project(unnamed, None)
-    with pytest.raises(feeder.SourceFailure):
-        feeder.parse_gemini_project({"currentTier": {}, "cloudaicompanionProject": 12345}, None)
-
-
-def test_gemini_a_401_is_an_authentication_failure_sr068(monkeypatch, tmp_path):
-    creds = gemini_creds(tmp_path)
-    monkeypatch.setattr(feeder, "http_json", Calls({
-        ":loadCodeAssist": feeder.AuthFailure("x: HTTP 401", status=401)}))
-    with pytest.raises(feeder.AuthFailure):
-        feeder.read_gemini({"AI_USAGE_GEMINI_CREDENTIALS": str(creds), "_now": NOW})
-
 
 class _LoopbackOpener(object):
     """vendor_opener replaced by one that sends the request to a LOCAL server."""
@@ -767,7 +495,7 @@ def test_http_json_posts_json_with_the_bearer_and_refuses_http_sr067(monkeypatch
 
     with loopback_server(answer) as (base, seen):
         monkeypatch.setattr(feeder, "vendor_opener", lambda: _LoopbackOpener(base))
-        out = feeder.http_json("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
+        out = feeder.http_json("https://vendor.example.invalid/v1:quota",
                                {"Authorization": "Bearer T"}, 5, data={"project": "p"})
     assert out == {"ok": True}
     request = seen[0]
@@ -775,212 +503,7 @@ def test_http_json_posts_json_with_the_bearer_and_refuses_http_sr067(monkeypatch
     assert request["headers"]["Content-Type"] == "application/json"
     assert request["headers"]["Authorization"] == "Bearer T"
     with pytest.raises(feeder.SourceFailure, match="must be https"):
-        feeder.http_json("http://cloudcode-pa.googleapis.com/x", {}, 5, data={})
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TC-1122 — the Gemini token keeper (LLR-1051)
-# ═══════════════════════════════════════════════════════════════════════════
-
-# google-auth-library `DEFAULT_EAGER_REFRESH_THRESHOLD_MILLIS = 5 * 60 * 1000`
-# (v10.9.0, the version gemini-cli pins in packages/core/package.json; read in the
-# bundle of @google/gemini-cli 0.63.0). `getAccessTokenAsync()` renews ONLY when
-# `isTokenExpiring()` -- `expiry_date <= now + threshold` -- and the CLI builds its
-# OAuth2Client without overriding the threshold. A run of the CLI therefore does
-# nothing to a token with more than five minutes left.
-GEMINI_EAGER_REFRESH_WINDOW_SECONDS = 5 * 60
-
-
-def _timer_seconds(text, key):
-    line = [l for l in text.splitlines() if l.startswith(key + "=")][0]
-    value = line.split("=", 1)[1].strip()
-    units = {"min": 60, "s": 1, "h": 3600}
-    for suffix in ("min", "h", "s"):
-        if value.endswith(suffix):
-            return int(value[:-len(suffix)]) * units[suffix]
-    return int(value)
-
-
-def test_the_gemini_keeper_runs_often_enough_to_land_inside_the_eager_window_sr067():
-    """The margin is against the LIBRARY'S window, not against the token's life.
-    At 30 minutes the run at +30 renews nothing and the next lands after expiry."""
-    timer = (AI_DIR / "homehub-gemini-refresh.timer").read_text(encoding="utf-8")
-    interval = _timer_seconds(timer, "OnUnitActiveSec")
-    accuracy = _timer_seconds(timer, "AccuracySec")
-    randomised = _timer_seconds(timer, "RandomizedDelaySec")
-    worst_gap = interval + accuracy + randomised
-    assert worst_gap < GEMINI_EAGER_REFRESH_WINDOW_SECONDS, (
-        "the longest gap between runs (%d s) must be shorter than the window "
-        "(%d s) or some token will expire between two runs that each found it "
-        "'not expiring yet'" % (worst_gap, GEMINI_EAGER_REFRESH_WINDOW_SECONDS))
-    assert "Persistent=true" in timer
-
-
-def test_the_gemini_keeper_cannot_stack_runs_sr067():
-    """Its own bound is far under the interval, the unit's bound is above its own
-    and still far under the interval, and systemd does not start a oneshot unit
-    that is still activating."""
-    timer = (AI_DIR / "homehub-gemini-refresh.timer").read_text(encoding="utf-8")
-    service = (AI_DIR / "homehub-gemini-refresh.service").read_text(encoding="utf-8")
-    interval = _timer_seconds(timer, "OnUnitActiveSec")
-    unit_bound = _timer_seconds(service, "TimeoutStartSec")
-    assert "Type=oneshot" in service
-    assert keeper.DEFAULT_TIMEOUT_SECONDS < unit_bound <= interval // 2
-    assert unit_bound + _timer_seconds(timer, "AccuracySec") < interval
-
-
-def test_the_gemini_keeper_unit_costs_no_quota_and_keeps_the_posture_sr067():
-    service = (AI_DIR / "homehub-gemini-refresh.service").read_text(encoding="utf-8")
-    directives = [l for l in service.splitlines() if l.strip() and not l.lstrip().startswith("#")]
-    exec_line = [l for l in directives if l.startswith("ExecStart=")][0]
-    assert "gemini_auth_refresh.py" in exec_line
-    # Not `gemini -p ...`: a headless prompt (even "/stats") reaches the MODEL.
-    assert " -p " not in exec_line and "/stats" not in exec_line
-    assert "ProtectHome=read-only" in directives
-    assert not [l for l in directives if "%h" in l]
-    assert "NO_BROWSER" in service
-
-
-class FakeCli(object):
-    """A script that speaks the ACP subset the keeper uses, recording what it saw."""
-
-    def __init__(self, tmp_path, mode="ok"):
-        self.log = tmp_path / "fake-cli.log"
-        self.script = tmp_path / "fake_cli.py"
-        self.script.write_text(
-            "import json, os, sys, time\n"
-            "log = open(%r, 'a')\n"
-            "mode = %r\n"
-            "open(%r, 'w').write(os.environ.get('NO_BROWSER', ''))\n"
-            "if mode == 'login':\n"
-            "    print('Please visit the following URL to authorize the application:'); sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    try:\n"
-            "        frame = json.loads(line)\n"
-            "    except ValueError:\n"
-            "        continue\n"
-            "    log.write(frame['method'] + ' ' + json.dumps(frame.get('params')) + '\\n'); log.flush()\n"
-            "    if mode == 'silent':\n"
-            "        continue\n"
-            "    if frame['method'] == 'initialize':\n"
-            "        out = {'jsonrpc': '2.0', 'id': frame['id'], 'result': {'protocolVersion': 1,\n"
-            "               'agentInfo': {'name': 'x', 'email': 'LEAK-ME-account-detail'}}}\n"
-            "    elif mode == 'refuse':\n"
-            "        out = {'jsonrpc': '2.0', 'id': frame['id'],\n"
-            "               'error': {'code': -32000, 'message': 'LEAK-ME token SENTINEL'}}\n"
-            "    else:\n"
-            "        out = {'jsonrpc': '2.0', 'id': frame['id'], 'result': {}}\n"
-            "    print(json.dumps(out)); sys.stdout.flush()\n"
-            % (str(self.log), mode, str(self.log) + ".env"),
-            encoding="utf-8")
-        self.command = [sys.executable, str(self.script)]
-
-    def methods(self):
-        if not self.log.exists():
-            return []
-        return [l.split(" ", 1)[0] for l in self.log.read_text(encoding="utf-8").splitlines()]
-
-
-def keeper_home(tmp_path, selected="oauth-personal", creds=True, expiry=1000):
-    home = tmp_path / "home"
-    (home / ".gemini").mkdir(parents=True)
-    if selected is not None:
-        (home / ".gemini" / "settings.json").write_text(
-            json.dumps({"security": {"auth": {"selectedType": selected}}}), encoding="utf-8")
-    if creds:
-        (home / ".gemini" / "oauth_creds.json").write_text(
-            json.dumps({"access_token": "AT", "refresh_token": "RT", "expiry_date": expiry}),
-            encoding="utf-8")
-    return home
-
-
-def test_the_keeper_sends_initialize_then_authenticate_and_nothing_that_prompts_sr067(tmp_path, capsys):
-    cli = FakeCli(tmp_path)
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert code == 0, message
-    assert cli.methods() == ["initialize", "authenticate"], \
-        "no session/new, no session/prompt: nothing that could reach the model"
-    params = json.loads(cli.log.read_text(encoding="utf-8").splitlines()[1].split(" ", 1)[1])
-    assert params == {"methodId": "oauth-personal"}
-
-
-def test_the_keeper_prints_nothing_the_cli_said_sr067(tmp_path):
-    cli = FakeCli(tmp_path, mode="refuse")
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert code == 1
-    assert "LEAK-ME" not in message and "SENTINEL" not in message
-    assert "-32000" in message, "the numeric code is the diagnostic"
-
-
-def test_the_keeper_does_not_echo_a_successful_initialize_reply_either_sr067(tmp_path):
-    cli = FakeCli(tmp_path)
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert code == 0 and "LEAK-ME" not in message
-
-
-def test_the_keeper_reports_whether_the_expiry_moved_without_printing_it_sr067(tmp_path):
-    cli = FakeCli(tmp_path)
-    home = keeper_home(tmp_path, expiry=1000)
-    creds = home / ".gemini" / "oauth_creds.json"
-    # The fake CLI does not touch the file, so the expiry cannot have moved.
-    _code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert "did not change" in message and "1000" not in message
-    assert keeper.credential_expiry(str(home)) == 1000
-    assert creds.exists()
-
-
-def test_the_keeper_refuses_when_authenticate_would_clear_the_credentials_sr067(tmp_path):
-    cli = FakeCli(tmp_path)
-    for index, selected in enumerate(("gemini-api-key", "vertex-ai", None)):
-        sub = tmp_path / ("h%d" % index)
-        sub.mkdir()
-        home = keeper_home(sub, selected=selected)
-        code, message = keeper.refresh(cli.command, str(home), timeout=20)
-        assert code == 3 and message.startswith("REFUSED"), (selected, message)
-    assert cli.methods() == [], "the CLI must not even be started"
-
-
-def test_the_keeper_refuses_without_a_cached_credential_sr067(tmp_path):
-    cli = FakeCli(tmp_path)
-    home = keeper_home(tmp_path, creds=False)
-    code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert code == 3 and "interactive login" in message
-    assert cli.methods() == []
-
-
-def test_the_keeper_gives_up_on_a_silent_cli_and_kills_it_sr067(tmp_path):
-    cli = FakeCli(tmp_path, mode="silent")
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh(cli.command, str(home), timeout=2)
-    assert code == 1 and "timed out" in message
-
-
-def test_the_keeper_recognises_the_interactive_sign_in_prompt_as_a_dead_login_sr067(tmp_path):
-    """OBSERVED against the real CLI (0.63.0, fake credential): with a credential
-    it cannot renew, `gemini --acp` does not speak ACP at all; it prints a
-    sign-in prompt on stdout and reads stdin for a code. That is the dead-login
-    signature, and the keeper must say so rather than time out."""
-    cli = FakeCli(tmp_path, mode="login")
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh(cli.command, str(home), timeout=20)
-    assert code == 4 and "sign in again" in message and message.startswith("gemini-refresh: DEAD LOGIN")
-
-
-def test_the_keeper_suppresses_the_browser_for_the_cli_it_starts_sr067(tmp_path):
-    """NO_BROWSER is what makes the CLI renew the token at STARTUP (gemini.tsx),
-    and what stops a renewal that fails from trying to open a browser."""
-    cli = FakeCli(tmp_path)
-    keeper.refresh(cli.command, str(keeper_home(tmp_path)), timeout=20)
-    assert (tmp_path / "fake-cli.log.env").read_text(encoding="utf-8") == "true"
-
-
-def test_the_keeper_survives_a_missing_binary_sr067(tmp_path):
-    home = keeper_home(tmp_path)
-    code, message = keeper.refresh([str(tmp_path / "no-such-gemini")], str(home), timeout=5)
-    assert code == 1 and "cannot launch" in message
+        feeder.http_json("http://vendor.example.invalid/x", {}, 5, data={})
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1149,7 +672,7 @@ def test_no_reader_rewraps_an_authfailure_as_a_plain_failure_sr068():
     network blip. Checked structurally, per reader."""
     tree = ast.parse((AI_DIR / "ai_usage_feeder.py").read_text(encoding="utf-8"))
     readers = {"read_codex", "_read_claude_account", "read_claude", "read_claude2",
-               "read_gemini", "read_opencode", "http_json"}
+               "read_opencode", "http_json"}
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name in readers:
             for handler in [n for n in ast.walk(node) if isinstance(n, ast.ExceptHandler)]:
@@ -1566,39 +1089,31 @@ def test_a_lapsed_token_renewed_within_ten_minutes_never_greys_sr068(tmp_path):
 
 # ═══════════════════════════════════════════════════════════════════════════
 # TC-1127 — a whole cycle with the new credentials writes nothing but the state
-# (LLR-1050, SR-021)
+# (LLR-1047, SR-021)
 # ═══════════════════════════════════════════════════════════════════════════
 
-def test_a_whole_cycle_with_claude2_and_gemini_writes_only_the_state_file_sr067(monkeypatch, tmp_path):
+def test_a_whole_cycle_with_claude2_writes_only_the_state_file_sr067(monkeypatch, tmp_path):
     home = tmp_path / "home"
     (home / ".claude-2").mkdir(parents=True)
     claude2 = home / ".claude-2" / ".credentials.json"
     claude2.write_text(json.dumps({"claudeAiOauth": {"accessToken": "C2-" + SENTINEL}}), encoding="utf-8")
-    gemini = gemini_creds(home)
     state_dir = tmp_path / "state"
     state_dir.mkdir()
 
     def fake_http_json(url, headers, timeout, data=None):
-        if url.endswith(":loadCodeAssist"):
-            return LOAD_OK
-        if url.endswith(":retrieveUserQuota"):
-            return quota(bucket("gemini-2.5-pro", 0.4))
         return CLAUDE_BODY
 
     monkeypatch.setattr(feeder, "http_json", fake_http_json)
-    env = base_env(state_dir, AI_USAGE_SOURCES="claude2,gemini",
-                   AI_USAGE_CLAUDE2_CREDENTIALS=str(claude2),
-                   AI_USAGE_GEMINI_CREDENTIALS=str(gemini))
+    env = base_env(state_dir, AI_USAGE_SOURCES="claude2",
+                   AI_USAGE_CLAUDE2_CREDENTIALS=str(claude2))
     env["AI_USAGE_STATE_FILE"] = str(state_dir / "usage-state.json")
     env["STATE_DIRECTORY"] = str(state_dir)
     snapshot = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
-    rec, _posted, failures = cycle(env, {"claude2": feeder.read_claude2,
-                                         "gemini": feeder.read_gemini}, NOW)
+    rec, _posted, failures = cycle(env, {"claude2": feeder.read_claude2}, NOW)
     assert failures == [], failures
     assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == snapshot
     assert sorted(p.name for p in state_dir.iterdir()) == ["ledger.json", "usage-state.json"]
     assert SENTINEL not in (state_dir / "usage-state.json").read_text(encoding="utf-8")
-    assert "ai-usage-gemini-daily" in rec.by_id()
     assert "ai-usage-claude2-weekly" in rec.by_id()
 
 
@@ -1608,10 +1123,9 @@ def test_a_whole_cycle_with_claude2_and_gemini_writes_only_the_state_file_sr067(
 
 def test_env_example_documents_the_new_knobs_and_the_six_ring_example_sr067():
     text = (REPO / "stack" / ".env.example").read_text(encoding="utf-8")
-    for knob in ("AI_USAGE_CLAUDE2_CREDENTIALS", "AI_USAGE_GEMINI_CREDENTIALS",
-                 "AI_USAGE_GEMINI_MODELS", "AI_USAGE_GEMINI_PROJECT"):
+    for knob in ("AI_USAGE_CLAUDE2_CREDENTIALS",):
         assert re.search(r"^%s=" % knob, text, re.M), knob
-    assert "AI_USAGE_SOURCES=claude,claude2,codex,gemini,opencode" in text
+    assert "AI_USAGE_SOURCES=claude,codex,antigravity,opencode" in text
     # An absent knob still means the original three: the new sources are opt-in.
     assert re.search(r"^AI_USAGE_SOURCES=codex,claude,opencode$", text, re.M)
 

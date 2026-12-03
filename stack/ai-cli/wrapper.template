@@ -5,7 +5,6 @@
 # Lines of the form "#<key># ..." are emitted, uncommented, only into that key's wrapper.
 # Updater controls (plan section 3.5). Codex has no replacing updater, so it exports nothing.
 #claude# export DISABLE_AUTOUPDATER=1
-#gemini# export GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json
 #opencode# export OPENCODE_DISABLE_AUTOUPDATE=true
 #opencode# export OPENCODE_CONFIG_CONTENT='{"autoupdate":false}'
 #agy# # agy's self-updater is off by its documented variable; this binary is root-owned and pinned.
@@ -14,4 +13,3 @@
 #codex# exec "@ROOT@/@ENTRY@" "$@"
 #opencode# exec "@ROOT@/@ENTRY@" "$@"
 #agy# exec "@ROOT@/@ENTRY@" "$@"
-#gemini# exec "@NODE@" "@ROOT@/@ENTRY@" "$@"

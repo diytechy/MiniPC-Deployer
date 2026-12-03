@@ -500,7 +500,7 @@ def main():
     env_lines = env_example.splitlines()
     for knob in ("AI_CLI_PROVISION", "AI_CLI_PROVISION_RETRY_MINUTES",
                  "AI_USAGE_CLAUDE_CREDENTIALS", "AI_USAGE_CLAUDE2_CREDENTIALS",
-                 "AI_USAGE_GEMINI_CREDENTIALS", "AI_USAGE_OPENCODE_AUTH"):
+                 "AI_USAGE_OPENCODE_AUTH"):
         n = sum(1 for l in env_lines if re.match(r"{}=.+".format(knob), l))
         check(n == 1, ".env.example sets {} exactly once".format(knob),
               ".env.example sets {} {} times (want 1, with a value)".format(knob, n))

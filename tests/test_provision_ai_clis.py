@@ -105,13 +105,19 @@ class Lab:
         for name in ("provision-ai-clis.sh", "wrapper.template", "homehub-ai-clis-provision.service",
                      "homehub-ai-clis-provision.timer", "agents.registry.csv", "routes-enabled"):
             shutil.copy(CLI_DIR / name, self.ai / name)
+        # A fictional CLI run by a pinned Node, `nodecli`, stands where Gemini CLI did
+        # (deleted, HomeHub WI-214): no real row needs a runtime row today, but the
+        # provisioner's nodetar / required-by / @NODE@ machinery is kept and tested.
+        with open(self.ai / "wrapper.template", "a") as t:
+            t.write("#nodecli# export NODECLI_CLI_SYSTEM_SETTINGS_PATH=/etc/nodecli-cli/settings.json\n"
+                    '#nodecli# exec "@NODE@" "@ROOT@/@ENTRY@" "$@"\n')
         self.script = self.ai / "provision-ai-clis.sh"
         self.rows: dict[str, dict] = {}
         self.urlmap: dict[str, Path] = {}
         self.extra_env: dict[str, str] = {}
         self.deny: list[str] = []
         self._fakes()
-        self.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini")
+        self.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,nodecli")
 
     # ---- fakes
     def _fakes(self):
@@ -209,19 +215,19 @@ exec "$@"
         body = ('case "$1" in --version) echo "v%s";; *) f="$1"; shift; exec sh "$f" "$@";; esac' % version)
         data = _tar_bytes({f"{top}/bin/node": _script(body), f"{top}/lib/npm-cli.js": (b"x", 0o644),
                            f"{top}/bin/npm": ("symlink", "../lib/npm-cli.js")}, compress="xz")
-        self.artifact("node", version, kind="nodetar", needed_by="required-by:gemini", data=data,
+        self.artifact("node", version, kind="nodetar", needed_by="required-by:nodecli", data=data,
                       inventory="bin/node", entry="bin/node")
 
-    def gemini(self, version="0.5.0", requires="node", chunks=("chunk-A.js",)):
+    def nodecli(self, version="0.5.0", requires="node", chunks=("chunk-A.js",)):
         js = ": <<'EOF'\n" + "".join(f'import "./{c}";\n' for c in chunks) + f"EOF\necho \"{version}\"\n"
-        members = {"gemini.js": js}
+        members = {"nodecli.js": js}
         for c in chunks:
             members[c] = "// chunk\n"
-        self.artifact("gemini", version, kind="zip", needed_by="source:gemini", data=_zip_bytes(members),
-                      inventory="gemini.js", entry="gemini.js", requires=requires)
+        self.artifact("nodecli", version, kind="zip", needed_by="source:nodecli", data=_zip_bytes(members),
+                      inventory="nodecli.js", entry="nodecli.js", requires=requires)
 
     def standard(self):
-        self.claude(); self.codex(); self.opencode(); self.node(); self.gemini()
+        self.claude(); self.codex(); self.opencode(); self.node(); self.nodecli()
 
     # ---- running
     def env(self, **extra):
@@ -342,7 +348,8 @@ def _feeder_sources():
 
 def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     rows = _real_rows()
-    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "gemini", "node", "agy"]
+    # The gemini and node rows were deleted with the Gemini source (HomeHub WI-214).
+    assert [r["key"] for r in rows] == ["claude", "codex", "opencode", "agy"]
     sources = _feeder_sources()
     text = REAL_MANIFEST.read_text()
     assert "http://" not in text
@@ -361,10 +368,7 @@ def test_real_manifest_rows_are_self_consistent_and_match_the_feeder():
     assert by["codex"]["tree"] == "whole" and set(by["codex"]["inventory"].split()) == {
         "bin/codex", "bin/codex-code-mode-host", "codex-package.json", "codex-path/rg",
         "codex-resources/bwrap", "codex-resources/zsh/bin/zsh"}
-    assert by["gemini"]["tree"] == "whole" and by["gemini"]["requires"] == "node"
-    assert by["gemini"]["entry"] == "gemini.js"
     assert "baseline" in by["opencode"]["url"]
-    assert by["node"]["needed_by"] == "required-by:gemini"
 
 
 def test_the_agy_row_is_googles_pinned_1_5_14_tarball_tc2246():
@@ -415,35 +419,35 @@ def test_each_wrapper_carries_only_its_own_keys_lines_tc2246(lab):
     """Why the agy lines needed no WRAPPER_REV bump: no other key's wrapper changes."""
     _agy(lab)
     lab.standard()
-    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,nodecli,antigravity")
     assert lab.run("--run").returncode == 0
-    for key in ("claude", "codex", "opencode", "gemini"):
+    for key in ("claude", "codex", "opencode", "nodecli"):
         text = (lab.wrapper(key)[0] / "wrapper" / key).read_text()
         assert "AGY" not in text and "agy" not in text and "antigravity" not in text, key
     agy = (lab.wrapper("agy")[0] / "wrapper" / "agy").read_text()
-    for foreign in ("DISABLE_AUTOUPDATER", "GEMINI", "OPENCODE"):
+    for foreign in ("DISABLE_AUTOUPDATER", "NODECLI", "OPENCODE"):
         assert foreign not in agy
 
 
 def test_the_node_is_never_linked_test_still_holds_with_agy_present(lab):
     _agy(lab)
     lab.standard()
-    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,gemini,antigravity")
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="claude,codex,opencode,nodecli,antigravity")
     assert lab.run("--run").returncode == 0
-    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy", "claude", "codex", "gemini", "opencode"]
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["agy", "claude", "codex", "nodecli", "opencode"]
 
 
 def test_node_is_never_linked_into_the_bin_directory(lab):
     lab.standard()
     cp = lab.run("--run")
     assert cp.returncode == 0, out(cp)
-    assert sorted(p.name for p in lab.bin.iterdir()) == ["claude", "codex", "gemini", "opencode"]
+    assert sorted(p.name for p in lab.bin.iterdir()) == ["claude", "codex", "nodecli", "opencode"]
     for p in lab.bin.iterdir():
         assert "/node/" not in os.readlink(p)
-    gem = (lab.wrapper("gemini")[0] / "wrapper" / "gemini").read_text()
+    gem = (lab.wrapper("nodecli")[0] / "wrapper" / "nodecli").read_text()
     assert str(lab.prefix / "node") in gem and "/opt/node" not in gem
     # the pinned runtime is root-prefix only: nothing under /opt/node is referenced by any wrapper
-    for k in ("claude", "codex", "opencode", "gemini"):
+    for k in ("claude", "codex", "opencode", "nodecli"):
         assert "/opt/node" not in (lab.wrapper(k)[0] / "wrapper" / k).read_text()
 
 
@@ -453,25 +457,25 @@ def test_identity_has_version_sha_wrapper_rev_and_dependency_pin(lab):
     claude_id = lab.wrapper("claude")[0].name
     sha = lab.rows["claude"]["sha256"][:12]
     assert claude_id == f"1.0.0-{sha}-w1"
-    gem_id = lab.wrapper("gemini")[0].name
-    assert gem_id == f"0.5.0-{lab.rows['gemini']['sha256'][:12]}-w1-d22.0.0-{lab.rows['node']['sha256'][:12]}"
+    gem_id = lab.wrapper("nodecli")[0].name
+    assert gem_id == f"0.5.0-{lab.rows['nodecli']['sha256'][:12]}-w1-d22.0.0-{lab.rows['node']['sha256'][:12]}"
     assert (lab.prefix / "claude" / claude_id / ".complete").read_text() == claude_id
 
 
-def test_changed_node_pin_gives_a_new_gemini_identity_and_a_reinstall(lab):
+def test_changed_node_pin_gives_a_new_nodecli_identity_and_a_reinstall(lab):
     lab.standard()
     assert lab.run("--run").returncode == 0
-    old = lab.wrapper("gemini")[0].name
-    old_link = lab.link("gemini")
+    old = lab.wrapper("nodecli")[0].name
+    old_link = lab.link("nodecli")
     lab.node("22.1.0")
     (lab.logs / "curl.log").unlink()
     cp = lab.run("--run")
     assert cp.returncode == 0, out(cp)
-    new = [p.name for p in lab.wrapper("gemini")]
+    new = [p.name for p in lab.wrapper("nodecli")]
     assert len(new) == 2 and old in new                      # the old directory is left, not reused
-    assert lab.link("gemini") != old_link and Path(lab.link("gemini")).parts[-3] != old
+    assert lab.link("nodecli") != old_link and Path(lab.link("nodecli")).parts[-3] != old
     urls = lab.curl_urls()
-    assert lab.rows["node"]["url"] in urls and lab.rows["gemini"]["url"] in urls
+    assert lab.rows["node"]["url"] in urls and lab.rows["nodecli"]["url"] in urls
     assert lab.rows["claude"]["url"] not in urls
 
 
@@ -520,9 +524,9 @@ def test_converged_rerun_makes_no_network_call_and_no_write(lab):
     assert "PROVISIONING: complete" in out(cp)
 
 
-def test_a_pending_gemini_does_not_redownload_completed_clis(lab):
+def test_a_pending_nodecli_does_not_redownload_completed_clis(lab):
     lab.standard()
-    lab.rows["gemini"]["sha256"] = "0" * 64     # gemini will fail its checksum forever
+    lab.rows["nodecli"]["sha256"] = "0" * 64     # nodecli will fail its checksum forever
     lab.write_manifest()
     cp = lab.run("--run")
     assert cp.returncode == 3, out(cp)
@@ -530,7 +534,7 @@ def test_a_pending_gemini_does_not_redownload_completed_clis(lab):
     cp = lab.run("--run")
     assert cp.returncode == 3
     urls = lab.curl_urls()
-    assert urls == [lab.rows["gemini"]["url"]]      # node is complete, claude/codex/opencode are complete
+    assert urls == [lab.rows["nodecli"]["url"]]      # node is complete, claude/codex/opencode are complete
 
 
 # ============================================ TC-1195 preservation and cleanup (LLR-1105, LLR-1111)
@@ -686,25 +690,25 @@ def test_a_failed_artifact_is_deleted_at_once_not_at_the_end_of_the_run(lab):
     assert "claude." not in codex_call, codex_call          # claude's staging tree and download were gone before codex began
 
 
-def _gemini_zip(lab, js_lines, files):
+def _nodecli_zip(lab, js_lines, files):
     nl = chr(10)
     js = ": <<'EOF'" + nl + "".join(l + nl for l in js_lines) + "EOF" + nl + 'echo "0.5.0"' + nl
-    members = {"gemini.js": js}
+    members = {"nodecli.js": js}
     members.update({f: "//" + nl for f in files})
-    lab.artifact("gemini", "0.5.0", kind="zip", needed_by="source:gemini", data=_zip_bytes(members),
-                 inventory="gemini.js", entry="gemini.js", requires="node")
+    lab.artifact("nodecli", "0.5.0", kind="zip", needed_by="source:nodecli", data=_zip_bytes(members),
+                 inventory="nodecli.js", entry="nodecli.js", requires="node")
 
 
-def test_a_gemini_whose_entry_imports_an_absent_chunk_is_refused(lab):
+def test_a_nodecli_whose_entry_imports_an_absent_chunk_is_refused(lab):
     lab.node()
-    _gemini_zip(lab, ['import "./chunk-A.js";', 'import "./chunk-GONE.js";'], ["chunk-A.js"])
-    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="gemini")
+    _nodecli_zip(lab, ['import "./chunk-A.js";', 'import "./chunk-GONE.js";'], ["chunk-A.js"])
+    lab.set_env(AI_USAGE_ENABLED="true", AI_USAGE_SOURCES="nodecli")
     cp = lab.run("--run")
     assert cp.returncode == 3, out(cp)
-    reason = lab.state()["clis"]["gemini"]["pending"]["reason"]
+    reason = lab.state()["clis"]["nodecli"]["pending"]["reason"]
     assert reason.startswith("incomplete archive:") and "chunk-GONE.js" in reason
     # a mention inside a comment is not an import
-    _gemini_zip(lab, ['// import "./chunk-NOPE.js"', 'import "./chunk-A.js";'], ["chunk-A.js"])
+    _nodecli_zip(lab, ['// import "./chunk-NOPE.js"', 'import "./chunk-A.js";'], ["chunk-A.js"])
     cp = lab.run("--run")
     assert cp.returncode == 0, out(cp)
 
@@ -1089,9 +1093,9 @@ def test_the_pinned_script_is_posix_clean_lf_and_syntax_checked():
 def test_updater_controls_live_in_the_wrapper_of_the_right_cli_only(lab):
     lab.standard()
     assert lab.run("--run").returncode == 0
-    w = {k: (lab.wrapper(k)[0] / "wrapper" / k).read_text() for k in ("claude", "codex", "opencode", "gemini")}
-    assert "export DISABLE_AUTOUPDATER=1" in w["claude"] and "GEMINI" not in w["claude"]
-    assert "export GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json" in w["gemini"]
+    w = {k: (lab.wrapper(k)[0] / "wrapper" / k).read_text() for k in ("claude", "codex", "opencode", "nodecli")}
+    assert "export DISABLE_AUTOUPDATER=1" in w["claude"] and "NODECLI" not in w["claude"]
+    assert "export NODECLI_CLI_SYSTEM_SETTINGS_PATH=/etc/nodecli-cli/settings.json" in w["nodecli"]
     assert "export OPENCODE_DISABLE_AUTOUPDATE=true" in w["opencode"]
     assert "export OPENCODE_CONFIG_CONTENT='{\"autoupdate\":false}'" in w["opencode"]
     assert not [l for l in w["codex"].splitlines() if l.startswith("export")]
@@ -1113,7 +1117,7 @@ def test_status_json_has_the_documented_shape(lab):
     lab.standard()
     cp = lab.run("--status", "--json")
     d = json.loads(cp.stdout)
-    assert d["provisioning"] == "incomplete" and set(d["clis"]) == {"claude", "codex", "opencode", "gemini", "node"}
+    assert d["provisioning"] == "incomplete" and set(d["clis"]) == {"claude", "codex", "opencode", "nodecli", "node"}
     assert set(d["clis"]["claude"]) == {"installed", "identity", "version", "link_target", "activation_state", "pending_reason"}
     assert d["clis"]["claude"]["installed"] is False and d["clis"]["claude"]["identity"] is None
     assert lab.run("--run").returncode == 0
@@ -1173,7 +1177,7 @@ def test_usage_only_deployment_uses_the_usage_account(lab):
     assert lab.run("--run").returncode == 0
     assert _accounts(lab) == {"bob"}
     assert sorted(p.name for p in lab.bin.iterdir()) == ["claude", "codex"]
-    assert lab.rows["gemini"]["url"] not in lab.curl_urls() and lab.rows["node"]["url"] not in lab.curl_urls()
+    assert lab.rows["nodecli"]["url"] not in lab.curl_urls() and lab.rows["node"]["url"] not in lab.curl_urls()
 
 
 def test_both_enabled_with_differing_names_uses_the_cli_account(lab):

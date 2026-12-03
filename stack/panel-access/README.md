@@ -119,7 +119,7 @@ change reaches the wall only after the kiosk shell restarts.
   sources the feeder runs (names the feeder refuses never get this far; see
   Fail-safe), so `claude,codex,antigravity,opencode` derives `{claude, mark
   claude}`, `{codex}`, `{antigravity, mark antigravity}`. OpenCode, the Antigravity
-  Claude+GPT pool (`antigravity3p`), a second Claude account and Gemini derive no
+  Claude+GPT pool (`antigravity3p`) and a second Claude account derive no
   slot: the feeder still reads and posts them, `"hide"` keeps them off the wall,
   and they are listed with every other meter on the hub metrics page's "AI meters"
   view (the feeder's ledger). Names are de-duplicated. FreeLLMAPI gets no special

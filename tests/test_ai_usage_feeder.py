@@ -933,27 +933,13 @@ def test_main_does_nothing_at_all_when_the_knob_is_off_sr021(monkeypatch, capsys
 def test_unknown_source_names_are_refused_not_ignored_sr021():
     with pytest.raises(SystemExit):
         feeder.enabled_sources({"AI_USAGE_SOURCES": "codex,grok"})
-    # claude2 and gemini are KNOWN now, but OPT-IN: an absent knob must not start
-    # posting a gauge for a login nobody has made.
+    # claude2 and antigravity are KNOWN, but OPT-IN: an absent knob must not
+    # start posting a gauge for a login nobody has made. (gemini is refused as
+    # retired: tests/test_gemini_source_retired.py.)
     assert feeder.enabled_sources({}) == ["codex", "claude", "opencode"]
     assert feeder.enabled_sources(
-        {"AI_USAGE_SOURCES": "claude,claude2,codex,gemini,opencode"}
-    ) == ["claude", "claude2", "codex", "gemini", "opencode"]
-
-
-def test_gemini_is_built_from_source_and_says_so_sr067():
-    """Gemini was DEFERRED (E11) because the rule is that a parser is written
-    after a real call. It is now built (plan R2, ruled by the Owner) but could
-    not be called live, so the rule is kept in a different form: the module
-    states in so many words that its shape comes from the CLI's source, and the
-    README lists what a first live run must confirm. A Gemini reader that
-    claimed to be observed would be exactly the fiction the gate exists to stop.
-    Still absent: the API-key endpoint, which is a different product."""
-    source = MODULE_PATH.read_text(encoding="utf-8")
-    assert "NOT from an observed response" in source
-    assert "generativelanguage" not in source.lower()
-    readme = (REPO / "stack" / "ai-usage" / "README.md").read_text(encoding="utf-8")
-    assert "Not proven (the first live run must confirm each)" in readme
+        {"AI_USAGE_SOURCES": "claude,claude2,codex,antigravity,opencode"}
+    ) == ["claude", "claude2", "codex", "antigravity", "opencode"]
 
 
 def test_every_http_source_sends_a_named_user_agent_sr021(monkeypatch, tmp_path):

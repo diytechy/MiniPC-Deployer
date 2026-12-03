@@ -60,9 +60,6 @@ resource: "generated"
 | [LLR-1046](LLR-1046.md) | Optional T3 schema mappings |
 | [LLR-1047](LLR-1047.md) | Claude account 2 reader |
 | [LLR-1048](LLR-1048.md) | Templated Claude refresher and its migration |
-| [LLR-1049](LLR-1049.md) | Gemini quota parser |
-| [LLR-1050](LLR-1050.md) | Gemini reader: two calls with the CLI's own token |
-| [LLR-1051](LLR-1051.md) | Gemini token keeper |
 | [LLR-1052](LLR-1052.md) | Codex error message surfaced and redacted |
 | [LLR-1053](LLR-1053.md) | Typed authentication failure and its classification |
 | [LLR-1054](LLR-1054.md) | Failed-authentication history in the source's schedule entry |
@@ -597,6 +594,7 @@ resource: "generated"
 | [LLR-1803](LLR-1803.md) | The resolver builds one image alone on request and refuses a build whose source stamp did… |
 | [LLR-1804](LLR-1804.md) | Per-unit key lists, rendered from the stack .env into root-only files the units load |
 | [LLR-1805](LLR-1805.md) | The AI CLI service starts each tool with a fixed minimal environment |
+| [LLR-1806](LLR-1806.md) | The retired Gemini source: refused by name, its keeper removed, its CLI row gone |
 | [LLR-900](LLR-900.md) | Panel-local access store survives every deployment lane and apply script |
 | [LLR-901](LLR-901.md) | Face model bundle is staged whenever any camera-related option is configured |
 | [LLR-910](LLR-910.md) | Touch witness lifecycle and identity-based input node selection |

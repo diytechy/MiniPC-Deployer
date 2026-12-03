@@ -174,11 +174,10 @@ panel; that repo owns the app):
   {$AI_USAGE_FEED_URL}` with `kind:"gauge"` — six ids
   (`ai-usage-codex`, `ai-usage-claude-session`, `ai-usage-claude-weekly`,
   `ai-usage-claude-weekly-fable` (optional, posted once the vendor reports it),
-  `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`) plus four more only
+  `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`) plus three more only
   when the opt-in source is enabled (SR-067): `ai-usage-claude2-session`,
   `ai-usage-claude2-weekly`, `ai-usage-claude2-weekly-fable` (optional, as
-  account 1's) and `ai-usage-gemini-daily` (kind `daily`; its label names the
-  model set it is the lowest remaining fraction of), each carrying
+  account 1's), each carrying
   `unit:"%"`, `min:0`, `max:100`, `target:0`, `direction:"down"` and a `window`.
   `value` is percent remaining (100 minus the consumed percent), so the pace line
   falls from a full bar to zero at the reset.
@@ -198,8 +197,8 @@ panel; that repo owns the app):
   its own interval, 60 s by default (Codex 120 s), backing off on 429/5xx
   (SR-095); a source that is skipped is not posted, so NagLight keeps its last body. **Not provided:** OpenCode's
   `rolling` bucket, which publishes no window length — a window this repo would
-  have had to invent. **Not proven:** the Gemini response shapes against a live
-  call (the parser is written from the CLI's source). Details in
+  have had to invent. (The `gemini` source's `ai-usage-gemini-daily` was
+  deleted with that source, HomeHub WI-214.) Details in
   `stack/ai-usage/README.md`.
 
 **This repo → NagLight tracker** (`Consumes` — the check-feed producers that

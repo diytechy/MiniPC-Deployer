@@ -734,7 +734,8 @@ render_wrapper() { # KEY ROOT OUT
 }
 
 # referenced_dir DIR: is anything live pointing into DIR? A link, a recorded transaction, or
-# another install's wrapper (Node is reached only through the Gemini wrapper).
+# another install's wrapper (a runtime row such as Node is reached only through the wrapper
+# of the row that requires it).
 referenced_dir() {
     local d dn k t f w
     d="$1"; dn="$(realpath -m -- "$d" 2>/dev/null || printf '%s' "$d")"

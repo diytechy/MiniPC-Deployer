@@ -75,7 +75,6 @@ def test_the_provisioners_reason_is_mentioned_when_one_is_recorded(tmp_path):
 
 @pytest.mark.parametrize("source,knob", [("claude", "AI_USAGE_CLAUDE_CREDENTIALS"),
                                          ("claude2", "AI_USAGE_CLAUDE2_CREDENTIALS"),
-                                         ("gemini", "AI_USAGE_GEMINI_CREDENTIALS"),
                                          ("opencode", "AI_USAGE_OPENCODE_AUTH")])
 @pytest.mark.parametrize("how", ["absent-file", "unset-knob"])
 def test_missing_credential_is_login_owed_not_a_failure(tmp_path, source, knob, how):
@@ -138,14 +137,14 @@ def test_a_genuine_failure_still_exits_1(tmp_path, monkeypatch, capsys):
 # no exit code, nothing to special-case), the timer stays enabled so the first run
 # after the sign-in needs no re-run of setup, and it needs no shell exit-code
 # convention shared between three programs. SuccessExitStatus= would also hide a
-# real exit 3 ("REFUSED") from the Gemini keeper's other causes.
+# real exit 3 ("REFUSED") from a keeper's other causes.
 
 def test_keeper_timers_stay_enabled_so_the_first_run_after_signin_needs_no_rerun(tmp_path):
-    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini",
+    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2",
                                           "AI_USAGE_USER_ACCOUNT=alice"])
     assert box.run(ti.SETUP_USAGE).returncode == 0
     enabled = (box.root / "enabled").read_text(encoding="utf-8").split()
-    assert {"homehub-claude-refresh@claude2.timer", "homehub-gemini-refresh.timer"} <= set(enabled)
+    assert {"homehub-claude-refresh@claude.timer", "homehub-claude-refresh@claude2.timer"} <= set(enabled)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -302,13 +301,13 @@ def _sections(text):
     return out
 
 
-KEEPERS = [("homehub-claude-refresh@.service", "claude"), ("homehub-gemini-refresh.service", "gemini")]
+# The Gemini keeper went with that source (HomeHub WI-214); Claude's is the one left.
+KEEPERS = [("homehub-claude-refresh@.service", "claude")]
 DROPINS = [("homehub-claude-refresh@claude.service.d", ".claude/.credentials.json"),
-           ("homehub-claude-refresh@claude2.service.d", ".claude-2/.credentials.json"),
-           ("homehub-gemini-refresh.service.d", ".gemini/oauth_creds.json")]
+           ("homehub-claude-refresh@claude2.service.d", ".claude-2/.credentials.json")]
 
 
-@pytest.mark.parametrize("unit,binary", KEEPERS, ids=["claude", "gemini"])
+@pytest.mark.parametrize("unit,binary", KEEPERS, ids=["claude"])
 def test_keeper_cli_gate_is_one_execcondition_not_a_condition_or_group(unit, binary):
     secs = _sections((ti.USAGE_DIR / unit).read_text(encoding="utf-8"))
     # systemd merges every `Condition*=|` of a unit AND its drop-ins into ONE OR group
@@ -320,7 +319,7 @@ def test_keeper_cli_gate_is_one_execcondition_not_a_condition_or_group(unit, bin
 
 
 def test_credential_gates_are_execconditions_in_service_added_by_each_drop_in(tmp_path):
-    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini",
+    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2",
                                           "AI_USAGE_USER_ACCOUNT=alice"])
     assert box.run(ti.SETUP_USAGE, STUB_HOME_BASE="/home").returncode == 0
     mapping = {v[1] for v in ti.MAPPINGS.values()}
@@ -401,19 +400,19 @@ VERIFY = r"""set -u
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 cp -r @@DIR@@/sandbox/units/. $W/
 chmod -R a-x $W; find $W -type d -exec chmod 755 {} +
-for u in homehub-claude-refresh@claude.service homehub-claude-refresh@claude2.service homehub-gemini-refresh.service homehub-antigravity-usage.service; do
+for u in homehub-claude-refresh@claude.service homehub-claude-refresh@claude2.service homehub-antigravity-usage.service; do
   SYSTEMD_UNIT_PATH=$W: systemd-analyze verify --man=no $W/$u 2>&1 | sed "s/^/VERIFY $u: /"
 done
 # positive control: an ExecCondition under [Unit] IS flagged by systemd itself
-mkdir -p $W/homehub-gemini-refresh.service.d
-printf '[Unit]\nExecCondition=/bin/true\n' > $W/homehub-gemini-refresh.service.d/99-bad.conf
-SYSTEMD_UNIT_PATH=$W: systemd-analyze verify --man=no $W/homehub-gemini-refresh.service 2>&1 | sed 's/^/CONTROL: /'
+mkdir -p $W/homehub-antigravity-usage.service.d
+printf '[Unit]\nExecCondition=/bin/true\n' > $W/homehub-antigravity-usage.service.d/99-bad.conf
+SYSTEMD_UNIT_PATH=$W: systemd-analyze verify --man=no $W/homehub-antigravity-usage.service 2>&1 | sed 's/^/CONTROL: /'
 """
 
 
 def test_systemd_itself_accepts_the_generated_drop_ins_and_flags_a_misplaced_gate(tmp_path):
     # antigravity (SR-197): the collector unit and its generated drop-in, the same gate shape.
-    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini,antigravity",
+    box = ti.Box(tmp_path, ti.USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,antigravity",
                                           "AI_USAGE_USER_ACCOUNT=alice"])
     assert box.run(ti.SETUP_USAGE, STUB_HOME_BASE="/home").returncode == 0
     assert (box.units / "homehub-antigravity-usage.service.d" / "10-account.conf").exists()

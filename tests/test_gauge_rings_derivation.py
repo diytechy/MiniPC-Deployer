@@ -92,7 +92,7 @@ def slots(block):
 CASES = [
     ("codex,claude,opencode",
      [("claude", "claude", None), ("codex", None, None)]),
-    ("claude,claude2,codex,gemini,opencode",
+    ("claude,claude2,codex,opencode",
      [("claude", "claude", None), ("codex", None, None)]),
     ("claude2", []),
 ]
@@ -145,7 +145,7 @@ def test_tc2285_the_wall_providers_are_the_feeders():
 
 
 @pytest.mark.parametrize("sources", ["antigravity", "opencode,antigravity,codex,claude",
-                                     "antigravity,antigravity", "claude,claude2,codex,antigravity,gemini,opencode"])
+                                     "antigravity,antigravity", "claude,claude2,codex,antigravity,opencode"])
 def test_tc2244_the_pools_follow_the_panels_order_wherever_the_source_is_listed(tmp_path, sources):
     block = derived(tmp_path, sources)
     providers = [s["provider"] for s in block["slots"]]
@@ -331,7 +331,7 @@ def feeder_expected(value):
 
 
 # Expected slots are the WALL's providers among the sources (TC-2285): the default
-# list's OpenCode and a lone Gemini source derive no slot.
+# list's OpenCode and a lone second Claude account derive no slot.
 TABLE = [
     ("", ["claude", "codex"]),                       # unset
     ("AI_USAGE_SOURCES=\n", ["claude", "codex"]),     # empty
@@ -341,7 +341,7 @@ TABLE = [
     ("AI_USAGE_SOURCES=,\n", []),                                # commas only
     ("AI_USAGE_SOURCES= , ,\n", []),
     ("AI_USAGE_SOURCES=codex,claude\n", ["claude", "codex"]),
-    ("AI_USAGE_SOURCES='gemini'\n", []),
+    ("AI_USAGE_SOURCES='claude2'\n", []),
 ]
 
 

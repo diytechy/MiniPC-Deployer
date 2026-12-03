@@ -93,12 +93,13 @@ green one), so nothing about the behaviour looked wrong. Claude's
 `claude-code/<version>` agent and its `anthropic-beta` header are asserted by
 the same test.
 
-## Two more sources (2026-10-11, plan R2) — both opt-in
+## The opt-in sources
 
-`AI_USAGE_SOURCES` defaults to `codex,claude,opencode`. `claude2` and `gemini`
-need their own sign-ins, so neither switches itself on. The full set is
-`claude,claude2,codex,gemini,opencode`; `docs/config-reference.md` has the knobs
-and the exact edit-and-reload steps.
+`AI_USAGE_SOURCES` defaults to `codex,claude,opencode`. `claude2` (2026-10-11,
+plan R2) and `antigravity` (2026-11-22) need their own sign-ins, so neither
+switches itself on. The full set is `claude,claude2,codex,antigravity,opencode`;
+`docs/config-reference.md` has the knobs and the exact edit-and-reload steps.
+The `gemini` source added with `claude2` was deleted on 2026-12-03 (below).
 
 ### Claude account 2 — `claude2`
 
@@ -144,112 +145,24 @@ every migration line is a no-op. The new timer's `OnBootSec=3min` is already
 elapsed on a long-running hub, so the first renewal runs as soon as the timer is
 enabled — harmless, `/usage` costs nothing.
 
-### Gemini — `gemini`
+### Gemini — `gemini` (deleted 2026-12-03)
 
-    POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist
-         {"metadata":{"ideType":"IDE_UNSPECIFIED","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}
-      -> {"currentTier":{...},"cloudaicompanionProject":"<project id>",...}
-    POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota
-         {"project":"<project id>"}
-      -> {"buckets":[{"modelId","remainingFraction","resetTime","remainingAmount","tokenType"},...]}
-
-Authorization is `Bearer <access_token>` read from the CLI's
-`~/.gemini/oauth_creds.json`. Everything above is **read from the Gemini CLI
-source** (HEAD `9b6e026`, 2026-10-09: `code_assist/server.ts`, `types.ts`,
-`setup.ts`, `oauth2.ts`, `config/config.ts` `refreshUserQuota`), **not from an
-observed response** — no live call was possible when it was written. That is
-the opposite of this README's rule for the other three sources, so the parser is
-stricter than they are (below) and the list of what a first live run must
-confirm is at the end of this section.
-
-The plan's four open questions, answered from that source:
-
-1. **Where the project id comes from.** `loadCodeAssist` (`setup.ts`
-   `_doSetupUser`): an onboarded account's answer carries `currentTier` and
-   `cloudaicompanionProject`, and that is the id the CLI passes to
-   `retrieveUserQuota`. If the answer names none, the CLI falls back to the
-   operator's `GOOGLE_CLOUD_PROJECT`; the feeder's equivalent is
-   `AI_USAGE_GEMINI_PROJECT`. An answer with **no `currentTier`** is an account
-   the CLI would *onboard* (`onboardUser`, a mutating call); the feeder never
-   makes one and reports "not onboarded" instead.
-2. **Which bucket.** Buckets are per model. The gauge is the **lowest
-   `remainingFraction`** (the most-consumed one) among the models named in
-   `AI_USAGE_GEMINI_MODELS` — every bucket when it is blank — and **the label
-   says which** (`Gemini daily (all models)`, or the list). A named model with no
-   bucket refuses the whole reading, because the answer is a minimum and a quietly
-   missing bucket could be the lowest. The window is the 24 hours ending at that
-   bucket's own `resetTime`, kind `daily`; `check_window` refuses a bucket whose
-   reset is more than a day out, so a weekly bucket cannot be mis-sized as daily.
-3. **A refresh that costs no quota.** There is **no free CLI command**, unlike
-   Claude's `/usage`: in headless mode a slash command whose action returns
-   nothing falls through and **the literal text `/stats` is sent to the model**
-   (`nonInteractiveCli.ts`), one billed request per run against the very quota
-   being reported. What does renew the token without a model call is the Agent
-   Client Protocol: `gemini --acp`. With `selectedType` = `oauth-personal` and
-   the browser suppressed (`NO_BROWSER=true`), the CLI loads the cached
-   credential and **renews an expired access token at startup, before the
-   protocol loop begins** (`gemini.tsx`: "Do oauth before app renders" →
-   `getOauthClient`, whose google-auth-library `tokens` hook rewrites
-   `oauth_creds.json`); `authenticate` (`acp/acpRpcDispatcher.ts`) runs
-   `config.refreshAuth` once more. `gemini_auth_refresh.py` starts it, sends
-   `initialize` (the reply proves startup finished) then `authenticate`, and
-   stops, under `homehub-gemini-refresh.{service,timer}` (every 4 minutes,
-   because google-auth-library only renews inside a 5-minute window before
-   expiry: `DEFAULT_EAGER_REFRESH_THRESHOLD_MILLIS = 5 * 60 * 1000`,
-   `isTokenExpiring()` is `expiry_date <= now + threshold`, and the CLI does not
-   override it — read from google-auth-library 10.9.0 as bundled in
-   `@google/gemini-cli` 0.63.0; a 30-minute interval would renew nothing at +30
-   and land after expiry at about +62). It refuses to run unless
-   `security.auth.selectedType` is `oauth-personal` (because `authenticate`
-   *clears* the cached credentials to switch method) and unless a cached
-   credential exists, and prints one status line and nothing the CLI said.
-   **Observed against the real CLI** (`@google/gemini-cli` 0.63.0 from npm, dev
-   PC, an isolated `GEMINI_CLI_HOME` holding a *fake* credential): `--acp` is a
-   real flag, and a credential the CLI cannot renew does **not** produce an ACP
-   session at all — the CLI prints "Please visit the following URL to authorize
-   the application" on stdout and waits on stdin for a code, before the protocol
-   loop. The keeper recognises that prompt and exits **4** within seconds
-   (`gemini-refresh: DEAD LOGIN`), which is the Gemini dead-login journal
-   signature. **The happy path — a real, renewable credential — was not run**
-   (it needs the Owner's account): see below.
-4. **The feeder never mints or refreshes a Google token (SR-021).** It reads
-   `access_token` and `expiry_date` and spends the token on the two calls above.
-   It never reads `refresh_token`, never writes the file, and an access token
-   past its own `expiry_date` is reported (`gemini: the CLI's access token has
-   expired and has not been renewed`) rather than renewed. Using the CLI's
-   OAuth client from a second program is a grey area; the mitigation is that the
-   *CLI* is the only thing that ever uses it, from the account the CLI already
-   uses, and the feeder only borrows the resulting bearer token for the same
-   two calls the CLI makes.
-
-**Not proven (the first live run must confirm each):**
-
-* the two response shapes above against a real answer — particularly that
-  `remainingFraction` is *remaining* (it is named so in `types.ts`, and the CLI
-  multiplies it into "remaining"), that `resetTime` is RFC 3339, and that every
-  bucket for the models in use is daily;
-* what `tokenType` distinguishes, and whether buckets of two token types for one
-  model should be minimised together (they are today);
-* that `gemini --acp` renews the token on a **real** credential **without a model
-  call** and without opening a browser, on the hub's CLI build (the dead-login
-  half is observed, above; this is the live half). The proof is one
-  command: note `expiry_date` (the number only), run
-  `sudo systemctl start homehub-gemini-refresh.service`, and expect the journal
-  line `… the token's expiry moved forward`, and no new request in the quota.
-  If it does not hold the ring reads unavailable (fail closed), and the fallback
-  is signing in by hand every hour — i.e. Gemini is then not deployable
-  unattended, and the plan should be told;
-* that `ProtectHome=read-only` plus `ReadWritePaths=~/.gemini` is enough for the
-  CLI to run (it may want another path; a 226/NAMESPACE or a read-only error in
-  the journal would say which);
-* account risk from using an unofficial endpoint.
+The reader of Gemini CLI's own quota call, its token keeper
+(`gemini_auth_refresh.py`, `homehub-gemini-refresh.{service,timer}`) and its
+knobs (`AI_USAGE_GEMINI_*`) were deleted (HomeHub WI-214, Owner ruling D5):
+the plan's quota moved to the Antigravity CLI. `AI_USAGE_SOURCES` naming
+`gemini` is refused by name, by `setup-ai-usage.sh` and by the feeder;
+`setup-ai-usage.sh` removes the old keeper's timer, unit and drop-in from a hub
+that still has them. The account's `~/.gemini` stays: Antigravity keeps its
+sign-in there. `git log -- stack/ai-usage/gemini_auth_refresh.py` finds the
+reader's history.
 
 ## Antigravity — `antigravity` (2026-11-22, opt-in)
 
 Google stopped serving Google AI Pro and Ultra through Gemini CLI on
 2026-06-18 and moved them to the **Antigravity CLI, `agy`** (so the `gemini`
-source above reads a quota this household's plan no longer uses; it is switched
-off and kept for a week, Owner ruling D5). The plan with all the evidence is
+source read a quota this household's plan no longer uses; it was switched off,
+kept for a week and then deleted, Owner ruling D5). The plan with all the evidence is
 HomeHub `docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md`; the Owner's rulings in it
 (D1-D5) are what this section builds.
 
@@ -482,8 +395,7 @@ Up to fifteen gauges, upserted by id: `ai-usage-codex`, `ai-usage-claude-session
 `ai-usage-claude-weekly`, `ai-usage-claude-weekly-fable`,
 `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`, and — only for the
 opt-in sources — `ai-usage-claude2-session`, `ai-usage-claude2-weekly`,
-`ai-usage-claude2-weekly-fable`, `ai-usage-gemini-daily` and Antigravity's
-five (above). Each body is
+`ai-usage-claude2-weekly-fable` and Antigravity's four (above). Each body is
 `kind:"gauge"` with `unit:"%"`, `min:0`, `max:100`, `target:0`,
 `direction:"down"` and a `window`.
 
@@ -749,7 +661,6 @@ may catch an `AuthFailure` and re-raise a plain one. What counts:
 | any HTTP source | an HTTP **401** (`http_json`) |
 | `codex` | the server's `token_expired` (or a 401 stated as such) in the JSON-RPC error frame |
 | `claude`, `claude2` | the credential file parsed but carries **no usable key** — *Claude readers only*; the same words once came from a renamed OpenCode schema (`NoUsableKey` is a plain failure everywhere else) |
-| `gemini` | a 401, or the cached access token past its own `expiry_date` |
 
 **Confirmed over attempts and time** (`AUTH_CONFIRM_ATTEMPTS` = 2,
 `AUTH_CONFIRM_SECONDS` = 600; revised 2026-10-22 for the minute timer). A
@@ -946,8 +857,6 @@ on the hub metrics page. The feeder's half:
 
 ## Known gaps
 
-* **Gemini** — built from the CLI's source, not an observed response; see "Not
-  proven" under Gemini above.
 * **Antigravity** — the login's lifetime, the installed production unit and
   agy's output during an OAuth outage are not yet observed; see "Not proven"
   under Antigravity above.

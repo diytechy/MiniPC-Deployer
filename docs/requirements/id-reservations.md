@@ -58,6 +58,6 @@ truth for what each id means.
 | 2026-11-29 | Park dark backlights across suspend and journal the restored level (branch `resume-backlight-floor-2026-11-29`; SR-184). | LLR-1780..1789; TC-2290..2299 (used: LLR-1780..1782, TC-2290..2293) |
 
 | 2026-12-01 | Door view plays the hub's H.264, panel image half (HomeHub `docs/DOOR_VIDEO_MSE_PLAN_2026-12-01.md`, OfficeWallNaglight WSN-134) | LLR-1790; TC-2300..2301 (used: all; SR-017 covers the kiosk configuration) |
-| 2026-12-03 | Cloud build agent A, branch `claude_online-mpd-a` (HomeHub WI-073, WI-176, WI-068, WI-188, WI-214, WI-289, WI-222) | SN-058..059; SR-198..207; LLR-1800..1849; TC-2310..2379; IF-094..097 (used: LLR-1800, TC-2310 for WI-073; LLR-1801..1802, TC-2311..2312 for WI-176; LLR-1803, TC-2313..2315 for WI-068; SR-198, LLR-1804..1805, TC-2316..2320 for WI-188) |
+| 2026-12-03 | Cloud build agent A, branch `claude_online-mpd-a` (HomeHub WI-073, WI-176, WI-068, WI-188, WI-214, WI-289, WI-222) | SN-058..059; SR-198..207; LLR-1800..1849; TC-2310..2379; IF-094..097 (used: LLR-1800, TC-2310 for WI-073; LLR-1801..1802, TC-2311..2312 for WI-176; LLR-1803, TC-2313..2315 for WI-068; SR-198, LLR-1804..1805, TC-2316..2320 for WI-188; LLR-1806, TC-2321..2322 for WI-214) |
 
 The plan is HomeHub `docs/archive/2026-10-23/IMPLEMENTATION_PLAN_2026-10-22.md`.

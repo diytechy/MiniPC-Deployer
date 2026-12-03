@@ -5,20 +5,19 @@
 # the CLI itself wherever it is launched from.
 #
 #   /etc/claude-code/managed-settings.json  {"env":{"DISABLE_AUTOUPDATER":"1"}}
-#   /etc/gemini-cli/settings.json           {"general":{"enableAutoUpdate":false}}   (--gemini only)
 #
-# Existing content is MERGED, never replaced: another key in either file is the
+# Existing content is MERGED, never replaced: another key in the file is the
 # Owner's and survives, and so do the file's mode and owner. Unchanged files are
 # not rewritten; writes are temp file + fsync + rename. A file that is not JSON,
-# or whose `env`/`general` is not an object, is left untouched and reported.
+# or whose `env` is not an object, is left untouched and reported.
 #
-# Usage: install-updater-controls.sh [--gemini]
+# Usage: install-updater-controls.sh
+# (Its --gemini option went with the Gemini CLI, HomeHub WI-214; a hub's existing
+# /etc/gemini-cli/settings.json is inert and left alone.)
 # Seam: AI_CLI_ETC_DIR (default /etc), so a test runs unprivileged.
 set -euo pipefail
 
 ETC="${AI_CLI_ETC_DIR:-/etc}"
-WITH_GEMINI=0
-[ "${1:-}" = "--gemini" ] && WITH_GEMINI=1
 
 merge() {
     # merge <path> <dotted key path> <value-json>
@@ -76,6 +75,3 @@ PY
 }
 
 merge "$ETC/claude-code/managed-settings.json" env.DISABLE_AUTOUPDATER '"1"'
-if [ "$WITH_GEMINI" = 1 ]; then
-    merge "$ETC/gemini-cli/settings.json" general.enableAutoUpdate 'false'
-fi

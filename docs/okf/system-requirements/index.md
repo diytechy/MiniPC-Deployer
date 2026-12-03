@@ -68,7 +68,7 @@ resource: "generated"
 | [SR-064](SR-064.md) | Sure reporting controls and AI off |
 | [SR-065](SR-065.md) | LAN-only scheduled Sure logical backup |
 | [SR-066](SR-066.md) | Sure T3 secret handoff |
-| [SR-067](SR-067.md) | AI-usage feeder: second Claude account and Gemini readers (opt-in) |
+| [SR-067](SR-067.md) | AI-usage feeder: second Claude account reader (opt-in); the retired Gemini source refused… |
 | [SR-068](SR-068.md) | AI-usage feeder: a dead login goes grey and stays grey |
 | [SR-069](SR-069.md) | AI-usage feeder: the Codex reader reports why it failed |
 | [SR-070](SR-070.md) | Sleep feeder: the myAir score as the NagLight sleep gauge, one identity, status-only jour… |

@@ -360,7 +360,7 @@ if [ -f "$W/noseed.iso" ]; then
     check "C3 SIM ISO refused on production hostname" 2 "$?"
     # Without xorriso on PATH, install must refuse rather than accept by checksum alone.
     NOXOR_BIN=$W/noxor-bin; mkdir -p "$NOXOR_BIN"
-    for cmd in bash sh cat cp mv rm mkdir dirname basename stat df sync sha256sum cut grep findmnt install chmod printf head tail tr python3; do
+    for cmd in bash sh cat cp mv rm mkdir dirname basename stat df sync sha256sum cut grep findmnt install chmod printf head tail tr python3 flock mktemp; do
         p=$(command -v "$cmd" 2>/dev/null) && ln -sf "$p" "$NOXOR_BIN/$cmd"
     done
     PATH="$NOXOR_BIN" bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1
@@ -390,6 +390,26 @@ grep -q -- "--id kids-reinstall" <<< "$entry" && ok "the entry has the id reflas
 grep -qx 'GRUB_DEFAULT=saved' "$KIDS_ROOT/etc/default/grub.d/42-kids-image.cfg" && ok "GRUB_DEFAULT=saved so grub-reboot works" || bad "no GRUB_DEFAULT=saved"
 bash "$IMG" reflash >/dev/null 2>&1; check "reflash without --yes: refused" 2 "$?"
 bash "$IMG" reflash --yes >/dev/null 2>&1; check "reflash --yes with an image and an entry: proceeds" 0 "$?"
+# C12: unique staging path, armed-reflash refusal, and flock serialization.
+printf 'sentinel\n' > "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso.new"
+bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "C12 install with pre-existing .new uses unique mktemp staging" 0 "$?"
+check "C12 unique staging does not clobber a fixed .new path" "sentinel" "$(cat "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso.new" 2>/dev/null || echo gone)"
+rm -f "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso.new"
+leftover=$(find "$KIDS_ROOT/var/lib/kids-image" -maxdepth 1 -name 'kids-kiosk.iso.new.*' 2>/dev/null)
+check "C12 install leaves no .new.* staging file behind" "" "$leftover"
+mkdir -p "$KIDS_ROOT/boot/grub"
+printf '# GRUB Environment Block\nnext_entry=kids-reinstall\n' > "$KIDS_ROOT/boot/grub/grubenv"
+bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "C12 install refused while kids-reinstall is armed in GRUB" 2 "$?"
+rm -f "$KIDS_ROOT/boot/grub/grubenv"
+mkdir -p "$KIDS_ROOT/run"
+exec 7>"$KIDS_ROOT/run/kids-image.lock"
+flock -x 7
+bash "$IMG" install "$ISO" "$SHA" 7>&- >/dev/null 2>&1 &
+LOCK_BG=$!
+sleep 0.4
+kill -0 "$LOCK_BG" 2>/dev/null && ok "C12 concurrent install blocks on kids-image.lock" || bad "C12 concurrent install did not block on lock"
+exec 7>&-
+wait "$LOCK_BG"; check "C12 blocked install completes once lock is released" 0 "$?"
 if [ -f "$W/wipe.iso" ]; then
     cp "$W/wipe.iso" "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso"
     bash "$IMG" reflash --yes >/dev/null 2>&1; check "M3 reflash refuses a staged ISO with a non-preserving seed" 2 "$?"

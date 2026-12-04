@@ -41,10 +41,39 @@ if [ -n "$ROOT" ] && [ -z "${KIDS_IMAGE_VERIFIER:-}" ] && [ ! -e "$VERIFIER" ]; 
     VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kids-image-verify.py"
 fi
 ENTRY_ID=kids-reinstall
+LOCK_FILE=${KIDS_IMAGE_LOCK:-$ROOT/run/kids-image.lock}
+LOCK_HELD=0
+STAGE_ISO=""
 MIN_FREE_MARGIN=$(( 64 * 1024 * 1024 ))
+
+cleanup_stage_iso() { [ -n "$STAGE_ISO" ] && rm -f -- "$STAGE_ISO"; }
+trap cleanup_stage_iso EXIT
 
 log()    { echo "kids-image: $*"; logger -t kids-image -- "$*" 2>/dev/null || true; }
 refuse() { log "REFUSED: $*"; exit 2; }
+
+# acquire_lock: serialize install, grub and reflash against concurrent runs so
+# two installs cannot race staging or swap kids-kiosk.iso under reflash.
+acquire_lock() {
+    [ "$LOCK_HELD" = 1 ] && return 0
+    command -v flock >/dev/null 2>&1 || { log "FAILED: flock is unavailable"; exit 1; }
+    install -d -m 0755 "$(dirname "$LOCK_FILE")" || { log "FAILED: cannot create lock directory"; exit 1; }
+    exec 9>"$LOCK_FILE" || { log "FAILED: cannot open lock file $LOCK_FILE"; exit 1; }
+    flock -x 9 || { log "FAILED: could not lock $LOCK_FILE"; exit 1; }
+    LOCK_HELD=1
+}
+
+# reflash_armed: returns 0 when GRUB already has next_entry=kids-reinstall armed
+# for the next boot (refused by install so the armed ISO cannot be swapped).
+reflash_armed() {
+    if [ -n "$ROOT" ]; then
+        local envf=${KIDS_TEST_GRUBENV:-$ROOT/boot/grub/grubenv}
+        [ -r "$envf" ] && grep -qx "next_entry=$ENTRY_ID" "$envf"
+        return $?
+    fi
+    command -v grub-editenv >/dev/null 2>&1 || return 1
+    grub-editenv list 2>/dev/null | grep -qx "next_entry=$ENTRY_ID"
+}
 
 valid_sha256() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 valid_uuid()   { [[ "$1" =~ ^[0-9A-Fa-f-]{8,36}$ ]]; }
@@ -98,7 +127,7 @@ verify_reinstall_iso() {
     case "$verifier_abs" in /*) ;; *) verifier_abs="$PWD/$verifier_abs" ;; esac
     err=$(cd / && python3 -I "$verifier_abs" "$target" \
         --expected-hostname "$want_host" \
-        --expected-part-number "$want_partn" 2>&1) \
+        --expected-part-number "$want_partn" 9>&- 2>&1) \
         || refuse "ISO reinstall-seed check failed: ${err:-invalid reinstall seed}"
 }
 
@@ -143,6 +172,7 @@ update_grub() {
 
 do_grub() {
     local uuid
+    acquire_lock
     if [ ! -f "$IMAGE_DIR/$ISO_NAME" ]; then
         if [ -e "$GRUB_SCRIPT" ]; then rm -f "$GRUB_SCRIPT"; update_grub || exit 1; log "no image on the partition; the reinstall entry is removed"
         else log "no image on the partition; no reinstall entry"; fi
@@ -161,6 +191,8 @@ do_grub() {
 
 do_install() {
     local iso=${1:-} want=${2:-} size free got tmp
+    acquire_lock
+    reflash_armed && refuse "a one-shot reinstall ($ENTRY_ID) is already armed in GRUB; reboot or clear next_entry before installing a new ISO"
     [ -n "$iso" ] && [ ! -L "$iso" ] && [ -f "$iso" ] || refuse "no such ISO: '${iso}'"
     valid_sha256 "$want" || refuse "the second argument must be the ISO's SHA-256 (64 hex)"
     is_mounted || refuse "$IMAGE_DIR is not a mounted partition - this kiosk predates the image partition; reinstall it from the USB stick once"
@@ -169,19 +201,21 @@ do_install() {
     size=$(stat -c %s "$iso")
     free=$(( $(df --output=avail -B1 "$IMAGE_DIR" | tail -n 1) + $( [ -f "$IMAGE_DIR/$ISO_NAME" ] && stat -c %s "$IMAGE_DIR/$ISO_NAME" || echo 0) ))
     [ "$free" -gt $(( size + MIN_FREE_MARGIN )) ] || refuse "the image partition has room for $free bytes; the ISO is $size"
-    # Atomic: copy beside, check SHA-256 AND the preserving reinstall seed on
-    # the root-owned staged copy, then rename over. The old image stays bootable
-    # until the rename, and the reinstall entry names the file.
-    tmp=$IMAGE_DIR/$ISO_NAME.new
-    rm -f "$tmp"   # an old .new is only the remains of an interrupted copy
-    cp "$iso" "$tmp" || { rm -f "$tmp"; log "FAILED: could not copy the image onto the partition"; exit 1; }
+    # Atomic: copy to a unique temp file beside the target, check SHA-256 AND
+    # the preserving reinstall seed on the root-owned staged copy, then rename
+    # over. The old image stays bootable until the rename, and the reinstall
+    # entry names the file.
+    tmp=$(mktemp "$IMAGE_DIR/$ISO_NAME.new.XXXXXX") || { log "FAILED: could not create staging file in $IMAGE_DIR"; exit 1; }
+    STAGE_ISO=$tmp
+    cp "$iso" "$tmp" || { log "FAILED: could not copy the image onto the partition"; exit 1; }
+    chmod 0644 "$tmp" || { log "FAILED: could not set mode on staged image"; exit 1; }
     sync "$tmp" 2>/dev/null || true
-    [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$want" ] || { rm -f "$tmp"; log "FAILED: the copy on the partition does not match"; exit 1; }
+    [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$want" ] || { log "FAILED: the copy on the partition does not match"; exit 1; }
     if ! ( verify_reinstall_iso "$tmp" ); then
-        rm -f "$tmp"
         exit 2
     fi
-    mv "$tmp" "$IMAGE_DIR/$ISO_NAME" || { rm -f "$tmp"; log "FAILED: could not move the image into place"; exit 1; }
+    mv "$tmp" "$IMAGE_DIR/$ISO_NAME" || { log "FAILED: could not move the image into place"; exit 1; }
+    STAGE_ISO=""
     printf '%s  %s\n' "$want" "$ISO_NAME" > "$IMAGE_DIR/$ISO_NAME.sha256"
     log "image installed ($size bytes, sha256 $want)"
     do_grub
@@ -196,6 +230,7 @@ do_status() {
 }
 
 do_reflash() {
+    acquire_lock
     [ "${1:-}" = "--yes" ] || refuse "reflash ERASES the kiosk (everything but the image partition); say 'reflash --yes'"
     [ -f "$IMAGE_DIR/$ISO_NAME" ] || refuse "there is no image on the partition to reinstall from"
     [ -f "$GRUB_SCRIPT" ] || refuse "there is no reinstall entry; run 'kids-image grub' first"

@@ -86,9 +86,12 @@ manifest_problem() {
 # tar_entries_ok <tarball>: enforce archive path & member policy BEFORE root
 # extraction — every member is app or under app/ (no absolute path, no '..'),
 # only regular files, directories and internal symlinks are allowed (no
-# hardlinks, devices or FIFOs), and only app/chrome-sandbox may be setuid.
+# hardlinks, devices or FIFOs), no file or directory is group/world-writable,
+# and only app/chrome-sandbox may be setuid.
 tar_entries_ok() {
-    python3 - "$1" <<'PY' >/dev/null 2>&1
+    local tb=$1
+    case "$tb" in /*) ;; *) tb="$PWD/$tb" ;; esac
+    (cd / && python3 -I - "$tb" <<'PY' >/dev/null 2>&1
 import posixpath, sys, tarfile
 
 def fail():
@@ -112,9 +115,11 @@ for m in members:
         fail()
     norm = "/".join(parts)
     if m.isdir():
-        if m.mode & 0o6000:
+        if m.mode & 0o6022:
             fail()
     elif m.isreg():
+        if m.mode & 0o022:
+            fail()
         if norm == "app/chrome-sandbox":
             if m.mode & 0o2000:
                 fail()
@@ -130,6 +135,7 @@ for m in members:
     else:
         fail()
 PY
+    )
 }
 
 # sandbox_ok <app dir>: chrome-sandbox setuid and root-owned. A test against a
@@ -143,13 +149,18 @@ sandbox_ok() {
 }
 
 # verify_extracted_tree <dir>: walk the extracted app/ tree strictly (any error
-# aborts the scan), verifying only dirs/regular files/internal symlinks exist
-# and only chrome-sandbox carries a setuid bit.
+# aborts the scan), verifying only dirs/regular files/internal symlinks exist,
+# nothing is group- or world-writable, only chrome-sandbox carries a setuid bit,
+# and every path is root-owned (skipped only with KIDS_ROOT + KIDS_TEST_UNPRIVILEGED).
 verify_extracted_tree() {
-    python3 - "$1" <<'PY' >/dev/null 2>&1
+    local target=$1 require_root=1
+    case "$target" in /*) ;; *) target="$PWD/$target" ;; esac
+    if [ -n "$ROOT" ] && [ -n "${KIDS_TEST_UNPRIVILEGED:-}" ]; then require_root=0; fi
+    (cd / && python3 -I - "$target" "$require_root" <<'PY' >/dev/null 2>&1
 import os, stat, sys
 
 root = os.path.realpath(sys.argv[1])
+require_root = sys.argv[2] == "1"
 if not os.path.isdir(root):
     sys.exit(1)
 
@@ -161,11 +172,15 @@ def check_entry(path, rel):
         st = os.lstat(path)
     except OSError:
         sys.exit(1)
+    if require_root and (st.st_uid != 0 or st.st_gid != 0):
+        sys.exit(1)
     mode = st.st_mode
     if stat.S_ISDIR(mode):
-        if mode & 0o6000:
+        if mode & 0o6022:
             sys.exit(1)
     elif stat.S_ISREG(mode):
+        if mode & 0o022:
+            sys.exit(1)
         if rel == "chrome-sandbox":
             if mode & 0o2000:
                 sys.exit(1)
@@ -178,12 +193,14 @@ def check_entry(path, rel):
     else:
         sys.exit(1)
 
+check_entry(root, ".")
 for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
     for name in dirnames + filenames:
         full = os.path.join(dirpath, name)
         rel = os.path.relpath(full, root)
         check_entry(full, rel)
 PY
+    )
 }
 
 STAGE_DIR=""
@@ -201,7 +218,9 @@ cleanup_stage() {
 # folder. No pathname is reopened or pre-checked outside the pinned fd.
 stage_upload_file() {
     local dir=$1 name=$2 dst=$3 max=$4 label=$5
-    python3 - "$dir" "$name" "$dst" "$max" <<'PY' >/dev/null 2>&1 || refuse "cannot stage $label (must be a regular file within size cap in a non-symlink directory)"
+    case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+    case "$dst" in /*) ;; *) dst="$PWD/$dst" ;; esac
+    (cd / && python3 -I - "$dir" "$name" "$dst" "$max" <<'PY' >/dev/null 2>&1
 import os, stat, sys
 
 dir_path, name, dst_path, max_bytes = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -240,6 +259,7 @@ try:
 finally:
     os.close(dir_fd)
 PY
+    ) || refuse "cannot stage $label (must be a regular file within size cap in a non-symlink directory)"
 }
 
 installed_line() {  # <app dir>
@@ -312,9 +332,11 @@ do_install() {
     tar_entries_ok "$tarball" || refuse "$file violates archive path or member policy"
 
     mkdir -m 0755 "$stage/extract" || refuse "cannot create extraction folder in $stage"
-    # -p keeps the archive's modes, chrome-sandbox's setuid bit included; as
-    # root, tar also keeps its owners (0/0), which the sandbox needs.
-    tar -xpzf "$tarball" -C "$stage/extract" 2>/dev/null || refuse "$file did not unpack"
+    # --no-same-owner ensures root owns every extracted entry (never an archived
+    # non-root uid); -p preserves executable bits and chrome-sandbox's 4755
+    # setuid bit, while tar_entries_ok and verify_extracted_tree refuse any
+    # group/world-writable path or unexpected setuid/setgid bit.
+    tar --no-same-owner -xpzf "$tarball" -C "$stage/extract" 2>/dev/null || refuse "$file did not unpack"
     [ -d "$stage/extract/app" ] || refuse "$file did not unpack an app/ directory"
     extra=$(find "$stage/extract" -mindepth 1 -maxdepth 1 ! -name app 2>/dev/null) || refuse "failed to inspect extraction directory"
     [ -z "$extra" ] || refuse "$file unpacked unexpected top-level entries"

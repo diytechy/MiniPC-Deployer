@@ -81,7 +81,7 @@ image_part_number() {
 # shipped verifier confirm boot files, NoCloud metadata and the full preserving
 # storage graph against this kiosk's installed hostname and image partition.
 verify_reinstall_iso() {
-    local target=$1 err want_host want_partn
+    local target=$1 verifier_abs=$VERIFIER err want_host want_partn
     [ -n "$VERIFIER" ] && [ -r "$VERIFIER" ] \
         || refuse "ISO verifier ($VERIFIER) is unavailable - refusing without checking the reinstall seed"
     command -v python3 >/dev/null 2>&1 \
@@ -94,7 +94,9 @@ verify_reinstall_iso() {
     want_partn=$(image_part_number)
     valid_partn "$want_partn" \
         || refuse "cannot determine the partition number holding $IMAGE_DIR"
-    err=$(python3 "$VERIFIER" "$target" \
+    case "$target" in /*) ;; *) target="$PWD/$target" ;; esac
+    case "$verifier_abs" in /*) ;; *) verifier_abs="$PWD/$verifier_abs" ;; esac
+    err=$(cd / && python3 -I "$verifier_abs" "$target" \
         --expected-hostname "$want_host" \
         --expected-part-number "$want_partn" 2>&1) \
         || refuse "ISO reinstall-seed check failed: ${err:-invalid reinstall seed}"

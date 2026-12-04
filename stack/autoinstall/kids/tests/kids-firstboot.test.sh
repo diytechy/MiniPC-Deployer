@@ -175,6 +175,13 @@ grep -q '^parent PIN: *set$' <<< "$out" && ok "a valid PIN record: kids-status s
 firstboot
 grep -q 'parent PIN: set' "$W/fb.log" && ! grep -q 'NO PARENT PIN' "$W/fb.log" && ok "a PIN set: firstboot does not warn" || bad "firstboot with a PIN: $(grep -i pin "$W/fb.log")"
 
+# C9: planted json.py in caller cwd / PYTHONPATH must never load in kids-status.
+POISON=$W/poison-cwd; mkdir -p "$POISON"
+printf 'open("%s", "w").write("loaded")\nraise SystemExit(99)\n' "$W/poisoned-json" > "$POISON/json.py"
+(cd "$POISON" && PYTHONPATH="$POISON" bash "$KIDS/kids-status.sh" --pin) >/dev/null 2>&1; rc=$?
+check "C9 kids-status ignores planted json.py in caller cwd and PYTHONPATH" 0 "$rc"
+[ ! -e "$W/poisoned-json" ] && ok "C9 planted json.py was never imported" || bad "C9 planted json.py WAS IMPORTED!"
+
 echo "$PASS PASS  $FAIL FAIL"
 echo "FAILURES=$FAIL"
 [ "$FAIL" -eq 0 ]

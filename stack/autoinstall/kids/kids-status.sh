@@ -28,8 +28,10 @@ home=$(getent passwd "$KIOSK_USER" | cut -d: -f6)
 dir="$ROOT$home/.config/ottertube"
 
 pin_set() {
-    [ -n "$home" ] && [ -r "$dir/parent-auth.json" ] || return 1
-    python3 - "$dir/parent-auth.json" <<'PY' >/dev/null 2>&1
+    local auth="$dir/parent-auth.json"
+    [ -n "$home" ] && [ -r "$auth" ] || return 1
+    case "$auth" in /*) ;; *) auth="$PWD/$auth" ;; esac
+    (cd / && python3 -I - "$auth" <<'PY' >/dev/null 2>&1
 import json, math, re, sys
 
 B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
@@ -72,6 +74,7 @@ if not (is_b64_bytes(p.get("salt"), 16) and is_b64_bytes(p.get("hash"), 32)):
     sys.exit(1)
 sys.exit(0)
 PY
+    )
 }
 
 case "${1:-}" in

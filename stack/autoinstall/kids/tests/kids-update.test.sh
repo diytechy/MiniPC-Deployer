@@ -255,6 +255,12 @@ with tarfile.open(tb, "w:gz") as tf:
     elif kind == "unreadable-dir":
         ud = tarfile.TarInfo("app/locked"); ud.type = tarfile.DIRTYPE; ud.mode = 0o000
         tf.addfile(ud)
+    elif kind == "group-writable":
+        gw = tarfile.TarInfo("app/writable.txt"); gw.mode = 0o664; gw_data = b"hi"; gw.size = 2
+        tf.addfile(gw, io.BytesIO(gw_data))
+    elif kind == "world-writable-dir":
+        wd = tarfile.TarInfo("app/wdir"); wd.type = tarfile.DIRTYPE; wd.mode = 0o777
+        tf.addfile(wd)
 PY
     bash "$REPO/vmtest/make-kids-update.sh" --tarball "$tb" --key "$W/key.pem" >/dev/null || return 1
     echo "$d"
@@ -267,7 +273,24 @@ B_SU=$(make_custom_tar_build 8.5.0 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee setu
 bash "$UPDATE" install "$B_SU" >/dev/null 2>&1; check "C1 tarball with unexpected setuid file: refused" 2 "$?"
 B_UD=$(make_custom_tar_build 8.6.0 ffffffffffffffffffffffffffffffffffffffff unreadable-dir) || bad "C1 build unreadable-dir fixture"
 bash "$UPDATE" install "$B_UD" >/dev/null 2>&1; check "C1 unreadable dir failing tree scan: refused" 2 "$?"
+B_GW=$(make_custom_tar_build 8.7.0 1212121212121212121212121212121212121212 group-writable) || bad "C10 build group-writable fixture"
+bash "$UPDATE" install "$B_GW" >/dev/null 2>&1; check "C10 tarball with group-writable file: refused" 2 "$?"
+B_WD=$(make_custom_tar_build 8.8.0 2323232323232323232323232323232323232323 world-writable-dir) || bad "C10 build world-writable-dir fixture"
+bash "$UPDATE" install "$B_WD" >/dev/null 2>&1; check "C10 tarball with world-writable dir: refused" 2 "$?"
+out=$(KIDS_TEST_UNPRIVILEGED= bash "$UPDATE" install "$B_SYMTGT" 2>&1); rc=$?
+check "C10 non-root extracted tree without test bypass: refused" 2 "$rc"
+grep -q 'post-extract tree verification' <<< "$out" && ok "C10 non-root tree refused at post-extract tree verification" || bad "C10 non-root output: $out"
 check "C1 after all refusals 8.0.0 still runs" "8.0.0 8888888" "$(jq -r '"\(.version) \(.commit[0:7])"' "$APP_PARENT/app/build-info.json")"
+
+# C9: planted Python modules in caller's cwd or PYTHONPATH must never load.
+POISON=$W/poison-cwd; mkdir -p "$POISON"
+printf 'open("%s", "w").write("loaded")\nraise SystemExit(99)\n' "$W/poisoned-tarfile" > "$POISON/tarfile.py"
+printf 'open("%s", "w").write("loaded")\nraise SystemExit(99)\n' "$W/poisoned-yaml" > "$POISON/yaml.py"
+(cd "$POISON" && PYTHONPATH="$POISON" bash "$UPDATE" install "$B_SYMTGT") >/dev/null 2>&1; rc=$?
+check "C9 kids-app-update ignores planted tarfile.py in caller cwd and PYTHONPATH" 0 "$rc"
+[ ! -e "$W/poisoned-tarfile" ] && ok "C9 planted tarfile.py was never imported" || bad "C9 planted tarfile.py WAS IMPORTED!"
+# Put 8.0.0 back so subsequent checks stay consistent.
+bash "$UPDATE" install "$B8" >/dev/null 2>&1 || true
 
 kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null; LOOP_PID=""
 pkill -u "$(id -u)" -f "^$APP_PARENT/app" 2>/dev/null
@@ -345,6 +368,11 @@ if [ -f "$W/noseed.iso" ]; then
     [ ! -e "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" ] && ok "M3 refused installs leave no ISO on the partition" || bad "M3 refused install left an ISO"
 fi
 bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1; check "the stated ISO installs" 0 "$?"
+if [ -d "$POISON" ]; then
+    (cd "$POISON" && PYTHONPATH="$POISON" bash "$IMG" install "$ISO" "$SHA") >/dev/null 2>&1; rc=$?
+    check "C9 kids-image ignores planted yaml.py in caller cwd and PYTHONPATH" 0 "$rc"
+    [ ! -e "$W/poisoned-yaml" ] && ok "C9 planted yaml.py was never imported" || bad "C9 planted yaml.py WAS IMPORTED!"
+fi
 if [ -f "$W/sim.iso" ]; then
     echo "kids-kiosk-vmtest" > "$KIDS_ROOT/etc/hostname"
     bash "$IMG" install "$W/sim.iso" "$SHA_SIM" >/dev/null 2>&1

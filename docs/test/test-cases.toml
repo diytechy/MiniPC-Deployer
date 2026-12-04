@@ -3934,7 +3934,7 @@ level = "Static"
 method = """Run tests/test_tracker_bearer_and_finance_periods.py::test_every_tracker_poster_is_classified_tc1346 under pytest."""
 tier = "Smoke"
 parameters = "git ls-files stack"
-expected = """every file naming a tracker POST endpoint or feed knob is classified as a sender or not; none unclassified, none stale."""
+expected = """every file naming a tracker POST endpoint or feed knob — declaration-only manifests such as unit-env .env-keys files included — remains in discovery and is explicitly classified as a sender or a non-sender; none unclassified, none stale."""
 automated = "Yes"
 status = "Drafted"
 

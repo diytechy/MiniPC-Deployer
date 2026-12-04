@@ -208,7 +208,9 @@ do_install() {
     tmp=$(mktemp "$IMAGE_DIR/$ISO_NAME.new.XXXXXX") || { log "FAILED: could not create staging file in $IMAGE_DIR"; exit 1; }
     STAGE_ISO=$tmp
     cp "$iso" "$tmp" || { log "FAILED: could not copy the image onto the partition"; exit 1; }
-    chmod 0644 "$tmp" || { log "FAILED: could not set mode on staged image"; exit 1; }
+    # Root-only: a production ISO carries the filled installer configuration,
+    # Wi-Fi credentials included. GRUB reads it at boot, so no user ever needs to.
+    chmod 0600 "$tmp" || { log "FAILED: could not set mode on staged image"; exit 1; }
     sync "$tmp" 2>/dev/null || true
     [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$want" ] || { log "FAILED: the copy on the partition does not match"; exit 1; }
     if ! ( verify_reinstall_iso "$tmp" ); then

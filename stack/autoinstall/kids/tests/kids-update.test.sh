@@ -381,6 +381,7 @@ if [ -f "$W/sim.iso" ]; then
     bash "$IMG" install "$ISO" "$SHA" >/dev/null 2>&1
 fi
 check "the partition holds it, byte for byte" "$SHA" "$(sha256sum "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso" | cut -d' ' -f1)"
+check "the installed ISO is readable by its owner only (it carries Wi-Fi credentials)" 600 "$(stat -c %a "$KIDS_ROOT/var/lib/kids-image/kids-kiosk.iso")"
 [ -x "$GS" ] && ok "the GRUB script is written and executable" || bad "no executable $GS"
 entry=$(sh "$GS")
 grep -q "search --no-floppy --fs-uuid --set=root 0123-ABCD" <<< "$entry" && ok "the entry finds the partition by its UUID" || bad "entry: $entry"

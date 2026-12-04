@@ -598,7 +598,7 @@ the unit failed. After 12 consecutive waits a warning naming
 assumed.** The obvious construction does not work. On systemd 255,
 `EnvironmentFile=` assignments are applied **after every `Environment=`
 assignment, regardless of order**: an `Environment=WEIGHT_DEFINITIONS_DIR=…` in
-the drop-in *loses* to the unit's `EnvironmentFile=/opt/homehub/stack/.env`,
+the drop-in *loses* to the unit's `EnvironmentFile=` (then the whole stack .env; since WI-188 `/etc/homehub-env/homehub-weight.env`, rendered from it),
 even though drop-ins are parsed later, and even with both lines in one file and
 the `Environment=` second. All four orders were run. Two `EnvironmentFile=`
 lines, though, **are** applied in parse order with the last one winning, and

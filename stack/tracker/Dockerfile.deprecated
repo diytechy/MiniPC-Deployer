@@ -4,7 +4,7 @@
 # (WI-10.4, decision D1: the web container is NagLight's release artifact). This
 # stack consumes that image as `naglight:local`:
 #
-#     docker build -t naglight:local ../NagLight     # from a sibling checkout
+#     bash scripts/ensure-local-images.sh --rebuild --only naglight   # from a sibling checkout, stamped
 #
 # (or uncomment the `build:` fallback in docker-compose.yml to build from
 # ../../NagLight directly). This copy is kept only so the migration history of

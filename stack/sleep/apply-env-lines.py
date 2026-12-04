@@ -51,6 +51,7 @@ problem, 2 refused (the file is untouched).
 import argparse
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -392,12 +393,41 @@ def main(argv=None):
         data = read_backup(args.restore, args.env)      # validated BEFORE anything is touched
         locked_update(args.env, lambda _current: (data, None))
         print("restored %s from the backup (atomic replace)" % os.path.basename(args.env))
+        rerender_unit_env(args.env)
         return 0
     incoming = parse_incoming(sys.stdin.buffer.read())
     status = locked_update(args.env, lambda current: merge(current, incoming))
     for key in sorted(status):
         print("%-24s %s" % (key, status[key]))
+    rerender_unit_env(args.env)
     return 0
+
+
+def rerender_unit_env(env_path):
+    """Re-render the per-unit environment files after the LIVE .env changed.
+
+    The sleep and weight units load /etc/homehub-env/<unit>.env, rendered from
+    the stack .env (SR-198, HomeHub WI-188), so a key set here reaches them only
+    once that file is rendered again. homehub-unit-env.path does it on the
+    change too; this is so the next step of the install (setup-sleep.sh, or a
+    manual start) never reads a stale file. Only for the live .env: a copy
+    edited elsewhere is not what the units read. A failure is a WARNING, never
+    a failed apply - the .env change is already committed.
+    """
+    if os.path.realpath(env_path) != os.path.realpath(DEFAULT_ENV):
+        return
+    render = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "unit-env", "render-unit-env.py")
+    try:
+        done = subprocess.run([sys.executable, render, "--env-file", env_path],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              universal_newlines=True)
+    except OSError as exc:
+        print("WARNING: could not re-render /etc/homehub-env: %s" % exc)
+        return
+    if done.returncode != 0:
+        print("WARNING: could not re-render /etc/homehub-env (%s); run "
+              "sudo python3 %s" % (done.stderr.strip()[:200], render))
 
 
 if __name__ == "__main__":

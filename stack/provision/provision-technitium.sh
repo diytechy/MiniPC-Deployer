@@ -25,7 +25,8 @@
 #   provision-technitium.sh [--env PATH] [--host URL]
 # Env/.env keys consumed: DOMAIN, LAN_IP, TECHNITIUM_ADMIN_PASSWORD,
 #   TECHNITIUM_API_TOKEN_NAME, TECHNITIUM_FORWARDERS, TECHNITIUM_BLOCKLISTS,
-#   TRACKER_SUBDOMAIN, ACTUAL_SUBDOMAIN, MAIN_BOX_IP, EXTRA_SUBDOMAINS (SR-012),
+#   TRACKER_SUBDOMAIN, FINANCE_SERVICE (via finance-service.sh), MAIN_BOX_IP,
+#   EXTRA_SUBDOMAINS (SR-012),
 #   WALL_HOST (the kiosk site — the panel resolves it through this box),
 #   OTTERTUBE_SITE_ENABLED (empty: OTTERTUBE_ENABLED) + OTTERTUBE_SUBDOMAIN
 #   (the OtterTube site and update channel, SN-051, SR-126),
@@ -97,7 +98,6 @@ load_env_file "$ENV_FILE"
 : "${TECHNITIUM_ADMIN_PASSWORD:?TECHNITIUM_ADMIN_PASSWORD not set}"
 TOKEN_NAME="${TECHNITIUM_API_TOKEN_NAME:-automation}"
 TRACKER_SUBDOMAIN="${TRACKER_SUBDOMAIN:-tracker}"
-ACTUAL_SUBDOMAIN="${ACTUAL_SUBDOMAIN:-actual}"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 # jval KEY < json  → extract a top-level string value without needing jq.
@@ -275,7 +275,16 @@ main() {
     echo "zone + split-horizon records for ${DOMAIN}:"
     ensure_zone "$TOKEN"
     add_a "$TOKEN" "${TRACKER_SUBDOMAIN}.${DOMAIN}" "$LAN_IP"
-    add_a "$TOKEN" "${ACTUAL_SUBDOMAIN}.${DOMAIN}"  "$LAN_IP"
+    # (actual.<domain> is no longer added: it was the old redirect, gone since
+    # 2026-12-01. A record an earlier run made is left in the zone.)
+    # actual.admin.<domain> ONLY WHEN ACTUAL IS THE CHOSEN FINANCE SERVICE
+    # (FINANCE_SERVICE=actual, SR-099, LLR-1863): one finance service at a time,
+    # and the knob is read by the one shared reader, never here. A refused or
+    # absent knob adds nothing. A record an earlier run made stays in the zone
+    # when the choice changes; the Caddy site behind it is dormant then.
+    if [ "$(bash "$SCRIPT_DIR/finance-service.sh" choice --env "$ENV_FILE" 2>/dev/null)" = actual ]; then
+        add_a "$TOKEN" "actual.admin.${DOMAIN}" "$LAN_IP"
+    fi
     # Dormant Sure site still needs the LAN answer when the Owner enables it.
     # Implements: SR-062, LLR-1042.
     add_a "$TOKEN" "${SURE_SUBDOMAIN:-sure}.${DOMAIN}" "$LAN_IP"

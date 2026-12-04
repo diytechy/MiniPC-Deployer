@@ -36,6 +36,8 @@ SUITES=(
     "samba/tests/file-share-backup-producer.test.sh"
     "samba/tests/library-guard-stale-mount.test.sh"
     "samba/tests/library-guard-media.test.sh"
+    # The consecutive-red count across every external drive (SR-018, TC-2390).
+    "samba/tests/library-guard-red-run.test.sh"
     "provision/tests/provision-samba-paths.test.sh"
     "tracker/tests/defs-guard.test.sh"
     "provision/tests/restore-volumes.test.sh"
@@ -76,6 +78,13 @@ SUITES=(
     # SN-053 kids kiosk: which output carries OtterTube and touch (the session
     # itself is vmtest/test-kids-session.sh, which needs docker).
     "autoinstall/kids/tests/kids-outputs.test.sh"
+    # SR-208/209 kids kiosk updates: a signed build pushed, checked, swapped and
+    # seen running; the image partition's GRUB entry; the hub's push against
+    # stub ssh. A real sleep(1) plays OtterTube. About twenty seconds.
+    "autoinstall/kids/tests/kids-update.test.sh"
+    # WI-221 M1..M3: the kiosk's login shell on a real pty (no prompt, signals
+    # ignored), OtterTube's owned config keys merged, the parent-PIN check.
+    "autoinstall/kids/tests/kids-firstboot.test.sh"
 )
 
 if [ "${1:-}" = "--list" ]; then

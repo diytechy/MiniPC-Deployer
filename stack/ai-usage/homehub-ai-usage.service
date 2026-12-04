@@ -13,7 +13,7 @@ Description=HomeHub AI-usage feeder (SR-021, posts usage gauges to NagLight)
 Documentation=file:///opt/homehub/stack/ai-usage/README.md
 After=network-online.target homehub-firstboot.service
 Wants=network-online.target
-ConditionPathExists=/opt/homehub/stack/.env
+ConditionPathExists=/etc/homehub-env/homehub-ai-usage.env
 
 [Service]
 Type=oneshot
@@ -67,7 +67,10 @@ WorkingDirectory=/var/lib/homehub-ai
 Environment=CODEX_HOME=/var/lib/homehub-ai-codex
 ReadWritePaths=/var/lib/homehub-ai-codex
 
-EnvironmentFile=/opt/homehub/stack/.env
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188): rendered from the stack .env by
+# stack/unit-env/render-unit-env.py from homehub-ai-usage.env-keys. The whole .env
+# used to be loaded here, so every secret in it reached this process and its children.
+EnvironmentFile=/etc/homehub-env/homehub-ai-usage.env
 # --check re-runs the identity and destination refusals as their own process,
 # under this unit's User=, so a box configured to guess an identity or to post
 # off-box fails BEFORE the real run.

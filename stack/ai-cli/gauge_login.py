@@ -10,7 +10,7 @@ this over `ssh -t`.
     gauge_login.py login <source>   one sign-in, in YOUR terminal, then verifies it
     gauge_login.py menu             same as no argument
 
-Sources: claude, claude2, codex, antigravity, gemini, opencode, google-health (alias
+Sources: claude, claude2, codex, antigravity, opencode, google-health (alias
 weight), myair and tracker-sheet (the last two have no tool-run sign-in: they print the
 step).
 
@@ -30,7 +30,7 @@ Seams (tests; the defaults are the production values), mirroring ai-cli-status.s
   GAUGE_LOGIN_HOME         that account's home            (getent passwd)
   GAUGE_LOGIN_RUNAS        prefix to act as the account   ("runuser -u ACCT --"); set-but-empty = none
   GAUGE_LOGIN_PYTHON       interpreter the account runs   (/usr/bin/python3)
-  GAUGE_LOGIN_FEEDER_LOG / _WEIGHT_LOG / _GEMINI_LOG / _ANTIGRAVITY_LOG
+  GAUGE_LOGIN_FEEDER_LOG / _WEIGHT_LOG / _ANTIGRAVITY_LOG
                            files standing in for the journals
   GAUGE_LOGIN_NOW          the clock (epoch seconds)
   GAUGE_LOGIN_ASSUME_TTY   1 = treat stdin/stdout as a terminal
@@ -62,28 +62,27 @@ PROVIDER_IDS = ("opencode-go", "opencode")      # ai_usage_feeder _OPENCODE_PROV
 # --- the sources -------------------------------------------------------------------------
 # kind: "usage" (homehub-ai-usage.service, gauge ids prefixed ai-usage-<name>),
 #       "health" (homehub-weight.service), "manual" (no tool-run sign-in).
-ORDER = ["claude", "claude2", "codex", "antigravity", "gemini", "opencode", "google-health", "myair",
+ORDER = ["claude", "claude2", "codex", "antigravity", "opencode", "google-health", "myair",
          "tracker-sheet"]
 ALIASES = {"weight": "google-health", "heart": "google-health", "sheet": "tracker-sheet",
            "sleep": "myair", "google": "google-health", "agy": "antigravity"}
 LABELS = {"claude": "Claude (account 1)", "claude2": "Claude (account 2)", "codex": "Codex",
-          "antigravity": "Antigravity", "gemini": "Gemini", "opencode": "OpenCode",
+          "antigravity": "Antigravity", "opencode": "OpenCode",
           "google-health": "Google Health (weight + heart)",
           "myair": "myAir (sleep)", "tracker-sheet": "Tracker Google Sheet"}
-KIND = {"claude": "usage", "claude2": "usage", "codex": "usage", "antigravity": "usage", "gemini": "usage",
+KIND = {"claude": "usage", "claude2": "usage", "codex": "usage", "antigravity": "usage",
         "opencode": "usage", "google-health": "health", "myair": "manual", "tracker-sheet": "manual"}
 # What each source's gauges are called on the wall (the feeder's GAUGE_SPECS is the authority;
 # tests/test_gauge_login.py compares this list to it).
 GAUGES = {
     "claude": ["ai-usage-claude-session", "ai-usage-claude-weekly", "ai-usage-claude-weekly-fable"],
     "claude2": ["ai-usage-claude2-session", "ai-usage-claude2-weekly", "ai-usage-claude2-weekly-fable"],
-    "codex": ["ai-usage-codex"],
+    "codex": ["ai-usage-codex", "ai-usage-codex-session"],
     # ONE source, TWO providers (one per pool), so these ids do not share the
     # source's prefix: `key_belongs` matches them by this list, not by prefix.
     # Argon's pool, and its gauge, ended 2026-11-23 (ANTIGRAVITY_BUCKETS).
     "antigravity": ["ai-usage-antigravity-session", "ai-usage-antigravity-weekly",
                     "ai-usage-antigravity3p-session", "ai-usage-antigravity3p-weekly"],
-    "gemini": ["ai-usage-gemini-daily"],
     "opencode": ["ai-usage-opencode-weekly", "ai-usage-opencode-monthly"],
     "google-health": ["weight", "weight-waist", "heart"],
     "myair": ["sleep"],
@@ -95,8 +94,8 @@ HEALTH_LINE = re.compile(r"^(?:weight|heart):\s+([a-z-]+)\s+(live|UNAVAILABLE)\s
 # What the feeders print when a login is the reason a read failed (and ONLY then): a throttle,
 # a network failure or a bad payload print UNAVAILABLE gauges with none of these.
 #   usage:  ai_usage_feeder.auth_line()  "<source>: authentication failure, attempt N over Ns ..."
-#           (every AuthFailure: Claude's blanked key, Codex token_expired, Gemini's expired CLI
-#           token, OpenCode/vendor HTTP 401), and NoUsableKey "<source>: credential <path> carries
+#           (every AuthFailure: Claude's blanked key, Codex token_expired, Antigravity's
+#           confirmed auth, OpenCode/vendor HTTP 401), and NoUsableKey "<source>: credential <path> carries
 #           no usable key".
 #   health: weight_feeder "<weight|heart>: sign-in failure N of M ..."
 AUTH_USAGE = re.compile(r"ai-usage:\s+([a-z0-9]+): authentication failure\b")
@@ -220,7 +219,7 @@ class Ctx(object):
 
     # -- what the box is configured to need
     def enabled(self, name):
-        if name in ("claude", "claude2", "codex", "antigravity", "gemini", "opencode"):
+        if name in ("claude", "claude2", "codex", "antigravity", "opencode"):
             if self.env.get("AI_USAGE_ENABLED", "false") != "true":
                 return False
             raw = self.env.get("AI_USAGE_SOURCES") or "codex,claude,opencode"
@@ -233,7 +232,7 @@ class Ctx(object):
 
     def cred_path(self, name):
         knob = {"claude": "AI_USAGE_CLAUDE_CREDENTIALS", "claude2": "AI_USAGE_CLAUDE2_CREDENTIALS",
-                "gemini": "AI_USAGE_GEMINI_CREDENTIALS", "opencode": "AI_USAGE_OPENCODE_AUTH",
+                "opencode": "AI_USAGE_OPENCODE_AUTH",
                 "google-health": "WEIGHT_TOKEN_FILE"}.get(name)
         # Antigravity has no knob: agy decides where its login lives (a file under the
         # account's home, measured 2026-11-22), and nothing else reads it.
@@ -241,7 +240,6 @@ class Ctx(object):
                    "claude2": self.home + "/.claude-2/.credentials.json",
                    "codex": self.codex_home + "/auth.json",
                    "antigravity": self.home + "/.gemini/antigravity-cli/antigravity-oauth-token",
-                   "gemini": self.home + "/.gemini/oauth_creds.json",
                    "opencode": self.home + "/.local/share/opencode/auth.json",
                    "google-health": "/var/lib/homehub-weight/tokens/google-health-token.json"}.get(name)
         return (self.env.get(knob) if knob else None) or default
@@ -308,14 +306,6 @@ def opencode_key_present(path):
         if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
             return True
     return False
-
-
-def gemini_auth_type(ctx):
-    try:
-        with open(ctx.home + "/.gemini/settings.json", encoding="utf-8") as handle:
-            return json.load(handle)["security"]["auth"]["selectedType"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
 
 
 # --- feeder evidence -----------------------------------------------------------------------
@@ -566,15 +556,6 @@ def source_row(ctx, name):
         if not opencode_key_present(path):
             row.update(state="owed", detail="no workspace key in " + path)
             return row
-    elif name == "gemini":
-        if not _nonempty(path):
-            row.update(state="owed", detail="no credential at " + path)
-            return row
-        selected = gemini_auth_type(ctx)
-        if selected != "oauth-personal":
-            row.update(state="owed", detail="auth type is %s, not oauth-personal: sign in with "
-                       "\"Login with Google\"" % (selected or "not selected"))
-            return row
     elif name == "antigravity" and not _nonempty(path):
         # A MISSING login file is "owed" on a first setup, but it can also be a login that
         # DIED: agy may delete its own token when Google refuses a refresh. So the feeder's
@@ -687,9 +668,6 @@ INTRO = {
                    "choose 'No, exit'. The login is already saved by then and the hub needs no "
                    "trust anywhere. I then run the collector and the feeder and check for a live "
                    "Antigravity gauge.",
-    "gemini": "This opens Gemini's own screen. Choose 'Login with Google', open the link it "
-              "prints and paste the code back. Then type ONE short prompt (it onboards the "
-              "account; without it the gauge says 'no currentTier') and quit with /quit or Ctrl+C twice.",
     "opencode": "You will be asked to paste the OpenCode workspace key; it is hidden as you "
                 "type and never shown. Create that key at opencode.ai with Permissions = Read "
                 "only: it can then read the usage gauge but cannot spend on a model call.",
@@ -716,7 +694,6 @@ def cli_login_argv(ctx, name):
         "codex": ("/usr/local/bin/codex login --device-auth", ["CODEX_HOME=" + ctx.codex_home]),
         "antigravity": ("/usr/local/bin/agy", ["AGY_CLI_DISABLE_AUTO_UPDATE=true",
                                                "AGY_CLI_HIDE_ACCOUNT_INFO=true"]),
-        "gemini": ("/usr/local/bin/gemini", ["NO_BROWSER=true"]),
     }[name]
     cwd = "cd %s 2>/dev/null || cd ~; " % ANTIGRAVITY_STATE_DIR if name == "antigravity" else "cd ~ && "
     return (ctx.runas + ["env", "HOME=" + ctx.home, "PATH=" + PATH_ENV] + extras
@@ -912,7 +889,7 @@ def login_one(ctx, name):
               "until it is; there will be nothing to verify." % (name, source_row(ctx, name)["detail"]))
     guard = account1_fingerprint(ctx) if name == "claude2" else None
     since = None
-    if name in ("claude", "claude2", "codex", "antigravity", "gemini"):
+    if name in ("claude", "claude2", "codex", "antigravity"):
         rc = spawn_interactive(cli_login_argv(ctx, name), 900 if name == "codex" else 1800)
         print("(the sign-in command ended, exit %s; that is not the verdict)" % rc)
     elif name == "opencode":
@@ -932,17 +909,6 @@ def login_one(ctx, name):
         print("!! ACCOUNT 1's CREDENTIAL OR ~/.claude.json CHANGED DURING THE ACCOUNT 2 SIGN-IN.")
         print("!! Account 1 may now be signed in as the wrong account. Run: login claude")
         print("!" * 72)
-    if name == "gemini":
-        selected = gemini_auth_type(ctx)
-        print("gemini auth type: %s" % (selected or "not selected"))
-        if selected != "oauth-personal":
-            failed = True
-            print("It must be oauth-personal: sign in again with 'Login with Google'.")
-        run_quiet(ctx.systemctl + ["start", "homehub-gemini-refresh.service"], 60)
-        keeper = ctx.journal("homehub-gemini-refresh.service", "GAUGE_LOGIN_GEMINI_LOG")
-        if "DEAD LOGIN" in journal_text_since(keeper, since):
-            failed = True
-            print("homehub-gemini-refresh reports DEAD LOGIN: the sign-in did not take.")
     if name == "antigravity":
         if not _nonempty(ctx.cred_path(name)):
             failed = True
@@ -1000,7 +966,7 @@ def cmd_menu(ctx):
     print(render_table(rows))
     worst = 0
     # Ask only about what is dead or due: owed sources are deliberate deferrals (Claude 2,
-    # Gemini) and `unavailable` is not a sign-in problem, so those are listed, not asked.
+    # say) and `unavailable` is not a sign-in problem, so those are listed, not asked.
     asked = [r for r in rows if r["state"] == "DEAD" or r["flag"]]
     listed = [r["source"] for r in rows if r["state"] in ("owed", "unavailable")]
     try:

@@ -616,7 +616,7 @@ def token_document(payload, minted_at, scope=SCOPE, client_key=CLIENT_ID_KEY):
     WHAT IS DELIBERATELY NOT IN IT:
 
       * THE CLIENT SECRET. The feeder receives the pair through its unit's
-        `EnvironmentFile=/opt/homehub/stack/.env`, so writing it here would put
+        `EnvironmentFile=/etc/homehub-env/homehub-weight.env` (SR-198), so writing it here would put
         a second copy of the household's Google client secret on disk, in a
         second place, to be rotated separately. The household has exactly ONE
         Google OAuth client - oauth2-proxy's - and everything that needs it

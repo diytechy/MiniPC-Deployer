@@ -141,6 +141,35 @@
 #define AEC_LEVEL_TIME_CONSTANT_MS 75.0
 #define AEC_LEVEL_UPDATE_INTERVAL_MS 50
 
+/* ── the microphone watchdog (SR-029, LLR-1861) ──────────────────────────── */
+
+/* NO MICROPHONE FRAME FOR THIS LONG MEANS THE CAPTURE HAS STALLED. On
+ * 2026-11-25 three audio readers on the panel hung around a suspend and resume
+ * on a device that stopped delivering without reporting an error; this daemon
+ * read its microphone with a blocking snd_pcm_readi() and would have waited
+ * forever in the same place. The figure is the capture watchdog's
+ * (wall_capture.py, 5 s): long enough that no ordinary scheduling hiccup at a
+ * 5.33 ms block reaches it, short enough that a dead microphone is noticed
+ * while somebody is still in the room. */
+#define AEC_MIC_STALL_MS 5000
+/* Stalls in a row, with not one frame between them, before the shell stops
+ * reopening and exits non-zero: the unit's Restart= and its start limit then
+ * own the problem, which is the honest place for a device that two in-process
+ * restarts could not bring back. */
+#define AEC_MIC_STALL_EXIT_COUNT 3
+
+typedef enum {
+    AEC_CAPTURE_FLOWING = 0,
+    AEC_CAPTURE_STALLED
+} aec_capture_state;
+
+/* What the shell must do after a wait for a microphone frame timed out. */
+typedef enum {
+    AEC_STALL_NONE = 0,        /* keep waiting */
+    AEC_STALL_REOPEN,          /* journal it and restart both captures */
+    AEC_STALL_EXIT             /* journal it and exit non-zero */
+} aec_stall_action;
+
 /* ── types ───────────────────────────────────────────────────────────────── */
 
 /* The geometry a profile contributes, and nothing else. NO GAIN, LEVEL OR
@@ -267,6 +296,12 @@ typedef struct {
     bool level_valid;
     int64_t level_updated_ms;
     int64_t last_block_ms;
+
+    /* the microphone watchdog: wall_capture.py's words, `flowing` and `stalled` */
+    aec_capture_state capture_state;
+    int64_t last_mic_frame_ms;       /* the last frame, or the last stall verdict */
+    int32_t consecutive_stalls;      /* since the last frame */
+    int32_t stalls_this_session;
 } aec_policy;
 
 /* ── the pure API ────────────────────────────────────────────────────────── */
@@ -311,6 +346,19 @@ void aec_policy_xrun(aec_policy *policy, int64_t now_ms);
 aec_decision aec_policy_drift(aec_policy *policy, int64_t now_ms, double slip_ppm,
                               int64_t window_ms, bool valid, bool accuracy_reported,
                               int64_t accuracy_ns, bool link_timestamps);
+
+/** A whole microphone block arrived. Returns true when it ends a stall
+ *  episode, so the shell journals the recovery once. */
+bool aec_policy_mic_frame(aec_policy *policy, int64_t now_ms);
+
+/** A bounded wait for the microphone ended with no frame. Returns
+ *  AEC_STALL_NONE while the gap since the last frame is under AEC_MIC_STALL_MS;
+ *  at the bound it declares `stalled`, restarts the clock (so a gap of N stalls
+ *  ONCE, not on every later wait), and asks for a reopen -- or, on the
+ *  AEC_MIC_STALL_EXIT_COUNT-th stall in a row with no frame between, an exit. */
+aec_stall_action aec_policy_mic_wait(aec_policy *policy, int64_t now_ms);
+
+const char *aec_capture_state_name(aec_capture_state state);
 
 /** The word for the status block and for the Settings pane. */
 const char *aec_state_name(aec_state state);

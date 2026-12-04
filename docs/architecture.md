@@ -45,13 +45,14 @@ graph LR
     panel["wall panel<br/>(2nd image · cage kiosk)"] -->|"LAN only :WALL_PORT"| caddy
     caddy -->|"wall host: /32 + identity injected<br/>(NO oauth2-proxy)"| tracker
     caddy -->|"*.admin sites: forward_auth"| aauth["admin-auth<br/>one admin login"]
-    caddy -->|"actual.admin (signed in)"| actual["Actual Budget"]
     caddy -->|"dns.admin via the admin bridge gateway"| tech
     backup["bash backup service<br/>(systemd timer)"] -.->|"wake (WoL) then cifs INGEST + volume: sources"| net
     backup -.->|"mirror network shares into"| lib[("library tree<br/>(on-box)")]
     lib -.->|"the client is pointed at chosen paths"| ice["IceDrive client<br/>(on-box, SR-015 session)"]
     ice -.->|syncs| cloud([IceDrive cloud])
-    fa["finance-auditor<br/>(profile until FA G-Final)"] -.->|triggers bank sync| actual
+    fa["finance-auditor<br/>(profile until FA G-Final)"] -.->|reads the ledger| sure["Sure<br/>(profile sure)"]
+    caddy -->|"actual.admin (signed in)"| actual["Actual Budget<br/>(only if FINANCE_SERVICE=actual)"]
+    fa -.->|"or reads this ledger"| actual
     fa -.->|de-identified status| tracker
     subgraph observability ["admin portal (127.0.0.1 publishes)"]
       kuma["Uptime-Kuma"]
@@ -82,7 +83,8 @@ graph LR
   site (SR-004).
 - **The admin portal (ADMIN_PORTAL_PLAN, P1–P4, 2026-09-25):** every
   browser-only management UI — Homepage (`admin.`), Uptime-Kuma, Dozzle, the
-  Technitium console and Actual — is published on `127.0.0.1` only and reached
+  Technitium console and, when it is the chosen finance service, Actual — is
+  published on `127.0.0.1` only and reached
   through a Caddy site under `*.admin.<domain>` behind **one admin login**:
   `admin-auth`, a second oauth2-proxy in password mode, asked by Caddy's
   `forward_auth` on every request. It replaced per-site basic_auth, because a
@@ -178,7 +180,7 @@ graph LR
 | `stack/caddy/Caddyfile` | reverse-proxy routing + auth model (+ commented tier-2 sites) |
 | `stack/autoinstall/` | Ubuntu autoinstall + first-boot bring-up (the AWOW core) |
 | `stack/autoinstall/wall/` | image target 2 — the wall panel: graphical variant, hardware-quirk fixes, sleep window, burn-in checklist |
-| `stack/autoinstall/kids/` | image target 3 — the kids kiosk: OtterTube under sway, TV mirror (`kids-outputs.sh`); built by `vmtest/export-ottertube.sh` + `build-repacked-iso.sh --target kids` (`vmtest/lib/kids.sh`) |
+| `stack/autoinstall/kids/` | image target 3 — the kids kiosk: OtterTube under sway, TV mirror (`kids-outputs.sh`); hub-pushed signed builds (`kids-app-update.sh`, `kids-push.sh`, signed by `vmtest/make-kids-update.sh`) and a reinstall from its install-image partition (`kids-image.sh`, reinstall seed `vmtest/lib/kids_reinstall_seed.py`), SR-208/SR-209; built by `vmtest/export-ottertube.sh` + `build-repacked-iso.sh --target kids` (`vmtest/lib/kids.sh`) |
 | `stack/wall-shell/` | payload dir the kiosk site serves as its document root (the OfficeWallNaglight build; IF-005) |
 | `stack/provision/` | idempotent Technitium provisioning + headless health check |
 | `stack/media-arr/` | opt-in HolyArrs and SABnzbd lifecycle and MediaDrive project quota (SR-012) |
@@ -191,7 +193,7 @@ graph LR
 | [`stack/scratch/`](../stack/scratch/README.md) | SN-050: the NVMe scratch volume (18 GiB ext4 LV with one hard project quota per writer), its non-destructive provisioner and the mount guard every writer runs before each new file (SR-102..SR-104, IF-071) |
 | [`stack/door/`](../stack/door/README.md) | SN-050: the door relay (go2rtc pinned by digest; the doorbell's one RTSP session re-served on the LAN), the copy-only recorder onto `/srv/scratch/door`, and the gate/cutover/cost tooling (SR-105..SR-107, IF-070) |
 | [`stack/camera-remote/`](../stack/camera-remote/README.md) | SN-057: the camera page - a third go2rtc (the relays' pinned image) re-serving the door relay and the living-room relay (video only) to `cameras.<domain>` through Caddy, MSE only, no listener (a unix socket Caddy binds), every camera behind Caddy's one shared login and the door alone open without it to the LAN (`CAMERA_VIEW_DOOR_OPEN_CIDR`), one straightened door picture (`door_flat`: the panel's v360 projection by default, tunable by `CAMERA_VIEW_FLAT_*`, `h264_vaapi`), kept running in `always` mode by a warm consumer unit; the source allow-list over `LAN_CIDR` (SR-170..SR-174, IF-087) |
-| [`stack/ottertube/`](../stack/ottertube/README.md) | SN-051: OtterTube on the hub - the daily per-item ytdl-sub run of the private curated list onto `/srv/scratch/ottertube`, OtterTube's own indexer (hard-linked publication), the read-only media server and Caddy's LAN-only OtterTube site (SR-113..SR-117, IF-072, IF-073); the site also serves the desktop app's signed update channel from `updates/` (SR-125, SR-127, IF-075), and the site and the library are switched separately (`OTTERTUBE_SITE_ENABLED`, empty following `OTTERTUBE_ENABLED`; SR-126) |
+| [`stack/ottertube/`](../stack/ottertube/README.md) | SN-051: OtterTube on the hub (the video library RETIRED on the household hub 2026-12-03, HomeHub A77; the mechanism stays, off by default, and the site and update channel stay) - the daily per-item ytdl-sub run of the private curated list onto `/srv/scratch/ottertube`, OtterTube's own indexer (hard-linked publication), the read-only media server and Caddy's LAN-only OtterTube site (SR-113..SR-117, IF-072, IF-073); the site also serves the desktop app's signed update channel from `updates/` (SR-125, SR-127, IF-075), and the site and the library are switched separately (`OTTERTUBE_SITE_ENABLED`, empty following `OTTERTUBE_ENABLED`; SR-126) |
 | [`stack/macgames/`](../stack/macgames/site/README.md) | SR-179, SR-180: the macgames site - the Systemless build of three classic-Mac games (OtterTube home add-ons) served read-only by Caddy at the fixed LAN-only name `macgames.<domain>` from `site/`, which ships a README only (the bundle holds the Owner's personal disk images: delivered by hand, gitignored, never in the ISO, an export or a backup); off until `MACGAMES_SITE_ENABLED` is exactly `true`; `tests/macgames-lab.sh` runs the real block under the hub's Caddy image |
 | `sim/` | V1 homehub-sim — the full stack vs fictional stand-ins (Dex, Samba, mock shims) |
 | `vmtest/` | V3 — the real autoinstall ISO booted in Hyper-V (SIM secrets only) |

@@ -1,0 +1,16 @@
+# homehub-unit-env.path - re-render the per-unit environment files whenever the
+# stack .env changes (SR-198, LLR-1804; HomeHub WI-188).
+#
+# Without this, an edit to the stack .env would reach a unit only after a setup
+# script or the next boot re-rendered its file. PathChanged= fires when the file
+# is closed after a write, and on a rename into place (the tools that rewrite
+# the .env atomically do that).
+[Unit]
+Description=Watch the stack .env for the per-unit environment files
+
+[Path]
+PathChanged=/opt/homehub/stack/.env
+Unit=homehub-unit-env.service
+
+[Install]
+WantedBy=multi-user.target

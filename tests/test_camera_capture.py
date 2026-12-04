@@ -266,7 +266,22 @@ def test_tc1763_ensure_makes_a_private_tree_in_its_project(tmp_path, monkeypatch
     monkeypatch.setattr(cc.scratch, "set_project", lambda p, i: projects.__setitem__(p, (i, True)))
     monkeypatch.setattr(cc.scratch, "get_project_quota", lambda d, i: (0, quotas.get(i, 0)))
     monkeypatch.setattr(cc.scratch, "set_project_quota", lambda d, i, m: quotas.__setitem__(i, m * cc.MIB))
-    monkeypatch.setattr(os, "chown", lambda *a: None)
+    # The tree must end root:root. The test runs as an ordinary user (hermetic
+    # tests refuse root), so chown is recorded instead of made, and stat reports
+    # the recorded owner: otherwise the second ensure() sees the tester's owner
+    # and, rightly, wants to fix it again (WI-222).
+    owners = {}
+    real_stat = os.stat
+    monkeypatch.setattr(os, "chown", lambda p, u, g: owners.__setitem__(str(p), (u, g)))
+
+    def owned_stat(p, *a, **k):
+        st = real_stat(p, *a, **k)
+        if str(p) not in owners:
+            return st
+        u, g = owners[str(p)]
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, u, g,
+                               st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+    monkeypatch.setattr(os, "stat", owned_stat)
     envf = write_env(tmp_path)
     first = cc.ensure(envf, "livingroom", act_log=lambda t: None)
     cam = str(mount / "Training" / "livingroom")

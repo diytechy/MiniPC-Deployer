@@ -163,6 +163,12 @@ HTML_ANCHOR_RE = re.compile(r"""<a\s[^>]*\b(?:name|id)\s*=\s*["']([^"']+)["']"""
 # A URL scheme (http:, mailto:, …) or protocol-relative // marks an external link.
 EXTERNAL_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.\-]*:|//)")
 MD_SUFFIXES = (".md", ".markdown")
+# Reason recorded for a link whose missing target lies in a SIBLING directory
+# of the repo root: a sibling repo (`../HomeHub/...`) the household keeps checked out beside this
+# one locally, but which a CI runner or a lone clone does not have. This checker
+# owns intra-repo links only, so such a link is reported as a note and never
+# fails the run; a missing target INSIDE the root is still a hard finding.
+SIBLING_REASON = "outside this repo; sibling checkout absent"
 # The gen_okf.py knowledge bundle: a fully-generated tree gated by its own
 # `gen_okf.py --check`. Dropped from doc discovery below so this tool never lints
 # generated output (the gen_arch_map/gen_trajectory/check_doc_refs idiom); the
@@ -369,6 +375,42 @@ def rel(path, root):
         return path.as_posix()
 
 
+def _inside(path, root):
+    """True when `path` lies at or under `root` (both resolved)."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _in_sibling_repo(path, root):
+    """True when `path` lies inside a sibling directory of `root`.
+
+    `../HomeHub/x.md` resolves to <parent>/HomeHub/x.md: two or more parts under
+    the parent, the first naming another directory. A link that climbs above
+    the root by mistake (`../../x.md` from docs/) lands directly in the parent
+    and stays a hard finding.
+    """
+    if _inside(path, root):
+        return False
+    try:
+        parts = path.relative_to(root.parent).parts
+    except ValueError:
+        return False
+    return len(parts) >= 2 and parts[0] != root.name
+
+
+def split_sibling(broken):
+    """Separate links into absent sibling repos from real broken links.
+
+    Returns (broken, sibling): `sibling` holds the entries whose reason is
+    SIBLING_REASON, which main() reports as a count and never fails on.
+    """
+    sibling = [b for b in broken if b[3] == SIBLING_REASON]
+    return [b for b in broken if b[3] != SIBLING_REASON], sibling
+
+
 def check_links(parsed, docs, root):
     """Validate every outbound link; build the doc->doc reachability graph.
 
@@ -394,7 +436,10 @@ def check_links(parsed, docs, root):
                 continue
             target = (d.parent / unquote(path_part)).resolve()
             if not target.exists():
-                broken.append((src, lineno, dest, "target not found"))
+                reason = (
+                    SIBLING_REASON if _in_sibling_repo(target, root) else "target not found"
+                )
+                broken.append((src, lineno, dest, reason))
                 continue
             if target.is_dir():
                 continue  # a link to a directory that exists is fine
@@ -967,6 +1012,12 @@ def main():
     parsed = {d: parse_doc(d) for d in docs}
 
     broken, graph = check_links(parsed, docs, root)
+    broken, sibling = split_sibling(broken)
+    if sibling:
+        print(
+            "check_docs: note - {} link(s) point into sibling repos that are not "
+            "checked out here; not checked".format(len(sibling))
+        )
     roots = entry_roots(root, docs, args.docs, args.entry)
     orphans = find_orphans(docs, graph, roots, root)
     genuine_orphans, expected_orphans = partition_orphans(

@@ -8,7 +8,8 @@
 #   admin-auth  — the ONE admin login in front of every *.admin.<domain> site
 #                 (ADMIN_PORTAL_PLAN, P1-P4; replaced per-site basic_auth)
 #   tracker     — the NagLight web container (image naglight:local, WI-10.1/10.4)
-#   actual      — Actual Budget (finances)
+#   actual      — Actual Budget, ONLY when FINANCE_SERVICE=actual (profile
+#                 `actual`; one finance service at a time, SR-099)
 #   (ddns was retired 2026-10-15: the hub publishes no public record; the
 #    apex is served externally. See the note where the service used to be.)
 #
@@ -112,10 +113,9 @@ services:
       DOMAIN: ${DOMAIN}
       LAN_IP: ${LAN_IP}
       TRACKER_HOST: ${TRACKER_SUBDOMAIN}.${DOMAIN}
-      ACTUAL_HOST: ${ACTUAL_SUBDOMAIN}.${DOMAIN}
       SURE_HOST: ${SURE_SUBDOMAIN:-sure}.${DOMAIN}
       # The LLM gateway site (SR-043). Joined here from a bare subdomain label,
-      # exactly as TRACKER_HOST and ACTUAL_HOST above are. LAN/tunnel only: it
+      # exactly as TRACKER_HOST above is. LAN/tunnel only: it
       # resolves through Technitium's split-horizon record, never publicly.
       LLM_GATEWAY_HOST: ${LLM_GATEWAY_SUBDOMAIN}.${DOMAIN}
       # Office-wall kiosk site (SR-016). WALL_HOST is a T1 private name in the
@@ -491,9 +491,11 @@ services:
   tracker:
     # NagLight is the canonical build now (its repo owns the Dockerfile, WI-10.4).
     # LOCAL BUILD STEP (Q10.2: build locally, no registry yet). From a sibling
-    # NagLight checkout run:
-    #     docker build -t naglight:local ../NagLight
-    # then `docker compose up -d` here consumes that image.
+    # NagLight checkout run, from this stack dir:
+    #     bash ../scripts/ensure-local-images.sh --rebuild --only naglight
+    # then `docker compose up -d` here consumes that image. That build labels it
+    # homehub.source.revision=<commit>; a plain `docker build`, or the fallback
+    # below, labels nothing and export-images.sh cannot tell its vintage (SR-006).
     image: naglight:${TRACKER_IMAGE_TAG}
     # FALLBACK — let compose build the image from a sibling ../NagLight checkout
     # instead of a pre-built tag. Uncomment if you'd rather `compose build` it.
@@ -653,9 +655,20 @@ services:
       retries: 5
       start_period: 20s
 
+  # actual (Actual Budget): ONE OF THE TWO FINANCE SERVICES, run only when
+  # FINANCE_SERVICE=actual (SR-099, LLR-1807). The Owner, 2026-12-03: "the
+  # configuration should typically be for a single finance service (None,
+  # Sure, or Actual Budget)". The `actual` profile is OWNED BY THAT KNOB, not
+  # by hand: firstboot adds it to the bulk `up` exactly when the knob reads
+  # actual and strips it otherwise (stack/provision/finance-service.sh), and
+  # stops (never removes) a running actual container when the knob says
+  # otherwise. Sure is the other choice and keeps its own unit (SR-100).
+  # Its ledger volume is EXTERNAL (bottom of file): no compose command can
+  # delete it, chosen or not.
   actual:
     image: actualbudget/actual-server:${ACTUAL_IMAGE_TAG}
     container_name: actual
+    profiles: ["actual"]
     environment:
       # The port INSIDE the container. Not the .env knob of the same name, which
       # is the loopback HOST port below.
@@ -669,7 +682,7 @@ services:
     # reach it; `ssh -L 5006:127.0.0.1:5006 hub@homehub` now works. It is not a
     # LAN door — 127.0.0.1 is not reachable from any other machine.
     ports:
-      - "127.0.0.1:${ACTUAL_PORT}:5006"
+      - "127.0.0.1:${ACTUAL_PORT:-5006}:5006"
     # `default` stays: finance-auditor reaches http://actual:5006 over it (FA
     # IF-002). `admin` is how Caddy's actual.admin.<domain> site gets here.
     networks:
@@ -707,22 +720,20 @@ services:
     environment:
       TZ: ${TIMEZONE}                  # RUN_AT is read as BOX-LOCAL time (FA SR-001)
       RUN_AT: ${FINANCE_RUN_AT}
-      # ROLLBACK ONLY since the 2026-10-22 cutover (SR-099, LLR-1205): FA reads
-      # these three only with DATA_SOURCE=actual, or as an image older than the
-      # Sure bridge. They stay passed so a rollback is one knob and a recreate,
-      # never a compose edit. Actual over the compose-internal bridge ONLY (FA
-      # IF-002/SR-003) — never the actual.admin.<domain> route, which sits
-      # behind a browser login.
+      # Read by FA only with DATA_SOURCE=actual, i.e. on a box whose
+      # FINANCE_SERVICE is actual (SR-099, LLR-1807). Passed always, so that
+      # switching the ledger is the knob and a recreate, never a compose edit.
+      # Actual over the compose-internal bridge ONLY (FA IF-002/SR-003) —
+      # never the actual.admin.<domain> route, which sits behind a browser login.
       ACTUAL_URL: http://actual:5006
-      ACTUAL_SYNC_ID: ${FINANCE_ACTUAL_SYNC_ID}        # ROLLBACK only
-      ACTUAL_PASSWORD: ${FINANCE_ACTUAL_PASSWORD}      # ROLLBACK only
-      # actual | sure. The template default stays actual (SR-099, LLR-1206):
-      # it is the one source a bare template satisfies unattended (firstboot's
-      # provision-actual.sh sets Actual's password), while sure also needs
-      # FINANCE_SURE_API_KEY, minted by hand in Sure, and fails FA's startup
-      # config check without it. The hub's own config selects sure (the
-      # Owner's cutover ruling, 2026-10-22). Actual stays installed.
-      DATA_SOURCE: ${FINANCE_DATA_SOURCE:-actual}
+      ACTUAL_SYNC_ID: ${FINANCE_ACTUAL_SYNC_ID:-}
+      ACTUAL_PASSWORD: ${FINANCE_ACTUAL_PASSWORD:-}
+      # actual | sure: FOLLOWS FINANCE_SERVICE (firstboot logs a mismatch).
+      # The template default is sure (SR-099, LLR-1206), the ledger the
+      # template chooses. Sure needs FINANCE_SURE_API_KEY, minted by hand in
+      # Sure; without it FA's startup config check fails, which is why this
+      # service is profile-gated. FINANCE_SERVICE=none leaves FA out entirely.
+      DATA_SOURCE: ${FINANCE_DATA_SOURCE:-sure}
       SURE_URL: ${FINANCE_SURE_URL:-http://sure-web:3000}
       SURE_API_KEY: ${FINANCE_SURE_API_KEY:-}
       # X-Forwarded-User for the feed post (the tracker runs multi-user, so a
@@ -744,7 +755,7 @@ services:
       - sure
     volumes:
       - finance_snapshots:/snapshots          # LAN-only audit artifacts (FA SR-005/006)
-      - finance_actual_data:/data/actual      # ROLLBACK only: the @actual-app/api cache (DATA_SOURCE=actual)
+      - finance_actual_data:/data/actual      # the @actual-app/api cache, used with DATA_SOURCE=actual; re-creatable
       # The serving-periods DIRECTORY (holds serving-periods.json), read-only.
       # A DIRECTORY, never the file: replacing a bind-mounted file swaps its
       # inode and detaches the mount, so the container would keep reading the
@@ -754,8 +765,9 @@ services:
       # no finance gauge (it says so in its log), never a made-up table.
       - ${FINANCE_PERIODS_CONFIG_DIR:-/etc/homehub-finance}:/config:ro
     # WHAT THE AUDITOR WAITS FOR AT START (SR-099, LLR-1204). Both ledgers are
-    # OPTIONAL `service_healthy` dependencies; the tracker, which every source
-    # posts to, stays required. Compose cannot key a dependency on DATA_SOURCE,
+    # OPTIONAL `service_healthy` dependencies (at most one of them runs, as
+    # FINANCE_SERVICE chooses); the tracker, which every source posts to,
+    # stays required. Compose cannot key a dependency on DATA_SOURCE,
     # and `required: false` (Compose >= 2.20; the hub runs v5.5.1) behaves the
     # way each source needs. Measured on a toy project, Compose v5.3.0, with
     # the hub's v5.5.1 parsing it the same way (2026-10-22):
@@ -798,7 +810,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Sure household ledger: opt-in preparation beside unchanged Actual.
+  # Sure household ledger: one of the two finance services (FINANCE_SERVICE,
+  # SR-099), still switched by SURE_ENABLED and its own unit (SR-100).
   # Implements: SR-060, SR-061, SR-062, LLR-1040..LLR-1042.
   # All raw ledger/storage/dumps are NEVER-OFFSITE, like finance_snapshots.
   # IMAGE: the Owner's FORK of Sure, built locally (scripts/build-sure-image.sh),
@@ -2627,7 +2640,16 @@ volumes:
   caddy_config:
   tracker_data:
   tracker_drive_tokens:
+  # Actual's ledger (budget files and its bank link). EXTERNAL, so no compose
+  # command — `down -v` included, with or without the `actual` profile — can
+  # delete it (SR-099, LLR-1807). The name is the one compose itself gave it
+  # before (project prefix), so an existing hub's volume is the same volume.
+  # External also means compose never CREATES it: firstboot and
+  # restore-volumes.sh create it, labelled as compose would, when
+  # FINANCE_SERVICE=actual (stack/provision/finance-service.sh volume-name).
   actual_data:
+    external: true
+    name: ${COMPOSE_PROJECT_NAME}_actual_data
   # UI-configured provider/indexer credentials. Local backup only.
   holyarrs_config:
   sabnzbd_config:
@@ -2637,7 +2659,9 @@ volumes:
   ntfy_data:
   ntfy_cache:
   # finance-auditor (IF-004): snapshots are LAN-only PRIVATE finance data —
-  # back up via volume: source, NEVER offsite; the api cache is re-creatable.
+  # back up via volume: source, NEVER offsite. finance_actual_data is FA's
+  # @actual-app/api cache (DATA_SOURCE=actual): re-creatable, so it stays an
+  # ordinary volume, which FA can mount on every box whatever the choice.
   finance_snapshots:
   finance_actual_data:
   # tier-2 opt-in volumes (SR-012) — created only when a profile first starts.

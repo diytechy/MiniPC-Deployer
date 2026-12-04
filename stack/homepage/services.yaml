@@ -26,7 +26,7 @@
         siteMonitor: http://172.28.92.1:5380
     - Actual:
         href: https://actual.admin.{{HOMEPAGE_VAR_DOMAIN}}/
-        description: Budget (its own password as well)
+        description: Actual Budget, if it is the chosen finance service (its own password as well)
         siteMonitor: http://actual:5006
     - HolyArrs:
         href: https://media.admin.{{HOMEPAGE_VAR_DOMAIN}}/

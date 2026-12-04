@@ -60,19 +60,16 @@ fiction). The calls were made on 2026-09-09 from the dev PC:
             field is exactly the fabricated reading the feed contract was
             tightened to stop.
 
-Two readers were added 2026-10-11 (plan R2, docs/GAUGE_RINGS_AND_SLEEP_PLAN):
+One reader was added 2026-10-11 (plan R2, docs/GAUGE_RINGS_AND_SLEEP_PLAN):
 
   claude2   the same endpoint as `claude`, for a SECOND account whose CLI
             config lives in its own CLAUDE_CONFIG_DIR. Ids `ai-usage-claude2-*`.
-  gemini    POST https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota,
-            the call behind Gemini CLI's own `/stats` (gemini-cli
-            packages/core/src/code_assist/server.ts and config/config.ts
-            `refreshUserQuota`, HEAD 9b6e026), after one `loadCodeAssist` call
-            for the project id. The body shape comes from that SOURCE, not from
-            an observed response: no live call was possible when it was written,
-            so the parser is pinned to `types.ts` and README.md lists what is
-            still unproven. Unlike the three observed sources above it fails
-            closed on anything it does not recognise.
+
+The `gemini` reader added beside it (Gemini CLI's quota call) was deleted on
+2026-12-03 (HomeHub WI-214): Google moved the Owner's plan to the Antigravity
+CLI, and the Owner ruled (D5, 2026-11-22) that the source be switched off and
+deleted after a week. A hub whose AI_USAGE_SOURCES still names it is refused by
+name (RETIRED_SOURCES).
 
 One reader was added 2026-11-22 (HomeHub docs/ANTIGRAVITY_RINGS_PLAN_2026-11-22.md):
 
@@ -1084,171 +1081,6 @@ def opencode_rolling_reading(bucket, now):
     return Reading(percent, end, None)
 
 
-# ── Gemini: the quota call Gemini CLI's own `/stats` makes ──────────────────
-#
-# SOURCE OF TRUTH, AND ITS LIMIT. Written from gemini-cli HEAD 9b6e026
-# (2026-10-09) -- `packages/core/src/code_assist/types.ts` (RetrieveUserQuota*,
-# BucketInfo, LoadCodeAssist*), `server.ts` (the two POSTs) and `config.ts`
-# (`refreshUserQuota`, the only caller) -- and NOT from an observed response.
-# Every other parser in this file was written after a real call; this one could
-# not be, so it is deliberately stricter than they are: it accepts only the
-# fields `types.ts` declares, refuses a window it cannot stand behind, and any
-# surprise is "unavailable". README.md ("Gemini") lists what a first live run
-# must confirm.
-#
-#   POST {base}:loadCodeAssist  {"metadata":{ideType,platform,pluginType:"GEMINI"}}
-#        -> {"currentTier":{...},"cloudaicompanionProject":"<id>", ...}
-#   POST {base}:retrieveUserQuota  {"project":"<id>"}
-#        -> {"buckets":[{"modelId","remainingFraction","resetTime",
-#                        "remainingAmount","tokenType"}, ...]}
-#
-# `remainingFraction` is REMAINING, 0..1. This file's Reading holds CONSUMED
-# percent (the vendors' own convention elsewhere), so it is inverted here, once.
-GEMINI_GAUGE_KEY = "ai-usage-gemini-daily"
-GEMINI_LABEL_BASE = "Gemini daily"
-# The plan's call ("Buckets are per model and probably daily"): a Gemini quota
-# bucket is treated as a 24-hour window ending at its `resetTime`. That is an
-# assumption, and `check_window` is what keeps it honest: a bucket whose reset
-# is more than a day away (a weekly or monthly bucket) puts `now` outside the
-# window it claims, and the whole reading is refused rather than mis-sized.
-GEMINI_WINDOW_SECONDS = 24 * 3600
-GEMINI_DEFAULT_BASE_URL = "https://cloudcode-pa.googleapis.com/v1internal"
-_GEMINI_MODEL_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_GEMINI_PROJECT_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
-
-def parse_gemini_models(raw):
-    """The configured model list, as a de-duplicated list of ids ([] = all).
-
-    Raises SourceFailure on a malformed id: a typo that silently narrowed the
-    gauge to nothing would be a gauge that never moves.
-    """
-    out = []
-    for item in (raw or "").split(","):
-        item = item.strip()
-        if not item:
-            continue
-        if not _GEMINI_MODEL_ID.match(item):
-            raise SourceFailure(
-                "gemini: AI_USAGE_GEMINI_MODELS has an entry that is not a model "
-                "id (letters, digits, . _ - only, 64 max)")
-        if item not in out:
-            out.append(item)
-    return out
-
-
-def gemini_label(models):
-    """The gauge label, which SAYS which bucket the number is.
-
-    The plan's rule: one bucket stands for the whole provider (the lowest
-    remaining fraction among the models in use), so the label has to name the
-    set it is the minimum of. An overlong list falls back to a count -- never a
-    silently truncated list, which would name fewer models than the number
-    covers.
-    """
-    if not models:
-        return "%s (all models)" % GEMINI_LABEL_BASE
-    label = "%s (%s)" % (GEMINI_LABEL_BASE, ", ".join(models))
-    if len(label) > RUNE_LIMIT:
-        label = "%s (lowest of %d models)" % (GEMINI_LABEL_BASE, len(models))
-    return label
-
-
-def parse_gemini_project(payload, configured=None):
-    """The project id out of a `loadCodeAssist` answer, or SourceFailure.
-
-    The CLI's own rule (`setup.ts` `_doSetupUser`): an onboarded account carries
-    `currentTier`, and the project is `cloudaicompanionProject` if the server
-    names one, else the operator's own GOOGLE_CLOUD_PROJECT. An account with no
-    `currentTier` is one the CLI would ONBOARD (`onboardUser`, a mutating call),
-    and this feeder never makes one -- it refuses and says why.
-    """
-    if not isinstance(payload, dict):
-        raise SourceFailure("gemini: loadCodeAssist answer is not an object")
-    if not isinstance(payload.get("currentTier"), dict):
-        raise SourceFailure(
-            "gemini: loadCodeAssist returned no currentTier - this account has "
-            "not been onboarded; run `gemini` once, signed in, as the feeder's "
-            "account. The feeder never onboards an account itself.")
-    project = payload.get("cloudaicompanionProject")
-    if isinstance(project, str) and _GEMINI_PROJECT_ID.match(project):
-        return project
-    if project not in (None, ""):
-        raise SourceFailure("gemini: loadCodeAssist named a project id of an "
-                            "unexpected shape")
-    if configured and _GEMINI_PROJECT_ID.match(configured):
-        return configured
-    raise SourceFailure(
-        "gemini: no project id - loadCodeAssist named none and "
-        "AI_USAGE_GEMINI_PROJECT is unset (the CLI needs GOOGLE_CLOUD_PROJECT "
-        "for this account type too)")
-
-
-def parse_gemini_quota(payload, now, models=()):
-    """Turn one `retrieveUserQuota` answer into {gauge key: Reading}.
-
-    Contract:
-      Inputs:  payload: the decoded JSON body; now: this cycle's clock;
-               models: the configured model ids, or () for every bucket.
-      Outputs: {GEMINI_GAUGE_KEY: Reading} for the bucket with the LOWEST
-               remainingFraction (the most-consumed one), window = the 24 h
-               ending at that bucket's own `resetTime`.
-      Raises:  SourceFailure on a non-object, no `buckets`, no usable bucket, a
-               configured model with no bucket, and a bucket whose window
-               `check_window` refuses.
-
-    A bucket with no `modelId` or no numeric `remainingFraction` is skipped, as
-    the CLI itself skips it (`config.ts` refreshUserQuota). Every OTHER fault
-    is fatal to the reading, and that is deliberate: the answer is a minimum, so
-    quietly dropping a malformed bucket could drop the very one that was lowest
-    and report headroom that is not there.
-
-    Implements: LLR-1049
-    """
-    if not isinstance(payload, dict):
-        raise SourceFailure("gemini: quota answer is not an object")
-    buckets = payload.get("buckets")
-    if not isinstance(buckets, list):
-        raise SourceFailure("gemini: quota answer has no buckets list")
-    pool = []
-    for bucket in buckets:
-        if not isinstance(bucket, dict):
-            continue
-        model = bucket.get("modelId")
-        fraction = bucket.get("remainingFraction")
-        if not isinstance(model, str) or not model:
-            continue
-        if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
-            continue
-        if not _GEMINI_MODEL_ID.match(model):
-            raise SourceFailure("gemini: a bucket names a model id of an "
-                                "unexpected shape")
-        if not math.isfinite(fraction) or fraction < 0.0 or fraction > 1.0:
-            raise SourceFailure("gemini: %s remainingFraction outside 0..1" % model)
-        pool.append((model, float(fraction), bucket.get("resetTime")))
-    if not pool:
-        raise SourceFailure("gemini: quota answer carries no usable bucket")
-    returned = sorted(set(m for m, _f, _r in pool))
-    if models:
-        missing = [m for m in models if m not in returned]
-        if missing:
-            raise SourceFailure(
-                "gemini: no quota bucket for configured model(s) %s; the vendor "
-                "returned: %s" % (", ".join(missing), ", ".join(returned[:12])))
-        pool = [entry for entry in pool if entry[0] in models]
-    # Validate EVERY candidate's window before choosing (see the docstring).
-    checked = []
-    for model, fraction, reset in pool:
-        where = "gemini " + model
-        end, length = check_window(
-            None if reset is None else parse_iso8601_utc(reset, where),
-            GEMINI_WINDOW_SECONDS, now, where)
-        checked.append((fraction, end, model, length))
-    fraction, end, _model, length = min(checked)
-    consumed = min(max((1.0 - fraction) * 100.0, 0.0), 100.0)
-    return {GEMINI_GAUGE_KEY: Reading(check_percent(consumed, "gemini"), end, length)}
-
-
 # ── Antigravity: the collector's file, never `agy` itself ───────────────────
 #
 # Google stopped serving Google AI Pro / Ultra through Gemini CLI on 2026-06-18
@@ -1548,10 +1380,6 @@ GAUGE_SPECS = (
     GaugeSpec("ai-usage-claude2-weekly", "Claude 2 weekly", "🧠", "claude2"),
     GaugeSpec("ai-usage-claude2-weekly-fable", "Claude 2 F5", "🧠", "claude2",
               optional=True),
-    # The sparkle is the nearest emoji to Gemini's mark; the panel keys its
-    # brand marks on the provider id in the gauge id (`gemini`) or on this
-    # emoji, whichever the panel builder bundles.
-    GaugeSpec(GEMINI_GAUGE_KEY, gemini_label(()), "✨", "gemini"),
 ) + tuple(
     # One source, two providers (one per pool): see ANTIGRAVITY_BUCKETS for the
     # ids, the labels and which are optional. Built from that table so the ids
@@ -1562,19 +1390,10 @@ GAUGE_SPECS = (
 
 
 def gauge_specs(env):
-    """GAUGE_SPECS with the Gemini label naming the configured models.
-
-    Never raises: a malformed model list leaves the default label, and the
-    reader reports the malformed list as the failure it is.
-    """
-    try:
-        label = gemini_label(parse_gemini_models(env.get("AI_USAGE_GEMINI_MODELS")))
-    except SourceFailure:
-        return GAUGE_SPECS
-    return tuple(
-        GaugeSpec(spec.key, label, spec.icon, spec.source, spec.optional)
-        if spec.key == GEMINI_GAUGE_KEY else spec
-        for spec in GAUGE_SPECS)
+    """The gauges this feeder posts. `env` is accepted and unused: the one
+    configurable label (the Gemini source's model list) went with that source
+    (HomeHub WI-214), and the callers keep their shape."""
+    return GAUGE_SPECS
 
 
 def build_gauge(spec, value, observed_at, window_end, window_seconds, badge=None):
@@ -3073,8 +2892,9 @@ def http_json(url, headers, timeout, data=None):
     token to a request.
 
     `data` (a JSON-encodable object) turns the call into a POST with
-    `Content-Type: application/json`. Gemini's two calls are POSTs; nothing
-    else about the opener changes -- same redirect refusal, same no-proxy rule.
+    `Content-Type: application/json`; nothing else about the opener changes --
+    same redirect refusal, same no-proxy rule. (No reader POSTs since the Gemini
+    source was deleted, HomeHub WI-214; the path stays tested for the next one.)
 
     A 429 or a 5xx is a `Throttled` failure carrying the parsed Retry-After
     (W11), so `run_cycle` backs the source off instead of asking again next
@@ -3357,77 +3177,6 @@ def read_claude2(env):
     """
     return _read_claude_account(env, "claude2", "AI_USAGE_CLAUDE2_CREDENTIALS",
                                 CLAUDE2_BUCKETS, CLAUDE2_SCOPED_MODELS)
-
-
-def _gemini_token(data):
-    """(access_token, expiry_date in ms or None) from the CLI's oauth_creds.json.
-
-    The file is google-auth-library's `Credentials` as `oauth2.ts`
-    `cacheCredentials` writes it: `access_token`, `refresh_token`, `expiry_date`
-    (epoch MILLISECONDS), `scope`, `token_type`, `id_token`. Only the first and
-    the third are read -- never the refresh token. This feeder does not refresh
-    a Google token and so has no use for one.
-    """
-    if not isinstance(data, dict):
-        return None
-    token = data.get("access_token")
-    if not isinstance(token, str) or not token:
-        return None
-    expiry = data.get("expiry_date")
-    if isinstance(expiry, bool) or not isinstance(expiry, (int, float)) \
-            or not math.isfinite(expiry):
-        expiry = None
-    return token, expiry
-
-
-def read_gemini(env):
-    """Source 4: Gemini CLI's quota call, using the token the CLI itself keeps.
-
-    THE FEEDER NEVER MINTS OR REFRESHES A GOOGLE TOKEN (SR-021). It reads
-    `access_token` out of the file Gemini CLI maintains and spends it on two
-    calls the CLI makes itself. If the token has expired it says so and stops --
-    renewing it is `homehub-gemini-refresh`'s job, running the CLI, in a
-    process that is allowed to write that file. A token expired by its own
-    `expiry_date` is an AuthFailure: left alone it means the CLI's refresh is
-    not happening, which is a dead login as far as the wall is concerned, and
-    the ten-minute confirmation absorbs the moments between expiry and renewal.
-
-    It also never ONBOARDS: no `currentTier` in the `loadCodeAssist` answer is a
-    refusal (see `parse_gemini_project`), not a trigger for `onboardUser`.
-
-    Implements: SR-021, SR-067, LLR-1050
-    """
-    path = env.get("AI_USAGE_GEMINI_CREDENTIALS")
-    if not path:
-        raise PendingState("gemini: login owed (AI_USAGE_GEMINI_CREDENTIALS is not set)")
-    models = parse_gemini_models(env.get("AI_USAGE_GEMINI_MODELS"))
-    now = cycle_now(env)
-    token, expiry_ms = read_secret_file(path, _gemini_token)
-    if expiry_ms is not None and expiry_ms / 1000.0 <= now:
-        raise AuthFailure(
-            "gemini: the CLI's access token has expired and has not been renewed "
-            "(homehub-gemini-refresh keeps it alive)", code="access_token_expired")
-    base = (env.get("AI_USAGE_GEMINI_URL") or GEMINI_DEFAULT_BASE_URL).rstrip("/")
-    timeout = int(env.get("AI_USAGE_TIMEOUT_SECONDS") or 30)
-    headers = {
-        "Authorization": "Bearer " + token,
-        "User-Agent": env.get("AI_USAGE_AGENT") or "homehub-ai-usage/1",
-        "Accept": "application/json",
-    }
-    configured = (env.get("AI_USAGE_GEMINI_PROJECT") or "").strip() or None
-    metadata = {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED",
-                "pluginType": "GEMINI"}
-    load_request = {"metadata": metadata}
-    if configured and _GEMINI_PROJECT_ID.match(configured):
-        load_request["cloudaicompanionProject"] = configured
-        metadata["duetProject"] = configured
-    project = parse_gemini_project(
-        http_json(base + ":loadCodeAssist", headers, timeout, data=load_request),
-        configured)
-    quota = http_json(base + ":retrieveUserQuota", headers, timeout,
-                      data={"project": project})
-    note_shape(quota)
-    return parse_gemini_quota(quota, now, models)
 
 
 def read_opencode(env):
@@ -3878,11 +3627,19 @@ def save_ledger(ledger, ledger_path, state_root):
     os.replace(tmp, ledger_path)
 
 
+# A source that was deleted, and what to do instead. Refused by name, so a hub
+# .env that still lists it is told why rather than seeing "unknown source".
+# Implements: SR-067, LLR-1806
+RETIRED_SOURCES = {
+    "gemini": "retired 2026-11-29 by the Owner's ruling D5: Gemini CLI no longer "
+              "serves the plan; remove it from AI_USAGE_SOURCES (Antigravity's "
+              "pools are the `antigravity` source)",
+}
+
 SOURCE_READERS = {
     "codex": read_codex,
     "claude": read_claude,
     "claude2": read_claude2,
-    "gemini": read_gemini,
     "opencode": read_opencode,
     "antigravity": read_antigravity,
 }
@@ -3891,7 +3648,7 @@ SOURCE_READERS = {
 def enabled_sources(env):
     """Which sources to read. Absent knob = the original three; each is optional.
 
-    `claude2`, `gemini` and `antigravity` are OPT-IN: each needs its own
+    `claude2` and `antigravity` are OPT-IN: each needs its own
     sign-in (and Antigravity its own collector unit, which setup-ai-usage.sh
     installs only for a box that names it), so an absent knob must not start
     posting a gauge for a login nobody has made.
@@ -3902,6 +3659,10 @@ def enabled_sources(env):
     """
     raw = (env.get("AI_USAGE_SOURCES") or "codex,claude,opencode").strip()
     names = [n.strip() for n in raw.split(",") if n.strip()]
+    retired = [n for n in names if n in RETIRED_SOURCES]
+    if retired:
+        raise SystemExit("REFUSED: AI_USAGE_SOURCES names retired source(s): %s"
+                         % "; ".join("%s (%s)" % (n, RETIRED_SOURCES[n]) for n in retired))
     unknown = [n for n in names if n not in SOURCE_READERS]
     if unknown:
         raise SystemExit("REFUSED: AI_USAGE_SOURCES names unknown source(s): %s"

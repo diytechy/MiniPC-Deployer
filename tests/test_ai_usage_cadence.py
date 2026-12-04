@@ -186,8 +186,8 @@ def test_main_check_refuses_a_malformed_interval_before_any_read_tc1330(monkeypa
 
 def test_blank_is_the_default_not_a_refusal_tc1330():
     got = feeder.source_intervals({"AI_USAGE_CODEX_INTERVAL": " ", "AI_USAGE_CLAUDE_INTERVAL": ""},
-                                  ["codex", "claude", "claude2", "gemini", "opencode"])
-    assert got == {"codex": 120, "claude": 60, "claude2": 60, "gemini": 60, "opencode": 60}
+                                  ["codex", "claude", "claude2", "antigravity", "opencode"])
+    assert got == {"codex": 120, "claude": 60, "claude2": 60, "antigravity": 60, "opencode": 60}
 
 
 def test_the_timers_jitter_never_costs_a_healthy_source_a_cycle_tc1330(tmp_path):
@@ -343,14 +343,14 @@ def test_a_retry_after_shorter_than_the_cadence_keeps_the_cadence_tc1332(tmp_pat
 # ═══════════════════════════════════════════════════════════════════════════
 
 def test_no_retry_after_backs_off_exponentially_to_the_ceiling_tc1333(tmp_path):
-    env = base_env(tmp_path, AI_USAGE_SOURCES="gemini")
+    env = base_env(tmp_path, AI_USAGE_SOURCES="opencode")
     reader = Counting(throttle(status=503))
     t, delays = NOW, []
     for _ in range(6):
-        _rec, failures, _n = cycle(env, {"gemini": reader}, t)
-        entry = schedule_of(env, "gemini")
+        _rec, failures, _n = cycle(env, {"opencode": reader}, t)
+        entry = schedule_of(env, "opencode")
         delays.append(entry["next_due"] - t)
-        assert any(f.startswith("gemini: backing off %ds (level %d" % (delays[-1], entry["backoff"]))
+        assert any(f.startswith("opencode: backing off %ds (level %d" % (delays[-1], entry["backoff"]))
                    for f in failures)
         t = entry["next_due"]
     assert delays == [120, 240, 480, 600, 600, 600]

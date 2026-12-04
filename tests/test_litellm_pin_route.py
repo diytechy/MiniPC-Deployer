@@ -1600,6 +1600,12 @@ def test_a_long_chain_does_not_sigpipe_the_parsers_sr047(tmp_path):
         "FORWARD": [{"target": "DOCKER-USER", "comment": "", "body": "-j DOCKER-USER"}] + padding,
         "DOCKER-USER": list(padding),
     }))
+    # Hand the big chain to the stub as its state file, not through the
+    # environment: Linux caps one environment string at 128 KiB (MAX_ARG_STRLEN)
+    # and this one is several times that, so exec failed with E2BIG before the
+    # script ran (WI-222). The stub reads its state file first and falls back to
+    # IPT_PRESEED only when there is none, so the two are the same seed.
+    Path(envmap["IPT_STATE"]).write_text(envmap.pop("IPT_PRESEED"), encoding="utf-8")
     r = subprocess.run(
         [_BASH, "-c", 'export PATH="$STUB_BIN:$PATH"; exec bash "$1"',
          "_", _posix(ISO_SH)],

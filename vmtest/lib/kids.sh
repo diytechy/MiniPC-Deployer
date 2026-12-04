@@ -163,6 +163,12 @@ PY
             log "  open on the TV. After the first boot, read the touch monitor's name with"
             log "  'swaymsg -t get_outputs' (as kiosk) and set it in the config, then rebuild or edit kids.env."
         fi
+        # SR-208: with no update key the kiosk refuses every pushed build, which
+        # is safe but leaves reimaging as its only update path.
+        if ! grep -Eq '^KIDS_UPDATE_PUBKEY=..*' "$KIDS_SITE_DIR/kids.env"; then
+            log "WARNING: kids.env sets no KIDS_UPDATE_PUBKEY. kids-app-update will refuse every build the"
+            log "  hub pushes until it is set (OtterTube's update-signing public key, base64 SPKI)."
+        fi
     else
         log "no site kids.env - the kiosk seeds /etc/kids-kiosk/kids.env from kids.env.example"
     fi

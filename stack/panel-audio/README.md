@@ -222,6 +222,13 @@ indexes were already in use everywhere:
    back at seven seconds is commanded at seven rather than at eleven. That path matters because the
    relay can disappear BEFORE the sound card does, so the stop that `BindsTo`
    triggers may have no CH340 to command and the LCUS-2 latches physically on.
+   Three refinements (panel follow-up F7): a node younger than
+   `WALL_AMP_RELAY_SETTLE_SECONDS` (default 0.5, by the node's own change time)
+   is left to settle before it is opened; a status reply that disagrees with the
+   state just written is read twice more, 0.15 s apart, before it counts as a
+   mismatch; and after the fast window, repeated failed STARTS back off 5, 10,
+   20, 40, then 60 s, back to 5 s after a success, while the OFF reconcile keeps
+   the flat five-second beat.
 
 4. **The hub itself can be the thing that fails** (addendum, 21:52 the same
    evening). On the Owner's second move the 4-port Atmel hub answered on the

@@ -854,7 +854,7 @@ status = "Drafted"
 [design.LLR-1043]
 sr_refs = ["SR-063"]
 title = "Independent bridge identity and source selection"
-detail = """FINANCE_DATA_SOURCE defaults actual; internal FINANCE_SURE_URL; FINANCE_SURE_API_KEY optional; FINANCE_TRACKER_FEED_USER separate nonsecret; Sure depends_on optional only (SR-099); FA empty-as-absent image fix must precede hub deployment."""
+detail = """FINANCE_DATA_SOURCE defaults sure (actual when FINANCE_SERVICE=actual); internal FINANCE_SURE_URL; FINANCE_SURE_API_KEY optional; FINANCE_TRACKER_FEED_USER separate nonsecret; the Actual settings passed and read only with DATA_SOURCE=actual; both ledgers depends_on optional only (SR-099); FA empty-as-absent image fix must precede hub deployment."""
 test_refs = "TC-1103"
 status = "Drafted"
 
@@ -883,35 +883,14 @@ status = "Drafted"
 sr_refs = ["SR-067"]
 title = "Claude account 2 reader"
 detail = """parse_claude and parse_claude_scoped take the gauge table as a parameter (account 1 is the default, so its ids and messages are unchanged); read_claude2 reads AI_USAGE_CLAUDE2_CREDENTIALS only and never falls back to account 1's file; ids ai-usage-claude2-session|weekly|weekly-fable group under provider claude2 by the panel's regex; the optional Fable gauge keeps its id order after -weekly."""
-test_refs = "TC-1118"
+test_refs = "TC-1118;TC-1127"
 status = "Drafted"
 
 [design.LLR-1048]
 sr_refs = ["SR-067"]
 title = "Templated Claude refresher and its migration"
-detail = """One template, one instance per reader name (@claude, @claude2). The template carries no User=, ReadWritePaths= or CLAUDE_CONFIG_DIR; the per-instance drop-in does: account 1 gets ~/.claude and ~/.claude.json (the old unit's paths), account 2 gets ~/.claude-2 and CLAUDE_CONFIG_DIR only. claude2 and gemini units exist only when named in AI_USAGE_SOURCES and are removed when dropped. A box with the un-templated pair has its timer disabled and its files and drop-in removed before the @claude timer is enabled; every migration line is a no-op on a box that never had it."""
+detail = """One template, one instance per reader name (@claude, @claude2). The template carries no User=, ReadWritePaths= or CLAUDE_CONFIG_DIR; the per-instance drop-in does: account 1 gets ~/.claude and ~/.claude.json (the old unit's paths), account 2 gets ~/.claude-2 and CLAUDE_CONFIG_DIR only. claude2 units exist only when claude2 is named in AI_USAGE_SOURCES and are removed when it is dropped (the retired Gemini keeper's are removed on every run, LLR-1806). A box with the un-templated pair has its timer disabled and its files and drop-in removed before the @claude timer is enabled; every migration line is a no-op on a box that never had it."""
 test_refs = "TC-1119"
-status = "Drafted"
-
-[design.LLR-1049]
-sr_refs = ["SR-067"]
-title = "Gemini quota parser"
-detail = """The lowest remainingFraction among the configured models (every bucket when none) becomes the consumed percent (100 x (1 - fraction)); the window is the 24 hours ending at that bucket's own resetTime and check_window refuses a bucket whose reset is more than a day out. A bucket with no modelId or no numeric fraction is skipped as the CLI skips it; any other fault (fraction outside 0..1, unusable window, a configured model with no bucket) refuses the whole reading because the answer is a minimum. The label names the model set, falling back to a count and never to a truncated list."""
-test_refs = "TC-1120"
-status = "Drafted"
-
-[design.LLR-1050]
-sr_refs = ["SR-067"]
-title = "Gemini reader: two calls with the CLI's own token"
-detail = """loadCodeAssist (project id from cloudaicompanionProject, else AI_USAGE_GEMINI_PROJECT) then retrieveUserQuota {project}, both POST over the https-only no-redirect no-proxy vendor opener. Reads access_token and expiry_date only; never refresh_token, never writes the file, contains no Google token endpoint, grant type or refresh token. An access token past its expiry_date is an AuthFailure raised before any request. No currentTier means refused: the feeder never calls onboardUser."""
-test_refs = "TC-1121;TC-1127"
-status = "Drafted"
-
-[design.LLR-1051]
-sr_refs = ["SR-067"]
-title = "Gemini token keeper"
-detail = """Runs gemini --acp and sends initialize then authenticate{oauth-personal} and nothing else, so the CLI's own refreshAuth renews the token with no model call (gemini -p /stats is rejected: headless mode sends the text to the model). Refuses before starting when settings.auth.selectedType is not oauth-personal (authenticate would clear the cached credentials) or when no cached credential exists (it would begin an interactive login). Prints one status line and nothing the CLI said. 4-minute timer, because google-auth-library renews only inside its 5-minute eager window (interval plus AccuracySec plus RandomizedDelaySec must stay under it); 60 s self-bound, 90 s unit bound, no stacking. NOT PROVEN against a live CLI."""
-test_refs = "TC-1122"
 status = "Drafted"
 
 [design.LLR-1052]
@@ -945,14 +924,14 @@ status = "Drafted"
 [design.LLR-1056]
 sr_refs = ["SR-067"]
 title = "Sign-in guidance printed by setup"
-detail = """Prints claude auth login --claudeai (never claude setup-token, whose token lacks user:profile), the account 2 command with CLAUDE_CONFIG_DIR, and the Gemini command with NO_BROWSER=true, for the sources named in AI_USAGE_SOURCES."""
+detail = """Prints claude auth login --claudeai (never claude setup-token, whose token lacks user:profile), and the account 2 command with CLAUDE_CONFIG_DIR, for the sources named in AI_USAGE_SOURCES."""
 test_refs = "TC-1119;TC-1129"
 status = "Drafted"
 
 [design.LLR-1057]
 sr_refs = ["SR-067"]
 title = "Knobs documented"
-detail = """Every AI_USAGE_* knob in .env.example except the feeder's plumbing appears in docs/config-reference.md with its default and meaning; the example AI_USAGE_SOURCES line is claude,claude2,codex,gemini,opencode while the absent-knob default stays codex,claude,opencode; the reload steps are recorded."""
+detail = """Every AI_USAGE_* knob in .env.example except the feeder's plumbing appears in docs/config-reference.md with its default and meaning; the example AI_USAGE_SOURCES line is claude,codex,antigravity,opencode while the absent-knob default stays codex,claude,opencode; the reload steps are recorded."""
 test_refs = "TC-1128"
 status = "Drafted"
 
@@ -1239,7 +1218,7 @@ status = "Drafted"
 [design.LLR-1106]
 sr_refs = ["SR-076"]
 title = "Whole-tree inventories"
-detail = """After extraction every path in the row's inventory must exist (Codex: bin/codex, bin/codex-code-mode-host, codex-package.json, codex-path/rg, codex-resources/bwrap, codex-resources/zsh/bin/zsh; Gemini: gemini.js with all of its sibling chunk files). For a .js entry the static relative imports (import "./x.js", import ... from "./x.js", export * from "./x.js", at line start) are followed recursively and each must resolve to a file in the tree; comments and strings that merely mention an import do not count. The real Gemini 0.63.0 bundle (491 entries) and the pinned Node 22.20.0 were extracted with this check on 2026-10-11 under WSL and ran their --version (as root through a stand-in for runuser, not as the service account)."""
+detail = """After extraction every path in the row's inventory must exist (Codex: bin/codex, bin/codex-code-mode-host, codex-package.json, codex-path/rg, codex-resources/bwrap, codex-resources/zsh/bin/zsh; a Node-run CLI: its .js entry with all of its sibling chunk files). For a .js entry the static relative imports (import "./x.js", import ... from "./x.js", export * from "./x.js", at line start) are followed recursively and each must resolve to a file in the tree; comments and strings that merely mention an import do not count. The real Gemini 0.63.0 bundle (491 entries; that row was deleted with the Gemini source) and the pinned Node 22.20.0 were extracted with this check on 2026-10-11 under WSL and ran their --version (as root through a stand-in for runuser, not as the service account)."""
 test_refs = "TC-1193;tests/test_provision_ai_clis.py"
 status = "Drafted"
 
@@ -1288,7 +1267,7 @@ status = "Drafted"
 [design.LLR-1113]
 sr_refs = ["SR-079"]
 title = "Effective service account through all of setup-ai-usage.sh"
-detail = """AI_CLI_USER when AI_CLI_ENABLED is true else AI_USAGE_USER_ACCOUNT, applied to the usage unit's User/Group drop-in, the Codex-home ownership, REFRESH_HOME, every refresher drop-in (claude, claude2, gemini ReadWritePaths) and the printed recipes; one log line names it; two differing names no longer refuse. Built by branch feat-ai-cli-integration; this row is written by the registry owner from the plan and its symbols are the plan's names."""
+detail = """AI_CLI_USER when AI_CLI_ENABLED is true else AI_USAGE_USER_ACCOUNT, applied to the usage unit's User/Group drop-in, the Codex-home ownership, REFRESH_HOME, every refresher drop-in (claude, claude2 ReadWritePaths) and the printed recipes; one log line names it; two differing names no longer refuse. Built by branch feat-ai-cli-integration; this row is written by the registry owner from the plan and its symbols are the plan's names."""
 test_refs = "TC-1205;TC-1208;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
@@ -1323,14 +1302,14 @@ status = "Drafted"
 [design.LLR-1118]
 sr_refs = ["SR-080"]
 title = "Credential-path mappings"
-detail = """claude <home>/.claude/.credentials.json; claude2 <home>/.claude-2/.credentials.json; gemini <home>/.gemini/oauth_creds.json; opencode <home>/.local/share/opencode/auth.json, with <home> the effective account's real home. Any other value is unsupported-path with the fix 'set <KNOB>=<default path>'; the word blank never appears because the feeder treats blank as unset. .env.example carries these defaults for every source it lists."""
+detail = """claude <home>/.claude/.credentials.json; claude2 <home>/.claude-2/.credentials.json; opencode <home>/.local/share/opencode/auth.json, with <home> the effective account's real home. Any other value is unsupported-path with the fix 'set <KNOB>=<default path>'; the word blank never appears because the feeder treats blank as unset. .env.example carries these defaults for every source it lists."""
 test_refs = "TC-1212;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
 [design.LLR-1119]
 sr_refs = ["SR-080"]
 title = "Login-state matrix and no secrets"
-detail = """Run as the account with test -r/-s, content never read: login owed, permissions wrong (owner, mode and the exact chown/chmod; no recipe), credential present (not verified), verified (the feeder's last cycle logged live). Gemini additionally requires security.auth.selectedType = oauth-personal: missing is 'auth type not selected', anything else 'wrong auth type <x>'. A canary credential never appears in output and the happy path says none of missing, not found or refus."""
+detail = """Run as the account with test -r/-s, content never read: login owed, permissions wrong (owner, mode and the exact chown/chmod; no recipe), credential present (not verified), verified (the feeder's last cycle logged live). A canary credential never appears in output and the happy path says none of missing, not found or refus."""
 test_refs = "TC-1213;tests/test_ai_cli_integration.py"
 status = "Drafted"
 
@@ -1826,22 +1805,15 @@ status = "Drafted"
 
 [design.LLR-1204]
 sr_refs = ["SR-099"]
-title = "Both ledgers are optional healthy dependencies"
-detail = """actual and sure-web: {condition: service_healthy, required: false}; tracker: {condition: service_healthy}; the compose comment records the measured semantics, why neither ledger may be required, and the residual it leaves: nothing waits for sure-web with the profile off or after a daemon restart, so a RUN_AT before Sure answers loses that run until the next fire (the bounded retry belongs in Finance-Auditor)."""
+title = """Both ledgers are optional healthy dependencies"""
+detail = """actual and sure-web: {condition: service_healthy, required: false}; tracker: {condition: service_healthy}; nothing else; the compose comment records the measured semantics, why neither ledger may be required, and the residual it leaves: nothing waits for sure-web with the profile off or after a daemon restart, so a RUN_AT before Sure answers loses that run until the next fire (the bounded retry belongs in Finance-Auditor)."""
 test_refs = "TC-1349"
-status = "Drafted"
-
-[design.LLR-1205]
-sr_refs = ["SR-099"]
-title = "Actual-only settings kept and marked rollback-only"
-detail = """ACTUAL_URL, ACTUAL_SYNC_ID, ACTUAL_PASSWORD and finance_actual_data:/data/actual stay passed, each marked ROLLBACK; .env.example FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD marked rollback-only for FA (the password stays filled: it is also Actual's own server password)."""
-test_refs = "TC-1350"
 status = "Drafted"
 
 [design.LLR-1206]
 sr_refs = ["SR-099"]
-title = "Template default source stays actual"
-detail = """DATA_SOURCE: ${FINANCE_DATA_SOURCE:-actual}; .env.example FINANCE_DATA_SOURCE=actual and FINANCE_SURE_API_KEY blank; HomeHub config.homehub.psd1 sets sure for the hub."""
+title = """Template default source is sure, following FINANCE_SERVICE"""
+detail = """DATA_SOURCE: ${FINANCE_DATA_SOURCE:-sure}; .env.example FINANCE_DATA_SOURCE=sure (matching FINANCE_SERVICE=sure) and FINANCE_SURE_API_KEY blank (the key is minted by hand in Sure, so the auditor's startup check fails on a bare template and the service stays profile-gated); finance-service.sh notes on stderr a FINANCE_DATA_SOURCE that differs from an actual or sure choice; HomeHub config.homehub.psd1 also sets sure for the hub."""
 test_refs = "TC-1351"
 status = "Drafted"
 
@@ -2961,22 +2933,22 @@ status = "Drafted"
 [design.LLR-1415]
 sr_refs = ["SR-138"]
 title = "Firstboot renders the session config"
-detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); seeds the kiosk user's ~/.config/ottertube/config.json ({catalog}) 0600 only when the file is absent and a catalogue is set."""
-test_refs = "TC-1623"
+detail = """Sources /etc/kids-kiosk/kids.env; validates KIDS_TOUCH_OUTPUT (letters, digits, space, dot, underscore, dash), KIDS_APP_CMD (an absolute path of plain characters) and KIDS_OTTERTUBE_CATALOG (empty or https without spaces or quotes), replacing an invalid value with its default and reporting it; writes /etc/kids-kiosk/kiosk.env 0644 with the two session values (printf %q); merges into the kiosk user's ~/.config/ottertube/config.json (created if absent) the keys the image owns, youtubePlayer "contained" and settings.controlsProfile "touch", keeping every other key and writing catalog only when it is set and the file has none, through a temp file in the same folder renamed over it, kiosk-owned 0600; a file that is not a JSON object is left as it is and reported."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1416]
 sr_refs = ["SR-138"]
 title = "Firstboot hands tty1 to the kiosk"
-detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and /etc/profile.d/zz-kids-kiosk.sh, which execs kids-kiosk.sh for that user on tty1 outside Wayland; runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the hook changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
-test_refs = "TC-1623"
+detail = """Writes a udev rule turning Wi-Fi power saving off, a journald cap of 200M, a getty@tty1 drop-in autologging the kiosk user and the kiosk's login shell /usr/local/sbin/kids-kiosk-shell (0755), whose first lines are trap '' INT QUIT TSTP and stty intr undef quit undef susp undef, which exits 1 on any terminal but tty1 and otherwise execs kids-kiosk.sh; removes the old /etc/profile.d/zz-kids-kiosk.sh; on the box (not under KIDS_ROOT) sets that shell on the kiosk account with usermod when it differs (user-data also creates the account with it); runs ldd on KIDS_APP_CMD and reports missing libraries; restarts getty@tty1 (--no-block) only when kiosk.env, the drop-in or the login shell changed, and journald only when its file changed, because the unit runs every boot; writes /var/lib/kids-kiosk/firstboot.done only when every step passed, and exits 1 otherwise. KIDS_ROOT skips the systemctl calls (tests). The kiosk account itself is created by user-data late-command 5b (no sudo, locked, groups video/input/render/audio) and denied by sshd (3c-ter)."""
+test_refs = "TC-1623;TC-2384"
 status = "Drafted"
 
 [design.LLR-1417]
 sr_refs = ["SR-139"]
 title = "The session: sway, its config, the app loop"
-detail = """kids-kiosk.sh sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
-test_refs = "TC-1624"
+detail = """kids-kiosk.sh ignores SIGINT, SIGQUIT and SIGTSTP (trap '' INT QUIT TSTP) so its restart gap and crash screen cannot be ended from the keyboard, sources kiosk.env (KIDS_KIOSK_ENV overrides), allows wlroots' software renderer only when no /dev/dri/renderD* exists, runs sway -c /etc/kids-kiosk/sway.config in a loop and, each time sway returns, kills the session's leftovers (kids-outputs.sh, kids-app-loop.sh, wl-mirror, KIDS_APP_CMD); three exits inside 15 s print sway's last output on tty1 and wait 5 minutes. sway.config has no key bindings, no Xwayland and no swaynag, makes app_id ottertube fullscreen on workspace kiosk and wl-mirror fullscreen, and execs kids-outputs.sh and kids-app-loop.sh with output to /dev/null (never sway's stdout). kids-app-loop.sh exits when swaymsg cannot reach sway, else runs KIDS_APP_CMD --ozone-platform=wayland with the setuid sandbox, restarts it on exit, and backs off 60 s after three exits inside 15 s."""
+test_refs = "TC-1624;TC-2384"
 status = "Drafted"
 
 [design.LLR-1418]
@@ -3864,8 +3836,8 @@ status = "Drafted"
 [design.LLR-1570]
 sr_refs = ["SR-012"]
 title = "Immich reads one photo tree read-only as an External Library"
-detail = """immich-server mounts ${IMMICH_EXTERNAL_LIBRARY_DIR:-${MEDIA_ROOT}/photos} at /external/library read-only (HomeHub A17(i): Immich views the library, it does not own it, so it can neither delete an original nor write a sidecar there). The default is the public layout's photo folder (PhotoPrism's originals) and never Immich's own ${MEDIA_ROOT}/immich store, so an empty knob cannot offer Immich its own thumbnails and encoded videos as a library; the upload store at /data stays writable. The mount imports nothing until the library is registered in Immich's UI at /external/library (HomeHub C49). .env.example carries the knob once, empty. Known limit, shared with Jellyfin's mount: a library drive missing at container start gives Immich an empty directory (Docker, and firstboot 4a-pre-2, create missing bind sources without a mount check), so a scan then marks its photos offline; the photos are untouched and a rescan restores them once the drive is back."""
-test_refs = "TC-1820"
+detail = """immich-server mounts ${IMMICH_EXTERNAL_LIBRARY_DIR:-${MEDIA_ROOT}/photos} at /external/library read-only (HomeHub A17(i): Immich views the library, it does not own it, so it can neither delete an original nor write a sidecar there). The default is the public layout's photo folder (PhotoPrism's originals) and never Immich's own ${MEDIA_ROOT}/immich store, so an empty knob cannot offer Immich its own thumbnails and encoded videos as a library; the upload store at /data stays writable. The mount imports nothing until the library is registered in Immich's UI at /external/library (HomeHub C49). .env.example carries the knob once, empty. Known limit, shared with Jellyfin's mount: a library drive missing at container start gives Immich an empty directory (Docker, and firstboot 4a-pre-2, create missing bind sources without a mount check), so a scan then marks its photos offline; the photos are untouched and a rescan restores them once the drive is back. **AMENDED 2026-12-03:** Known limit, Immich's own store at /data: Immich (v3.4.1, StorageService.onBootstrap) writes a `.immich` marker into each of its folders, creating an empty or absent folder, while its database holds no "checked" flag for that folder, and once the flag is set it refuses to start when a marker is missing (a restart loop that `docker ps` shows as Up). The loop therefore needs an Immich database that survived with an emptied or unmounted store (a library drive missing at container start, or a store moved under a kept database), and refusing then is Immich's guard doing its job. A reimage does not produce it: immich_db is a named volume on the system disk, which the installer's whole-disk layout rebuilds, and restore-volumes.sh's default table does not restore it (an operator who adds it to HOMEHUB_RESTORE_VOLUMES brings the case back). So firstboot 4a-pre-2 still pre-creates ${MEDIA_ROOT}/immich, and provisioning writes no marker, which would defeat the guard."""
+test_refs = "TC-1820;TC-2389"
 status = "Drafted"
 
 [design.LLR-1575]
@@ -4623,4 +4595,158 @@ sr_refs = ["SR-026"]
 title = "Publish a snapshot of the amplifier detector's decision"
 detail = """On the existing bus telemetry tick in bus and trigger modes, publish /run/wall-amp-trigger/status.json alongside the existing bus document. The sources object maps monitored PCM names to their latest dbfs, alive, stale and effective onDbfs and offDbfs thresholds including the source offset. observedAt is the UTC sample time with milliseconds. The loud and quiet flags are the loop's verdicts. aboveSeconds and belowSeconds are elapsed monotonic seconds or null for an unset clock, holdOffSeconds is HOLD_OFF_SECONDS, and relayState reflects the loop's tracked state (on, off, or unknown). The clocks and relay state reflect the completed decision on that tick. Replace the file atomically using a temporary file beside it. On failure, preserve the last complete snapshot and continue relay control. Log the first failure in a streak and clear the streak after a successful publication. Preserve the existing bus telemetry format and timing."""
 test_refs = "TC-2302"
+status = "Drafted"
+
+[design.LLR-1800]
+sr_refs = ["SR-015"]
+title = "needrestart lists xrdp and xrdp-sesman instead of restarting them"
+detail = """stack/remote-ui/90-homehub-xrdp.conf, installed by setup-remote-ui.sh into /etc/needrestart/conf.d/ and proven there with perl -c, adds one override_rc key, qr(^xrdp(-sesman)?\\.service$), with the value 0, so needrestart's automatic mode lists the two units instead of restarting them after a library upgrade. needrestart matches override_rc keys against the systemd unit name with its suffix, so the key names the suffix and is anchored at both ends: xrdp.service and xrdp-sesman.service match, and xrdp-foo.service, x-xrdp.service and every other unit keep needrestart's own decision. The key is additive: the stock entries stay. Restarting xrdp-sesman orphans every live desktop session, which is why the restart is suppressed; xrdp keeps the old library mapped until the next reboot."""
+test_refs = "TC-2310"
+status = "Drafted"
+
+[design.LLR-1801]
+sr_refs = ["SR-030"]
+title = "The panel collector records CPU frequency in whole MHz under schema 2"
+detail = """panel-telemetry.py read_cpufreq reads each /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq, which the kernel gives in kHz, and returns round(kHz / 1000) per CPU, or None for a file it cannot read or parse. panel_telemetry_core.SCHEMA_VERSION is 2 and build_record's units carry "cpufreq": "mhz", so a record's cpufreq_mhz holds MHz. The core's header carries the migration note: a version 1 record holds kHz under that name."""
+test_refs = "TC-2311"
+status = "Drafted"
+
+[design.LLR-1802]
+sr_refs = ["SR-122"]
+title = "The hub's panel summary reads a pre-schema-2 frequency as kHz"
+detail = """homehub-metrics.py summarise_panel takes the numeric, non-boolean cpufreq_mhz values of the panel's telemetry record. When the record's v is not an integer of at least 2 (version 1, or absent), each value above 100,000 is divided by 1000 and rounded, because no CPU runs above 100 GHz and only a kHz reading can be that large; smaller values are left as they are. mhz_max is the largest value, or None when there is none. Records already written to the snapshot files are not rewritten; IF-074's notes say an older panel mhz_max above 100,000 is kHz."""
+test_refs = "TC-2312"
+status = "Drafted"
+
+[design.LLR-1803]
+sr_refs = ["SR-006"]
+title = "The resolver builds one image alone on request and refuses a build whose source stamp did not land"
+detail = """scripts/ensure-local-images.sh takes --only NAME (also --only=NAME), NAME one of naglight, finance-auditor, filebackup and gunmaster3-relay; --only-filebackup is the older spelling of --only filebackup. Any other name, or --only with none, exits 2 before docker is called. With --only, ensure_image skips every other ref, the Sure and caddy-cloudflare builds are skipped, and the run ends once that image is resolved; --only gunmaster3-relay builds the relay whatever GAME_RELAY_ENABLED says, because naming it is the request. After a sibling build, verify_stamp reads homehub.source.revision back from the built image with docker image inspect --format and fails, naming the label and the ref, when it is empty, <no value>, unknown or unknown+dirty; otherwise it logs the first 12 characters of the commit and any +dirty. The public-image arm logs that the image will carry NO source stamp before it pulls. vmtest/export-images.sh still only warns on an unstamped image (that policy is left to the Owner). The usage header, the stack, tracker, vmtest and remote-management READMEs, the compose comment, stack/.env.example, the export and sim script headers and the deprecated tracker Dockerfile give the stamped command, not a plain docker build."""
+test_refs = "TC-2313, TC-2314, TC-2315"
+status = "Drafted"
+
+[design.LLR-1804]
+sr_refs = ["SR-198"]
+title = "Per-unit key lists, rendered from the stack .env into root-only files the units load"
+detail = """Each unit's keys are listed once, beside its unit file, in <dir>/<unit>.env-keys (one key a line, # comments; a repeated or malformed key is refused). stack/unit-env/render-unit-env.py finds every */*.env-keys under the stack, acquires an exclusive lock on the output directory (flock on POSIX) across reading the stack .env and publishing every unit file so concurrent renders cannot race or publish stale data, takes the LAST assignment line of each listed key from the stack .env by monitor_common.read_env_text's line rules (a # line, an indented line or a line whose text before = is not a bare name is not an assignment) and writes those lines verbatim, after a generated header, to <out-dir>/<unit>.env (default /etc/homehub-env, or $HOMEHUB_UNIT_ENV_DIR): atomically through a unique same-directory temporary file, mode 0600, root:root when run as root, in a 0700 directory; an unchanged file is not rewritten; --unit NAME renders one; an unreadable stack .env writes nothing and exits 1; an unknown unit exits 2. The five units carry EnvironmentFile= and ConditionPathExists= on their file. setup-ai-cli.sh, setup-ai-usage.sh, setup-sleep.sh and setup-weight.sh render their unit's file before daemon-reload when the stack .env exists; firstboot renders every file on every boot before the devpc-wake block and installs homehub-unit-env.service with homehub-unit-env.path (PathChanged on the stack .env); apply-env-lines.py re-renders after --apply and --restore on the stack .env. Nothing is restarted: a service picks up a changed value at its next start."""
+test_refs = "TC-2316, TC-2317, TC-2318, TC-2320"
+status = "Drafted"
+
+[design.LLR-1805]
+sr_refs = ["SR-198"]
+title = "The AI CLI service starts each tool with a fixed minimal environment"
+detail = """ai_cli_service.run_session builds the child's environment from CHILD_ENV_PASSTHROUGH (HOME, USER, LOGNAME, SHELL, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR) where set, then PATH, then the session's own overrides; nothing else of the service's environment reaches the tool."""
+test_refs = "TC-2319"
+status = "Drafted"
+
+[design.LLR-1806]
+sr_refs = ["SR-067"]
+title = "The retired Gemini source: refused by name, its keeper removed, its CLI row gone"
+detail = """ai_usage_feeder.py holds no Gemini reader, gauge or AI_USAGE_GEMINI_* knob; RETIRED_SOURCES maps `gemini` to its reason, and enabled_sources raises SystemExit("REFUSED: AI_USAGE_SOURCES names retired source(s): gemini (retired ... the `antigravity` source)") before the unknown-name check, so an unknown name is still reported as unknown. setup-ai-usage.sh refuses the same line (exit 2, nothing installed or enabled) right after its feed-URL check, and on every other run disables homehub-gemini-refresh.timer and removes homehub-gemini-refresh.{service,timer} and homehub-gemini-refresh.service.d from the unit directory whatever AI_USAGE_SOURCES says; the account's ~/.gemini is left alone (Antigravity keeps its sign-in there). gemini_auth_refresh.py and its unit and timer are deleted; ai-clis.manifest.tsv has no gemini or node row; wrapper.template has no #gemini# line; install-updater-controls.sh has no --gemini option (an existing /etc/gemini-cli/settings.json is left inert); gauge_login.py and ai-cli-status.sh list no gemini source. The provisioner's generic runtime-row machinery (kind nodetar, required-by:<key>, @NODE@) is kept and is exercised by a fictional Node-run lab row."""
+test_refs = "TC-2321;TC-2322"
+status = "Drafted"
+
+[design.LLR-1807]
+sr_refs = ["SR-099"]
+title = """Actual Budget is one finance choice: compose, Caddy, Homepage, the volume and the template"""
+detail = """docker-compose.yml: the actual service (actualbudget/actual-server:${ACTUAL_IMAGE_TAG}, loopback ${ACTUAL_PORT:-5006}, networks default and admin, bash /dev/tcp healthcheck) carries profiles ["actual"], a profile FINANCE_SERVICE owns; actual_data is `external: true` with name ${COMPOSE_PROJECT_NAME}_actual_data, so `down -v` and a pruned config cannot remove the ledger; finance_actual_data stays an ordinary volume (a re-creatable API cache); caddy gets no ACTUAL_HOST. The Caddyfile keeps the actual.admin.{$DOMAIN} site behind protect_admin, dormant unless Actual runs, and has no {$ACTUAL_HOST} redirect. homepage/services.yaml lists the Actual tile, saying it is there only when Actual is the chosen service. .env.example: FINANCE_SERVICE=sure with its explanation, ACTUAL_PORT, FINANCE_ACTUAL_SYNC_ID and FINANCE_ACTUAL_PASSWORD read only for actual, FINANCE_DATA_SOURCE=sure, ACTUAL_IMAGE_TAG described as both the server image and the auditor build pin. validate_config.py treats COMPOSE_PROJECT_NAME as compose's own variable, not a knob."""
+test_refs = """TC-2323;TC-2324"""
+status = "Drafted"
+
+[design.LLR-1850]
+sr_refs = ["SR-208"]
+title = "kids-app-update: stage privately, verify before reading, then check the shape"
+detail = """stack/autoinstall/kids/kids-app-update.sh install <dir>: refuses (exit 2, nothing changed) with no KIDS_UPDATE_PUBKEY in /etc/kids-kiosk/kids.env, a key that is not base64, or a .sig that is not 88 base64 characters; runs every privileged Python helper isolated (python3 -I from /) so caller cwd or PYTHONPATH cannot inject modules; pins <dir> with O_DIRECTORY|O_NOFOLLOW, opens each upload file once relative to that directory fd with O_NOFOLLOW|O_NONBLOCK, validates the opened descriptor with fstat (regular file within byte cap) and copies from that fd into a root-owned 0700 staging folder BEFORE verifying so verification, parsing, hashing, archive inspection and extraction all use the exact same private copies; verifies the .sig over the staged manifest's exact bytes with openssl pkeyutl -verify -rawin BEFORE parsing it; then requires schema 1, product OtterTube, version x.y.z, a 40-hex commit, dirty false, a positive integer size under 600 MiB, a 64-hex sha256 and file equal to ottertube-<commit7>-linux-x64.tar.gz; then the staged tarball's size and SHA-256; then enforces an archive member policy before root extraction (non-empty, every member app or under app/ with no '..' or '.', only directories, regular files and internal symlinks — refusing hardlinks, devices and FIFOs — no group/world-writable file or directory, and only app/chrome-sandbox may be setuid)."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1851]
+sr_refs = ["SR-208"]
+title = "kids-app-update: stage, swap, restart, confirm; status and rollback"
+detail = """Unpacks the staged tarball with --no-same-owner -p into an extract folder inside the root-only staging dir beside /opt/kids-kiosk/app; refuses any top-level entry other than app, runs a strict isolated (python3 -I from /) post-extract tree walk that fails closed on any scan error (refusing non-dir/regular/symlink entries, escaping symlinks, group/world-writable paths, unexpected setuid/setgid bits, or non-root ownership unless KIDS_ROOT and KIDS_TEST_UNPRIVILEGED are both set), requires a regular executable app/ottertube-desktop, a non-symlink setuid chrome-sandbox owned by root (the owner half skipped only with KIDS_ROOT and KIDS_TEST_UNPRIVILEGED), and a regular app/build-info.json naming the manifest's commit before touching /opt/kids-kiosk/app. Renames app to app.old (dropping an older app.old) and staging extract/app to app, restoring app on a failed rename. Stops every kiosk-user process whose /proc exe is app/, app.old/ or app.bad/ ottertube-desktop and waits up to KIDS_UPDATE_WAIT_SECS (60) for one whose exe is the installed path, then prints 'kids-app-update: running <version> <commit7> (pid N)'; not seen: exit 3, the build stays installed. status prints installed, previous and running; rollback swaps app and app.old the same way."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1852]
+sr_refs = ["SR-208"]
+title = "make-kids-update.sh signs a clean export for the kiosk"
+detail = """vmtest/make-kids-update.sh --tarball <ottertube-<c7>-linux-x64.tar.gz> --key <ed25519 PEM> [--out]: reads app/build-info.json from the tarball, refuses a product other than OtterTube, a version not x.y.z, a commit not 40 hex or not the file name's c7, or a dirty build; writes update-linux-x64.json (schema 1, compact) and update-linux-x64.json.sig (base64 of openssl pkeyutl -sign -rawin over its exact bytes). The private key is a path the operator supplies and never enters the repo."""
+test_refs = "TC-2380"
+status = "Drafted"
+
+[design.LLR-1853]
+sr_refs = ["SR-209"]
+title = "kids-image install: a verified, atomic copy onto the image partition"
+detail = """stack/autoinstall/kids/kids-image.sh install <iso> <sha256>: acquires an exclusive flock on /run/kids-image.lock (shared with grub and reflash), refuses (exit 2) while GRUB already has next_entry=kids-reinstall armed, a symlink or missing ISO, a malformed SHA-256, an unmounted /var/lib/kids-image, an ISO whose SHA-256 differs, or too little room; copies to a unique mktemp staging file beside kids-kiosk.iso (cleaned up on EXIT), re-checks the staged copy's SHA-256 and runs stack/autoinstall/kids/kids-image-verify.py (/usr/local/sbin/kids-image-verify, isolated via python3 -I from /, using xorriso and python3-yaml, both shipped in kids/packages.list) passing the installed kiosk's trusted hostname (/etc/hostname, so both production kids-kiosk and SIM kids-kiosk-vmtest work while cross-target ISOs are refused) and the actual partition number holding /var/lib/kids-image; the verifier requires non-empty /casper/vmlinuz and /casper/initrd, valid /nocloud-reinstall/meta-data matching the hostname, and a complete preserving curtin storage graph in /nocloud-reinstall/user-data (only disk/partition/format/mount actions, unique ids, preserved GPT disk without wipe, all partitions preserved, at most one format per partition, kids-image ext4 format preserved and bound to the actual image partition number without wipe and mounted at /var/lib/kids-image, plus separate /, /boot and /boot/efi mounts), refusing if xorriso or the verifier is unavailable; only then renames it over kids-kiosk.iso, records kids-kiosk.iso.sha256 and renders the GRUB entry."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1854]
+sr_refs = ["SR-209"]
+title = "kids-image grub and reflash: an entry that is never the default"
+detail = """grub (serialized by /run/kids-image.lock): with kids-kiosk.iso present, writes /etc/grub.d/42_kids_reinstall (menuentry --id kids-reinstall: search --fs-uuid of the partition, loopback, linux (loop)/casper/vmlinuz iso-scan/filename=/kids-kiosk.iso autoinstall "ds=nocloud;s=/cdrom/nocloud-reinstall/" ---, initrd) and /etc/default/grub.d/42-kids-image.cfg (GRUB_DEFAULT=saved), then update-grub; with none, removes the entry. reflash (serialized by /run/kids-image.lock) refuses without --yes, without an image, without the entry, or if kids-image-verify fails on the staged ISO (or is unavailable), else grub-reboot kids-reinstall and reboot. kids-firstboot.sh runs grub (failure is a warning), so a kiosk reinstalled from the partition gets its entry back. user-data installs kids-app-update, kids-image and kids-image-verify in /usr/local/sbin and step 7 requires them, /usr/bin/xorriso and /var/lib/kids-image."""
+test_refs = "TC-2381"
+status = "Drafted"
+
+[design.LLR-1855]
+sr_refs = ["SR-208", "SR-209"]
+title = "kids-push.sh: the hub side over SSH"
+detail = """stack/autoinstall/kids/kids-push.sh app|image|reflash|status --host <kiosk> [--user kidsops] [--identity]: refuses a host or user that could be read as an ssh option; ssh with BatchMode; copies into a remote mktemp -d /tmp/kids-push.* (any other answer refused) and removes it on exit; app sends the manifest, .sig and named tarball, runs sudo -n kids-app-update install and fails unless the kiosk reports the manifest's version and commit7 running; image sends the ISO and its local SHA-256 to kids-image install; reflash requires --yes, checks reachability first, captures the kiosk's output and confirms rebooting ONLY on exit 0 after kids-image printed its GRUB-armed confirmation line (which reports only that GRUB was armed, never claiming rebooting before systemctl reboot succeeds); on ssh's 255 after that armed line it exits 0 but reports 'GRUB armed, reboot unconfirmed' rather than claiming rebooting; any disconnect or exit 0 without that confirmation fails with exit 1, an armed-then-reboot-failed non-zero exit reports the failure without claiming rebooting and preserves the exit code, and kiosk refusals keep their exit code; status runs both status verbs."""
+test_refs = "TC-2382"
+status = "Drafted"
+
+[design.LLR-1856]
+sr_refs = ["SR-209"]
+title = "Explicit partitions and a generated reinstall seed"
+detail = """kids/user-data storage is an explicit GPT config: ESP 1G (fat32, /boot/efi, grub_device), /boot 2G ext4, the image partition 8G ext4 labelled kids-image at /var/lib/kids-image, and / ext4 for the rest, the disk pinned by match at six spaces with its selector at eight (the confirm seed's awk, lib/kids.sh's sim pin and HomeHub's materialiser edit it by that indentation). vmtest/lib/kids_reinstall_seed.py writes /nocloud-reinstall/user-data from the pinned seed: disk preserved with no wipe, every partition preserved, all but the image's wiped (superblock), every format but the image's made anew; it refuses a layout:, a seed without exactly one kids-image format mounted at /var/lib/kids-image, an interactive seed, or any difference outside storage. build-repacked-iso.sh maps it for --target kids only and refuses a kids ISO without it. vmtest/lib/common.sh assert_storage_pin judges an explicit config by the match of its one disk, refusing more than one disk."""
+test_refs = "TC-2383"
+status = "Drafted"
+
+[design.LLR-1857]
+sr_refs = ["SR-138"]
+title = "kids-status and the no-PIN warning"
+detail = """stack/autoinstall/kids/kids-status.sh, installed as /usr/local/sbin/kids-status and run through sudo: reads the kiosk account's ~/.config/ottertube/parent-auth.json (OtterTube's record) and counts a PIN set only when it passes OtterTube's sanitizeAuthRecord rules (version 1, integer failures 0..1000000, finite non-negative lockedUntil, non-null pin object with algo scrypt, power-of-two N in 2^10..2^20, integer r in 1..16, integer p in 1..4, 16-byte base64 salt and 32-byte base64 hash); prints parent PIN set or NOT SET, the config's youtubePlayer, settings.controlsProfile and External sites (reported, a parent's choice), never the record; exits 0 with a valid PIN record, 1 without; --pin gives the exit code alone. kids-firstboot.sh step 8 runs it and logs a WARNING line naming the open parent area when no valid PIN is set, without failing the run."""
+test_refs = "TC-2384"
+status = "Drafted"
+
+[design.LLR-1858]
+sr_refs = ["SR-026"]
+title = "LCUS-2 readback is re-read before a mismatch is declared"
+detail = """Lcus2SerialTransport.set_state writes the command once, waits 0.25 s, reads the status, and while the configured channel disagrees with the state written re-reads it up to LCUS2_READBACK_RETRIES (2) more times, LCUS2_READBACK_RETRY_SECONDS (0.15) apart, each read with a fresh deadline of the transport timeout; it never re-sends the command. Only a reply that still disagrees after the re-reads raises EPROTO, so every caller's verification (OFF before ON, heartbeat, verified OFF) is unchanged."""
+test_refs = "TC-2385"
+status = "Drafted"
+
+[design.LLR-1859]
+sr_refs = ["SR-026"]
+title = "Start backoff after the fast window, and a settle before an open"
+detail = """retry_beat(now, started_at, failures) returns ACTUATOR_FAST_RETRY_SECONDS (1 s) inside ACTUATOR_FAST_RETRY_WINDOW (15 s) whatever the failures, and afterwards ACTUATOR_RETRY_SECONDS (5 s) doubled once per consecutive failed start beyond the first, capped at ACTUATOR_BACKOFF_CAP_SECONDS (60 s). The detector loop counts failed starts (the attack start and the unexpected-stop restart) and resets the count on any successful start; those two paths wait start_beat, while the OFF reconcile and the sleep machine keep the unbacked beat. Lcus2Relay.start and ensure_off first stat the device node and, when its change time is younger than RELAY_SETTLE_SECONDS (WALL_AMP_RELAY_SETTLE_SECONDS, default 0.5, 0..5), sleep the remainder before opening; an absent node waits for nothing and the open fails as before."""
+test_refs = "TC-2386"
+status = "Drafted"
+
+[design.LLR-1860]
+sr_refs = ["SR-082"]
+title = "After every resume, the running audio readers are restarted once"
+detail = """wall-audio-readers-resume.service is a oneshot without RemainAfterExit, wanted by and ordered after the suspend, hibernate, hybrid-sleep and suspend-then-hibernate targets, and ordered after sound.target and wall-audio-resume.service (which decides which legs run). Its script runs udevadm settle --timeout=10, sleeps WALL_AUDIO_RESUME_SETTLE_SECONDS (0..30, default 3; anything else is 3 with a journal line; set by a drop-in, never from wall.env), asks systemctl is-active of each listed reader, and passes the running ones to one systemctl try-restart, logging one line that names them, or that none ran; a failed restart exits 1. The list is every unit that runs wall-alsaloop-guard.py, panel-bus-visualizer.py or wall-audio-aec, so the canceller's PartOf mic legs and its restore unit follow it; wall-amp-trigger (owned by wall-sleep.sh across a suspend), wall-bt-call and wall-meeting-recorder are left out. wall-firstboot.sh installs the script beside the other audio helpers and the unit with the audio units, and enables it through enable_unit in every audio mode."""
+test_refs = "TC-2388"
+status = "Drafted"
+
+[design.LLR-1861]
+sr_refs = ["SR-029"]
+title = "The echo canceller's microphone read is bounded by a stall watchdog"
+detail = """wall-audio-aec waits for each microphone block with snd_pcm_wait(250 ms) before snd_pcm_readi, so a stop is seen within a quarter second. A timeout is handed to aec_policy_mic_wait in the pure core: under AEC_MIC_STALL_MS (5000, the capture watchdog's figure) since the last block it answers none; at the bound it sets capture_state stalled, counts the stall, restarts its clock (one verdict per window) and answers reopen, or exit on the AEC_MIC_STALL_EXIT_COUNT-th (3) stall with no block between. On reopen the shell journals one line and restarts the capture pair through the xrun path's restart_capture_pair / restart_capture (a stall is not counted as an xrun); on exit, or a failed restart, it journals and exits 1 so Restart=always takes over. aec_policy_mic_frame, called for every whole block, sets flowing and clears the run, returning true once per episode so the recovery is journalled once. The status block gains capture (flowing or stalled) and capture_stalls_this_session, schema 1, and is enqueued at once on a stall because no block means no periodic publication. A filter re-arm does not touch the watchdog."""
+test_refs = "TC-2387"
+status = "Drafted"
+
+[design.LLR-1862]
+sr_refs = ["SR-018"]
+title = "The share monitor counts consecutive red checks across every external drive"
+detail = """After the --report verdict is final (after any reattach and the Samba read), library-guard.sh checks each other mountpoint in IDENTITY_FILE with the same mountinfo and sysfs test as --check (in a subshell, zero disk I/O; healthy means mounted with its kernel device present). A check is red when shareHealth is red or any of those drives is absent, stale or unreadable; the count in GUARD_STATE_DIR/consecutive-red (default /var/lib/homehub-library-guard, the health unit's StateDirectory) is then incremented, and otherwise set to 0 with a line saying how long the run was. Every run journals the count and, while it is above 0, the drives red now, also at daemon.warning. A missing, garbled or unreadable count restarts from 0; a count that cannot be written is a journal warning. With no identity file only the library counts. shareHealth, the exit status and the posted body are unchanged."""
+test_refs = "TC-2390"
+status = "Drafted"
+
+[design.LLR-1863]
+sr_refs = ["SR-099"]
+title = "One reader of FINANCE_SERVICE, and every Actual step gated on it"
+detail = """stack/provision/finance-service.sh, the knob's only reader (values read through envfile.sh's env_file_value): `choice` prints none, sure, actual, or unset when the .env has no FINANCE_SERVICE line, and exits 2 for any other value (empty included) and 3 when SURE_ENABLED is missing or inconsistent (sure requires SURE_ENABLED=true; none and actual require SURE_ENABLED=false), the reason on stderr; notes that change nothing (a FINANCE_DATA_SOURCE that differs from the choice) go to stderr with exit 0. `profiles PROFILES` strips `actual` unless the choice is actual and appends it when it is, always strips `sure` (homehub-sure.service owns Sure via SR-100 so bulk compose up never starts it) and wildcard `*` (which would activate both ledgers), and strips finance-auditor for none. `volume-name` prints <project>_actual_data, the project from COMPOSE_PROJECT_NAME (environment, then .env) or the stack directory's name. firstboot section 4-pre-a2a resolves FINANCE_SERVICE before 4-pre-a2b (Sure) or 4-pre-a2c (Actual) acts so a refusal changes neither service; 4-pre-a2b stops running Sure (unit-managed or legacy) on explicit actual/none while keeping legacy unset behaviour; 4-pre-a2c exports the adjusted COMPOSE_PROFILES for its bulk up, creates the external volume with compose's project and volume labels for actual, preserves any running legacy Actual when unset, stops a running actual container (never removes it) only for explicit sure/none, and changes nothing on a refusal; step 5b runs provision-actual.sh only for actual. healthcheck.sh requires the actual container healthy only for actual; provision-technitium.sh adds actual.admin.<domain> only for actual; restore-volumes.sh appends the actual set to its default table and creates or reuses the external volume only for actual; vmtest/export-images.sh adds --profile actual only for actual, ignores an `actual` entry in COMPOSE_PROFILES and refuses the bake on exit 2 or 3."""
+test_refs = "TC-2391;TC-2392"
 status = "Drafted"

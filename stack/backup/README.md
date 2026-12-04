@@ -7,7 +7,7 @@ a question about which of the two you are looking at.
 
 | | `homehub-backup` (bash) | `homehub-library-backup` (container) |
 |---|---|---|
-| **What it protects** | cifs **ingest** from Mini-serv, the five `volume:` sets (Actual, Technitium, Caddy, tracker, finance), the Mini-serv `path:` set | the **nine library `path:` sets** — the ~4 TB tree that had no archive at all |
+| **What it protects** | cifs **ingest** from Mini-serv, the `volume:` sets (Technitium, Caddy, tracker, finance; Actual's when it is the chosen finance service), the Mini-serv `path:` set | the **nine library `path:` sets** — the ~4 TB tree that had no archive at all |
 | **How** | `tar` + `zstd` per set into `/mnt/backup-drive/config-history` — one dated copy per night plus a Fibonacci ladder of older samples (`BACKUP_LAYOUT=fib`, 2026-09-08; `flat` on the library drive before that, and a dated `run_<UTC>` on the archive drive root before that) | **FileBackup** in a container: per-file dedup, a content-addressed store, dated-snapshot history (`BackupHistory`) |
 | **Storage cost** | 7 dailies + 7 ladder rungs = **14 copies**, ~34 MB in total at the current 2.4 MB per run. Self-contained: the column to the right no longer versions it | one mirror + deltas; growth is bounded by **change rate**, not run count |
 | **Runs** | `homehub-backup.timer`, 03:00 box-local | `homehub-library-backup.timer`, also 03:00 box-local, in the same systemd transaction and ordered `After=homehub-backup.service` (so it follows the nightly run; **Q-FB6**, the Owner may move it) |
@@ -447,6 +447,14 @@ checks `/srv/library` plus a representative Samba read and sends only
 `shareHealth: red|clear`; FileBackup alone sends `lastSuccess` after artifact
 verification. The bash config backup and backup-target identity/preflight checks
 remain operational safeguards, never presentation lanes.
+Since 2026-12-03 the monitor also keeps a count of **consecutive red checks across
+every external drive** `drive-identity.conf` names (the library, the backup drive
+and the media drive): a check is red when the library verdict is red or any of
+the others is not mounted or has a stale mount, and the count resets only on a
+check where all are green. It is journalled on every run
+(`journalctl -u homehub-library-health`) and kept in
+`/var/lib/homehub-library-guard/consecutive-red`; it never changes `shareHealth`,
+and it is not posted to NagLight yet (that needs NagLight to accept it).
 
 **Power management NEVER fails a backup:** a missing `hdparm`, an absent device
 path, or an enclosure that rejects the command is logged as a WARNING and skipped.
@@ -459,15 +467,18 @@ shim); the drive's physical response is a burn-in-only check.
 
 ## Docker-volume sources (SR-013 / OI-8)
 
-The box's OWN service state — `actual_data` (the finances), `technitium_config`,
+The box's OWN service state — `technitium_config`,
 `caddy_data`, `tracker_data`, any tier-2 volume — rides the same table and
 pipeline as the LAN shares: add `name=volume:VOL` lines to `BACKUP_SOURCES`
 (commented examples in `backup.env.example`) and, for the important ones, the
-set names to `OFFSITE_SETS`.
+set names to `OFFSITE_SETS`. Actual Budget's `actual_data` runs only when
+`FINANCE_SERVICE=actual`: such a box backs it up as `volume:actual_data@actual`
+(quiesced), and a box with another choice that keeps the old volume names it
+`volume:actual_data` with no `@actual`, since no container runs to stop.
 
 - **Quiesce (`volume:VOL@CONTAINER`)** — stops the container, copies, restarts
   it immediately (downtime = the copy, seconds). Use it for volumes holding live
-  databases (actual, technitium); a live copy can catch a mid-write state. The
+  databases (technitium); a live copy can catch a mid-write state. The
   EXIT trap restarts any still-stopped container on **every** exit path — a
   failed backup never leaves a service down — and a restart failure is a LOUD
   warning naming the manual fix.

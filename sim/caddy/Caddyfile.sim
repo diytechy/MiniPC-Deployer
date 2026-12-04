@@ -3,7 +3,7 @@
 # Structurally the real Caddyfile's auth model: tracker -> oauth2-proxy; the
 # admin portal (*.admin.<domain>) -> ONE admin login via admin-auth, the same
 # (protect_admin) snippet, sign-in route and HSTS as the real file; the old
-# actual./dns. names -> redirects into the admin namespace. Only what the sim
+# dns. name -> a redirect into the admin namespace. Only what the sim
 # genuinely cannot reproduce differs, and each is a documented REAL↔SIM delta:
 #
 #   1. TLS: `local_certs` (Caddy's internal CA) instead of public ACME — a local
@@ -20,7 +20,8 @@
 #      LAN gates (LAN_CIDR is not a sim knob; every probe comes from the compose
 #      bridge), and the throttle needs the rate_limit ordering this file does
 #      not declare. Both are proven by HomeHub's admin-portal harness instead.
-#      Only admin., actual.admin. and dns.admin. are reproduced: Kuma and Dozzle
+#      Only admin. and dns.admin. are reproduced (actual.admin. went with Actual
+#      Budget, retired 2026-12-01): Kuma and Dozzle
 #      are disabled in the sim, and Homepage's profile is off (admin. therefore
 #      answers 502 after sign-in, as the real one does with the profile off).
 
@@ -111,13 +112,6 @@ admin.{$DOMAIN} {
     }
 }
 
-# ── actual.admin.<domain> — Actual behind the admin login — IDENTICAL shape ───
-actual.admin.{$DOMAIN} {
-    import hsts
-    import protect_admin
-    reverse_proxy actual:5006
-}
-
 # ── dns.admin.<domain> — Technitium console behind the admin login ───────────
 # DELTA: sim Technitium is a bridge container -> proxy to `technitium:5380`
 # (the real Caddyfile uses {$ADMIN_NET_GATEWAY}:5380 for the host-net container).
@@ -127,10 +121,7 @@ dns.admin.{$DOMAIN} {
     reverse_proxy technitium:5380
 }
 
-# ── the old names — one-release redirects into the admin namespace ────────────
-{$ACTUAL_HOST} {
-    redir https://actual.admin.{$DOMAIN}{uri}
-}
+# ── the old name — a redirect into the admin namespace ────────────────────────
 dns.{$DOMAIN} {
     redir https://dns.admin.{$DOMAIN}{uri}
 }

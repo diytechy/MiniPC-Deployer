@@ -59,7 +59,7 @@ PROVIDER_SLOT = {
 # line", and "I don't need to show the Antigravity based Claude / codex limit";
 # HomeHub docs/AI_USAGE_METERS_CONCEPT_2026-11-28.md section 0). Every other
 # provider a source posts -- OpenCode, the Claude+GPT pool, a second Claude
-# account, Gemini -- is still read and kept in the feeder's ledger for the hub
+# account -- is still read and kept in the feeder's ledger for the hub
 # metrics page, and is left off the wall by `unlisted: "hide"`. The feeder's
 # WALL_PROVIDERS says the same (asserted by test).
 WALL_PROVIDERS = ("claude", "codex", "antigravity")

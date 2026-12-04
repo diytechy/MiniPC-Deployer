@@ -14,7 +14,7 @@
 scripts/registry/sync_agent_rules.py. Change the rules there, not here. -->
 
 These rules are the same in every repo the Owner keeps, so a session started
-from any repo's root works the same way and points back to HomeHub, the
+from any repo's top folder works the same way and points back to HomeHub, the
 household's private coordination repo. On branches, where work is tracked,
 tests and review, this section wins over anything older elsewhere in this
 guide; in a fork, the upstream's guidance still governs code style and

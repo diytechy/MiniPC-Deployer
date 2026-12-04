@@ -3,7 +3,7 @@
 The deploy repository for the Owner's headless homelab box (the **AWOW AK41
 always-on core**): a zero-touch, always-on Docker stack — split-horizon DNS
 (Technitium), reverse proxy + TLS (Caddy), the NagLight life-tracker behind
-Google sign-in (oauth2-proxy), Actual Budget, LAN-only observability, and the
+Google sign-in (oauth2-proxy), LAN-only observability, and the
 bash backup service — plus an **opt-in tier-2 catalog** (photos, media, music,
 podcasts, home automation, passwords, …) behind compose profiles, off by
 default — with an unattended Ubuntu autoinstall image and full LAN remote
@@ -94,9 +94,8 @@ Everything lives under [`stack/`](stack/) — start with
 | Caddy | reverse proxy + automatic TLS | — |
 | oauth2-proxy | Google sign-in for the tracker | Google OAuth |
 | tracker (NagLight) | the multi-user life tracker | via oauth2-proxy |
-| Actual Budget | finances | admin login (actual.admin.<domain>) + its own password |
 | Uptime-Kuma · Dozzle · (ntfy) | LAN-only observability | LAN-only |
-| Finance-Auditor | daily finance audit pipeline (triggers Actual's bank sync, posts de-identified status to the tracker) — profile-gated until its own G-Final | bridge-internal only |
+| Finance-Auditor | daily finance audit pipeline (reads Sure, the household ledger, and posts de-identified status to the tracker) — profile-gated until its own G-Final | bridge-internal only |
 | tier-2 opt-in catalog | Immich/PhotoPrism · Jellyfin · Navidrome · Audiobookshelf · Vaultwarden · Home Assistant/Mosquitto · Syncthing · FreshRSS/Mealie/Homepage · diun — compose profiles, **off by default** ([stack/README.md](stack/README.md) §9) | per-service |
 
 Remote management of the headless box (SSH, Cockpit, the reimage ladder) is in
@@ -167,9 +166,11 @@ deploy image:
    stack down when it could not). `EXTRA_PROFILES="…"` adds profiles the `.env`
    does not enable (SR-012).
 4. **After first boot, the one-time in-app authentications** (not `.env`
-   values): the Google OAuth client above is env-side, but Actual's
-   **SimpleFIN bank sync** is configured inside Actual's own UI and stored in
-   the `actual_data` volume (stack/README §2 manual steps). What survives a
+   values): the Google OAuth client above is env-side; Sure's bank link is
+   configured inside Sure and stored in its volumes ([stack/sure/README.md](stack/sure/README.md)).
+   Actual Budget is the other finance service a box can run instead
+   (`FINANCE_SERVICE=actual`; one of none, sure or actual, SR-099); its ledger
+   volume is external, so no compose command deletes it. What survives a
    container update vs a reimage — credentials never live in containers; they
    live in volumes + `.env`, both recoverable — is spelled out in
    [REMOTE_MANAGEMENT.md](REMOTE_MANAGEMENT.md) "State & credentials".

@@ -54,7 +54,7 @@ Owner's acceptance (see
 | **IF-026** | CMP-001 | consumers: external:Dev PC | file | Drafted | v1 | SR-044 | Far side: Dev PC (Windows host). Contract: v1 sleep-permission verdict the hub PROVIDES and the dev PC polls. … |
 | **IF-030** | external:Sure | consumers: CMP-001 | file | Drafted | v1 | SR-060, SR-061 | Far side: Sure release images. Contract: Four profiled roles at v0.7.5-hotfix.2 e336a285; Postgres:16.15 and … |
 | **IF-031** | CMP-001 | consumers: external:Household Sure clients | bytes | Drafted | v1 | SR-062 | LAN-scoped TLS terminating Caddy route to sure-web:3000. Sure own logins; no oauth2-proxy or trusted identity … |
-| **IF-032** | CMP-001 | consumers: external:Finance-Auditor | bytes | Drafted | v1 | SR-063, SR-066 | DATA_SOURCE actual default; SURE_URL internal sure-web:3000; SURE_API_KEY read-only scope supplied later … |
+| **IF-032** | CMP-001 | consumers: external:Finance-Auditor | bytes | Drafted | v1 | SR-063, SR-066 | DATA_SOURCE sure default, actual when FINANCE_SERVICE=actual (SR-099; ACTUAL_URL internal actual:5006 … |
 | **IF-033** | external:HomeHub | consumers: CMP-001 | file | Drafted | v1 | SR-065 | Far side: HomeHub backup source materialisation. Contract: postgres:sure-postgres source plus … |
 | **IF-034** | external:HomeHub | consumers: CMP-001 | file | Drafted | v1 | SR-066 | Far side: HomeHub secret materialisation. Contract: Optional preparation T3 SureSecretKeyBase and … |
 | **IF-035** | external:NagLight | consumers: CMP-001 | bytes | Drafted | v1 | — | v1 frame-freshness lane producer (stack/tracker/frame-freshness.sh; timer … |
@@ -113,9 +113,11 @@ contracts; matching IF-IDs should be recorded there too:
 so ids are repo-local; each Contract cites the counterpart's id):
 
 - **IF-004** — the compose runtime for the `finance-auditor` service
-  (↔ FA IF-003): profile-gated service, the two finance volumes, `FINANCE_*`
-  knobs, and the resolver build pinning `ACTUAL_API_VERSION` to
-  `ACTUAL_IMAGE_TAG` (FA IF-002's coupling). The v2 Caddy detail-view route
+  (↔ FA IF-003): profile-gated service, its snapshots volume and Actual API
+  cache volume, `FINANCE_*` knobs (the ledger is Sure, or Actual Budget when
+  `FINANCE_SERVICE=actual`, SR-099), and the resolver build pinning
+  `ACTUAL_API_VERSION` to `ACTUAL_IMAGE_TAG` (FA IF-002's coupling; the same
+  tag the Actual server runs at). The v2 Caddy detail-view route
   (FA IF-004) is deliberately not provided yet.
 
 **This repo ↔ OfficeWallNaglight** (`Provides` — the image side of the wall
@@ -174,11 +176,10 @@ panel; that repo owns the app):
   {$AI_USAGE_FEED_URL}` with `kind:"gauge"` — six ids
   (`ai-usage-codex`, `ai-usage-claude-session`, `ai-usage-claude-weekly`,
   `ai-usage-claude-weekly-fable` (optional, posted once the vendor reports it),
-  `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`) plus four more only
+  `ai-usage-opencode-weekly`, `ai-usage-opencode-monthly`) plus three more only
   when the opt-in source is enabled (SR-067): `ai-usage-claude2-session`,
   `ai-usage-claude2-weekly`, `ai-usage-claude2-weekly-fable` (optional, as
-  account 1's) and `ai-usage-gemini-daily` (kind `daily`; its label names the
-  model set it is the lowest remaining fraction of), each carrying
+  account 1's), each carrying
   `unit:"%"`, `min:0`, `max:100`, `target:0`, `direction:"down"` and a `window`.
   `value` is percent remaining (100 minus the consumed percent), so the pace line
   falls from a full bar to zero at the reset.
@@ -198,8 +199,8 @@ panel; that repo owns the app):
   its own interval, 60 s by default (Codex 120 s), backing off on 429/5xx
   (SR-095); a source that is skipped is not posted, so NagLight keeps its last body. **Not provided:** OpenCode's
   `rolling` bucket, which publishes no window length — a window this repo would
-  have had to invent. **Not proven:** the Gemini response shapes against a live
-  call (the parser is written from the CLI's source). Details in
+  have had to invent. (The `gemini` source's `ai-usage-gemini-daily` was
+  deleted with that source, HomeHub WI-214.) Details in
   `stack/ai-usage/README.md`.
 
 **This repo → NagLight tracker** (`Consumes` — the check-feed producers that

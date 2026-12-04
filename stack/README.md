@@ -1,7 +1,9 @@
 # AWOW AK41 always-on core — deploy stack
 
 Sure's dormant household-finance profile and source audit are documented in
-[sure/README.md](sure/README.md). Actual stays running until a later cutover.
+[sure/README.md](sure/README.md). A box runs ONE finance service, chosen by
+`FINANCE_SERVICE` in `.env`: `none`, `sure` (the template default) or `actual`
+(Actual Budget), SR-099 and §2 "One finance service" below.
 
 Zero-manual-config, always-on box image for the **AWOW AK41** (Celeron J4125,
 8 GB, x86). Flash a USB → boot the hub → the whole stack comes up on its own.
@@ -17,14 +19,12 @@ Services (all health-checked, all `restart: unless-stopped`):
   (`admin-auth`, below); every site but the tracker and the game relay is
   LAN + tunnel only (`@lan` gate, 403 default). See §8.
 - **admin-auth** — the admin portal's login: a second oauth2-proxy in password
-  mode, in front of Homepage, Uptime-Kuma, Dozzle, the Technitium console and
-  Actual. Its cookie is scoped to `.admin.<domain>`, so the tracker never sees it.
+  mode, in front of Homepage, Uptime-Kuma, Dozzle and the Technitium console.
+  Its cookie is scoped to `.admin.<domain>`, so the tracker never sees it.
 - **oauth2-proxy** — Google sign-in in front of the tracker subdomain (D1/D2);
   forwards verified identity headers to the tracker container.
 - **tracker** — the **NagLight** web container (`naglight:local`), multi-user via
   trusted headers (D3).
-- **Actual Budget** — finances, at `actual.admin.<domain>` behind the admin
-  login (and its own server password).
 - **ddns** — RETIRED 2026-10-15 (the hub publishes no public record; a
   `*.<domain>` wildcard at Cloudflare is a defect, verify-hub TC-H-I01). It
   was qmcgaw/ddns-updater, keeping the apex + wildcard A records pointed at the
@@ -36,11 +36,13 @@ Services (all health-checked, all `restart: unless-stopped`):
   see §8. **(ntfy)** — optional self-hosted push, a household app at
   `ntfy.<domain>`.
 - **Finance-Auditor** — the daily finance audit pipeline (SR-014/IF-004):
-  triggers Actual's bank sync, runs the audit rules, posts a de-identified
+  reads Sure (`FINANCE_DATA_SOURCE=sure`), runs the audit rules, posts a de-identified
   status to the tracker. **Profile-gated** (`finance-auditor` in
   `COMPOSE_PROFILES`) until it passes its own G-Release/G-Final, then promoted
-  to core. Image from the private sibling repo via the resolver, with
-  `@actual-app/api` pinned to `ACTUAL_IMAGE_TAG` (rebuild on Actual pin bumps).
+  to core. Image from the private sibling repo via the resolver. Its image
+  takes an `ACTUAL_API_VERSION` build argument pinned to `ACTUAL_IMAGE_TAG`,
+  the same tag the Actual server runs at, so it can read Actual when that is
+  the chosen finance service (`FINANCE_DATA_SOURCE=actual`).
   Its snapshots volume is raw finance data: LOCAL backup only, **never**
   `OFFSITE_SETS`.
 - **Tier-2 opt-in catalog (SR-012)** — Immich / PhotoPrism, Jellyfin, Navidrome,
@@ -82,7 +84,7 @@ stack/
     README.md                 the two lanes, why the .deprecated files stay, the local build step
   provision/
     provision-technitium.sh   ZERO-TOUCH DNS: token + zone + split-horizon records + forwarders + blocklists (idempotent)
-    healthcheck.sh            one-shot PASS/FAIL box check (Technitium API, dig, tracker, actual)
+    healthcheck.sh            one-shot PASS/FAIL box check (Technitium API, dig, tracker)
   autoinstall/
     user-data                 Ubuntu autoinstall: partition, user, docker, drop stack, first-boot unit
     meta-data                 NoCloud datasource companion
@@ -117,10 +119,15 @@ There is no registry yet, so every host builds the tracker image locally from a
 sibling NagLight checkout:
 
 ```sh
-docker build -t naglight:local ../../NagLight   # adjust path to your checkout
+bash ../scripts/ensure-local-images.sh --rebuild --only naglight
+# builds ../../NagLight; set SIBLING_ROOT=<dir holding NagLight> for another layout
 ```
 
-(or uncomment the `build:` fallback in `docker-compose.yml`).
+That labels the image `homehub.source.revision=<commit>[+dirty]` and reads the
+label back, so `vmtest/export-images.sh` can tell a current build from a stale
+one. Do not build it with a plain `docker build`: that image carries no stamp
+(the tracker deployed on 2026-11-09 was built that way). The `build:` fallback
+in `docker-compose.yml` stamps nothing either.
 
 **Dev boxes: use the resolver instead.** NagLight (and later Finance-Auditor)
 are private repos, so `scripts/ensure-local-images.sh` resolves each
@@ -135,7 +142,7 @@ consuming the same `naglight:local` ref regardless of which path supplied it.
 The hub does **not** pull any image from a registry at first boot. Per the Owner's
 locked **Q10.9 B+** decision, EVERY stack image — the locally-built
 `naglight:local` **and** every public image (technitium, caddy, oauth2-proxy,
-actual, ddns, uptime-kuma, dozzle, ntfy) — is `docker save`d into the ISO deploy
+uptime-kuma, dozzle, ntfy) — is `docker save`d into the ISO deploy
 payload and `docker load`ed at first boot. So a freshly-imaged box comes up "from
 infancy": **zero registry/internet dependency for container images**, versions
 pinned (in `.env.example`, see the "Image tags" block) to exactly what the
@@ -216,6 +223,16 @@ repo's `*.example` templates and writes the filled file. Path-shaped values
 `scripts/deploy/storage-map.md`, which is the pathing SSOT. Without that
 tooling, hand-fill `.env` from `.env.example`.
 
+**The host services do not read `.env` whole (SR-198, WI-188).** `homehub-ai-cli`,
+`homehub-ai-usage`, `homehub-devpc-wake`, `homehub-sleep` and `homehub-weight`
+each load `/etc/homehub-env/<unit>.env`, which `stack/unit-env/render-unit-env.py`
+copies from `.env` for the keys listed in `<unit>.env-keys` beside the unit. The
+setup scripts, firstboot and `homehub-unit-env.path` (on a change to `.env`)
+render them; a running service still picks up a change at its next start. **A new
+knob for one of these services goes into its `.env-keys` too**, or the service
+never sees it; `tests/test_unit_env.py` fails when a key the program reads is
+missing from its list.
+
 ### OWNER MANUAL STEP — Google OAuth client (required for the tracker)
 
 The tracker subdomain is gated by Google sign-in. Before first bring-up, create
@@ -233,19 +250,37 @@ the OAuth client (needs the Owner's Google account — an agent cannot):
    needed — this is a server-side flow.
 5. Paste the Client ID + secret into `.env`.
 
-### OWNER MANUAL STEP — bank sync in Actual (SimpleFIN, one-time, in-app)
+### One finance service: none, Sure or Actual Budget (SR-099)
 
-Actual **owns the SimpleFIN relationship** (Finance-Auditor, when it lands,
-only *triggers* Actual's sync — it never talks to banks). After first
-bring-up: open `https://actual.admin.<domain>`, sign in to the admin portal,
-set Actual's server password, then
-link SimpleFIN under its bank-sync settings. The credential is stored
-**server-side in the `actual_data` volume** — never in `.env`, never in git.
-It survives every container update and comes back from the SR-013 volume
-backup after a reimage (see REMOTE_MANAGEMENT.md "State & credentials").
-Not doable from the sim — the sim is hermetic, and a real bank credential
-must never enter a throwaway fictional volume; use the real box or the
-real-secrets rehearsal VM.
+The Owner, 2026-12-03: "the configuration should typically be for a single
+finance service (None, Sure, or Actual Budget)". `FINANCE_SERVICE` in `.env`
+says which, and `stack/provision/finance-service.sh` is its one reader:
+
+| `FINANCE_SERVICE` | Runs | Set with it |
+|---|---|---|
+| `sure` (template default) | Sure, through `homehub-sure.service` (SR-100) | `SURE_ENABLED=true`, `FINANCE_DATA_SOURCE=sure` |
+| `actual` | Actual Budget at `actual.admin.<domain>` | `SURE_ENABLED=false`, `FINANCE_DATA_SOURCE=actual`, `FINANCE_ACTUAL_PASSWORD` |
+| `none` | neither; Finance-Auditor is left out | `SURE_ENABLED=false` |
+
+- **Anything else is refused**, and so is a value that disagrees with
+  `SURE_ENABLED`: firstboot logs why and changes neither service, and the image
+  bake (`vmtest/export-images.sh`) refuses to build.
+- **A `.env` without the knob** (one written before it) behaves as before:
+  `SURE_ENABLED` decides Sure, and Actual does not run.
+- **Do not put `actual` in `COMPOSE_PROFILES`.** The knob owns that profile;
+  firstboot adds it for `actual` and removes it otherwise.
+- **Switching away from Actual stops it and keeps its data.** Its ledger volume
+  (`<project>_actual_data`, i.e. `stack_actual_data`: budget files, the server
+  password and the bank credential) is declared `external`, so no compose
+  command, `down -v` included, can delete it, and a switch back finds it.
+  Deleting it is a deliberate `docker volume rm` on the Owner's word.
+- **For `actual` only:** firstboot creates that volume if it is missing,
+  `provision-actual.sh` sets the server password on a fresh server, the health
+  check requires the container healthy, `provision-technitium.sh` adds the
+  `actual.admin` record (it also needs `actual.admin` in HomeHub's
+  `EXTRA_SUBDOMAINS` list if your config builds that list), and
+  `restore-volumes.sh` restores its set. Under any other choice the Caddy site
+  and the Homepage tile stay but nothing answers behind them.
 
 ---
 
@@ -295,7 +330,7 @@ the stack up.
 ### Manual bring-up (a box that already runs Docker)
 
 ```sh
-docker build -t naglight:local ../../NagLight
+bash ../scripts/ensure-local-images.sh --rebuild --only naglight   # stamped; see section 1
 cp .env.example .env && $EDITOR .env
 docker compose up -d
 bash provision/provision-technitium.sh --env .env
@@ -310,7 +345,7 @@ bash provision/healthcheck.sh --env .env
 
 1. **Auth + token.** Logs in with `TECHNITIUM_ADMIN_PASSWORD`, mints a
    non-expiring API token → `provision/.token` (gitignored).
-2. **Local zone + split-horizon records** for `$DOMAIN`: `tracker`, `actual`,
+2. **Local zone + split-horizon records** for `$DOMAIN`: `tracker`,
    `dns`, apex, and (if `MAIN_BOX_IP` set) `map` → `$LAN_IP`. Delete-then-add, so
    re-runs don't duplicate.
 3. **Forwarders** (Quad9 DoH by default).
@@ -365,7 +400,7 @@ a day or two, then pick the secondary DNS. Track:
 - **Whole box:** the image pipeline is the recovery path — **re-flash the USB**
   and boot; data lives in named Docker volumes and, for the tracker, in the
   **remote data repo** (`TRACKER_DATA_REMOTE`). Back up the Docker volumes
-  (`technitium_config`, `actual_data`, `caddy_data`) — the backup service does
+  (`technitium_config`, `caddy_data`) — the backup service does
   this once the `volume:` lines in `backup.env` are uncommented (SR-013,
   [backup/README.md](backup/README.md)). The
   LAN reimage ladder (do it without visiting the box) is in
@@ -390,21 +425,21 @@ weaker door: Dozzle's had no login at all.
 | `https://kuma.admin.<domain>` | Uptime-Kuma | yes (D-A2) |
 | `https://logs.admin.<domain>` | Dozzle — live container logs | **no** — the admin login is its only credential |
 | `https://dns.admin.<domain>` | Technitium's console | yes |
-| `https://actual.admin.<domain>` | Actual Budget | yes (its server password) |
 
-- **One sign-in covers all five.** The cookie (`__Secure-homehub_admin`, 168h)
+- **One sign-in covers them all.** The cookie (`__Secure-homehub_admin`, 168h)
   is scoped to `.admin.<domain>`, so the tracker and the game relay never
   receive it. A wrong password is a 401 in Caddy's access log, which the
   `caddy-guarded` fail2ban jail bans on.
-- **The old names** `actual.<domain>` and `dns.<domain>` redirect to the new
-  ones for one release, then go. A browser that cached a basic_auth credential
-  for the old name keeps replaying it; close those tabs.
+- **The old name** `dns.<domain>` redirects to the new one for one release,
+  then goes. (The old `actual.<domain>` redirect went on 2026-12-01.) A
+  browser that cached a basic_auth credential for the old name keeps
+  replaying it; close those tabs.
 - **Kuma's push path** (`GET /api/push/<token>`) is the one route in the admin
   zone that needs no sign-in: the wall panel's heartbeat cannot sign in. Make
   the push token 32 characters when you create the monitor, and build Kuma's
   monitors against **container names**, not the LAN IP.
 - **Every name needs its label in `EXTRA_SUBDOMAINS`** (`admin kuma.admin
-  logs.admin dns.admin actual.admin`), or split-horizon has no record for it.
+  logs.admin dns.admin`), or split-horizon has no record for it.
 
 ### When Caddy is the thing that is broken: the SSH fallback
 
@@ -417,10 +452,9 @@ Caddy down. From the laptop (see REMOTE_MANAGEMENT.md for the key):
 | Uptime-Kuma | `ssh -L 3001:127.0.0.1:3001 hub@homehub` | `http://localhost:3001` |
 | Technitium | `ssh -L 5380:127.0.0.1:5380 hub@homehub` | `http://localhost:5380` |
 | Homepage | `ssh -L 3002:127.0.0.1:3002 hub@homehub` | `http://localhost:3002` |
-| Actual | `ssh -L 5006:127.0.0.1:5006 hub@homehub` | `http://localhost:5006` |
 | Cockpit | `ssh -L 9090:127.0.0.1:9090 hub@homehub` | `https://localhost:9090` |
 
-Ports follow `DOZZLE_PORT`, `UPTIMEKUMA_PORT`, `HOMEPAGE_PORT` and `ACTUAL_PORT`
+Ports follow `DOZZLE_PORT`, `UPTIMEKUMA_PORT` and `HOMEPAGE_PORT`
 in `.env`. Technitium's console answers on every interface (it is
 host-networked), so `stack/dns-console/` fences tcp/5380 to loopback and the
 pinned `admin` network — one REJECT per address family, above Tailscale's
@@ -722,5 +756,6 @@ is never involved in validation.** Checked against Caddy's docs and source
 Sure is on in the default template by Owner direction 2026-10-09, through
 `SURE_ENABLED=true` and `homehub-sure.service`, never `COMPOSE_PROFILES` (SR-100).
 HomeHub also selects it during materialization. Prepare its secrets before
-build/deploy; Actual and the bridge Actual data source remain available.
+build/deploy. Finance-Auditor reads Sure by default; a box whose
+`FINANCE_SERVICE` is `actual` runs Actual Budget instead (SR-099).
 See [Sure deployment prerequisites](sure/README.md).

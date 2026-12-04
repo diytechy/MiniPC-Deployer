@@ -37,12 +37,14 @@ The canonical NagLight web-container build now lives in the **NagLight** repo
 stack consumes the resulting image as `naglight:local`:
 
 ```sh
-docker build -t naglight:local ../NagLight     # from a sibling NagLight checkout
+bash ../../scripts/ensure-local-images.sh --rebuild --only naglight   # from a sibling NagLight checkout, stamped
 docker compose up -d                            # in ../ (the stack dir)
 ```
 
 Or uncomment the `build:` fallback in `../docker-compose.yml` to have compose
-build the image straight from a sibling `../../NagLight` checkout.
+build the image straight from a sibling `../../NagLight` checkout. Neither that
+nor a plain `docker build` labels the image with its source commit
+(`homehub.source.revision`), so `vmtest/export-images.sh` cannot tell its vintage.
 
 Dev boxes can let `scripts/ensure-local-images.sh` (repo root) do this instead
 — it resolves `naglight:local` via present → sibling build → the declared

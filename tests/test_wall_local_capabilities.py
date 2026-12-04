@@ -119,6 +119,10 @@ def test_durable_state_replays_host_after_interrupted_rename(tmp_path, monkeypat
         if Path(path) == host_path and not failed:
             failed = True
             raise OSError("injected host rename failure")
+        # The helper writes root-owned files (uid 0); a test run as an ordinary
+        # user cannot fchown to root, so the real writer keeps the tester's
+        # owner here, as it does on Windows where there is no fchown (WI-222).
+        kwargs.update(uid=-1, gid=-1)
         return real_atomic(path, value, **kwargs)
 
     monkeypatch.setattr(SETUP, "atomic_json", fail_host_once)

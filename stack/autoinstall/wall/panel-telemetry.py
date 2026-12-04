@@ -229,9 +229,15 @@ def read_cooling():
 
 
 def read_cpufreq():
+    """Each CPU's current frequency in whole MHz, None where unreadable.
+
+    The kernel gives scaling_cur_freq in kHz; it is converted here, at the
+    source, so the record's `cpufreq_mhz` means what it says (schema 2).
+    Implements: SR-030, LLR-1801"""
     out = []
     for path in sorted(glob.glob(CPUFREQ_GLOB)):
-        out.append(_read_int(path))
+        khz = _read_int(path)
+        out.append(None if khz is None else int(round(khz / 1000)))
     return out
 
 

@@ -349,7 +349,6 @@ def test_tc2284_a_stored_shape_entry_is_validated_on_load(tmp_path):
 
 def test_tc2284_every_reader_hands_its_answer_to_the_watcher():
     source = MODULE_PATH.read_text(encoding="utf-8")
-    for reader in ("def read_codex", "def _read_claude_account", "def read_gemini",
-                   "def read_opencode", "def read_antigravity"):
+    for reader in ("def read_codex", "def _read_claude_account", "def read_opencode", "def read_antigravity"):
         body = source.split(reader, 1)[1].split("\ndef ", 1)[0]
         assert "note_shape(" in body, reader

@@ -220,7 +220,7 @@ emit_dropin() {
     # RATHER THAN ASSUMED. On systemd 255, EnvironmentFile= assignments are
     # applied AFTER every Environment= assignment REGARDLESS OF ORDER: an
     # `Environment=WEIGHT_DEFINITIONS_DIR=...` in this drop-in LOSES to
-    # `EnvironmentFile=/opt/homehub/stack/.env` in the unit, even though the
+    # the unit's EnvironmentFile (then the whole stack .env; now its rendered keys), even though the
     # drop-in is parsed later, and even when the two sit in one file with the
     # Environment= line second. Two EnvironmentFile= lines, though, are applied
     # in parse order with the last one winning, and drop-ins are parsed after
@@ -525,6 +525,25 @@ rm -f "$WEIGHT_MOUNT_DIR"/*.md
 # must never be able to write a definitions file, and it must not be able to
 # read the rest of the household's trackers either.
 emit_dropin "$DROPIN_DIR"
+
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188). The unit loads
+# /etc/homehub-env/homehub-weight.env, not the stack .env, and systemd reads that file
+# before ExecStartPre runs, so it is rendered HERE, from the .env just checked,
+# before the unit can start.
+# The seam a test uses: with UNIT_DIR redirected (an unprivileged run), the
+# file goes beside the units under it, never into /etc.
+UNIT_ENV_DIR="${HOMEHUB_UNIT_ENV_DIR:-}"
+if [ -z "$UNIT_ENV_DIR" ]; then
+    if [ "$UNIT_DIR" = /etc/systemd/system ]; then UNIT_ENV_DIR=/etc/homehub-env; else UNIT_ENV_DIR="$UNIT_DIR/homehub-env"; fi
+fi
+if [ -f "$ENV_FILE" ]; then
+    python3 "$HERE/../unit-env/render-unit-env.py" --env-file "$ENV_FILE" --out-dir "$UNIT_ENV_DIR" --unit homehub-weight \
+        || refuse "could not render $UNIT_ENV_DIR/homehub-weight.env from $ENV_FILE"
+else
+    # No stack .env to render from (a knob-only run): the unit keeps whatever
+    # file it has, and without one its ConditionPathExists skips it.
+    say "no $ENV_FILE: $UNIT_ENV_DIR/homehub-weight.env not rendered"
+fi
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload

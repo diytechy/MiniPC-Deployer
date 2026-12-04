@@ -32,8 +32,17 @@ class PanelAudioSocketTests(unittest.TestCase):
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        # The server binds, THEN sets the mode: wait for both, or a test that
+        # reads the mode right after the bind sees the umask's 0o750 (WI-222:
+        # a race seen once in a full-suite run). A server that never sets the
+        # mode still fails the mode assertion when the wait runs out.
         deadline = time.monotonic() + 2
-        while not self.path.exists() and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            try:
+                if stat.S_IMODE(self.path.stat().st_mode) == 0o660:
+                    break
+            except FileNotFoundError:
+                pass
             time.sleep(0.01)
 
     @unittest.skipUnless(os.name == "posix" and hasattr(socket, "SO_PEERCRED"),
@@ -43,7 +52,15 @@ class PanelAudioSocketTests(unittest.TestCase):
         self.server.allowed_uid = os.getuid() + 1
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(1); client.connect(str(self.path)); client.sendall(wire())
-        self.assertEqual(client.recv(65536), b"")
+        # Refused means closed with no answer. Linux closes a socket whose
+        # request was never read with a reset, so recv may raise rather than
+        # return b"" (WI-222: this case had never run on the Windows dev PC,
+        # which has no SO_PEERCRED).
+        try:
+            answer = client.recv(65536)
+        except ConnectionResetError:
+            answer = b""
+        self.assertEqual(answer, b"")
         client.close()
 
     def tearDown(self):

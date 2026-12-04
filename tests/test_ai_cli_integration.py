@@ -183,7 +183,7 @@ ALL_INSTALLED = {
     "clis": {k: {"installed": True, "identity": k + "-id", "version": "1.0.0",
                  "link_target": "/usr/local/bin/" + k, "activation_state": "committed",
                  "pending_reason": None}
-             for k in ("claude", "codex", "opencode", "gemini", "node")},
+             for k in ("claude", "codex", "opencode")},
 }
 
 
@@ -342,7 +342,7 @@ def test_usage_only_with_a_custom_name_creates_that_account_llr1113(tmp_path):
 
 
 def test_both_enabled_with_different_names_use_one_account_everywhere_llr1113(tmp_path):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_USER_ACCOUNT=bob", "AI_USAGE_SOURCES=claude,claude2,gemini",
+    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_USER_ACCOUNT=bob", "AI_USAGE_SOURCES=claude,claude2",
                                      "AI_CLI_ENABLED=true", "AI_CLI_USER=alice"])
     # A drive-less home: `cut -d:` in setup-ai-usage.sh cannot split "C:/...".
     usage = box.run(SETUP_USAGE, STUB_HOME_BASE="/home")
@@ -368,8 +368,6 @@ def test_both_enabled_with_different_names_use_one_account_everywhere_llr1113(tm
     assert "ReadWritePaths=-%s/.claude -%s/.claude.json" % (home, home) in claude
     claude2 = (box.units / "homehub-claude-refresh@claude2.service.d" / "10-account.conf").read_text(encoding="utf-8")
     assert "CLAUDE_CONFIG_DIR=%s/.claude-2" % home in claude2
-    gemini = (box.units / "homehub-gemini-refresh.service.d" / "10-account.conf").read_text(encoding="utf-8")
-    assert "ReadWritePaths=-%s/.gemini" % home in gemini
     # Ownership of the always-created Codex home goes to the effective account.
     owners = [c for c in box.calls if c.startswith("install ") and "homehub-ai-codex" in c]
     assert owners and all("-o alice -g alice" in c for c in owners), owners
@@ -414,7 +412,7 @@ def test_neither_consumer_enabled_creates_nothing_llr1113(tmp_path):
 # ═══════════════════════════════════════════════════════════════════════════
 
 def test_usage_without_codex_still_creates_the_codex_home_the_unit_lists_llr1114(tmp_path):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,gemini"])
+    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2"])
     done = box.run(SETUP_USAGE)
     assert done.returncode == 0, done.stdout + done.stderr
     # The path comes from the REAL unit file's ReadWritePaths=, not from here.
@@ -485,7 +483,6 @@ def test_ai_cli_codex_line_appears_only_with_an_openai_route_llr1115(tmp_path):
 MAPPINGS = {   # source -> (knob, path under <home>)   - the sign-in locations
     "claude": ("AI_USAGE_CLAUDE_CREDENTIALS", ".claude/.credentials.json"),
     "claude2": ("AI_USAGE_CLAUDE2_CREDENTIALS", ".claude-2/.credentials.json"),
-    "gemini": ("AI_USAGE_GEMINI_CREDENTIALS", ".gemini/oauth_creds.json"),
     "opencode": ("AI_USAGE_OPENCODE_AUTH", ".local/share/opencode/auth.json"),
 }
 
@@ -540,7 +537,7 @@ def test_env_example_defaults_resolve_through_the_feeders_own_reader_llr1116(tmp
 
     monkeypatch.setattr(feeder, "read_secret_file", spy)
     readers = {"claude": feeder.read_claude, "claude2": feeder.read_claude2,
-               "gemini": feeder.read_gemini, "opencode": feeder.read_opencode}
+               "opencode": feeder.read_opencode}
     resolved = {}
     for source, reader in readers.items():
         seen.clear()
@@ -552,7 +549,7 @@ def test_env_example_defaults_resolve_through_the_feeders_own_reader_llr1116(tmp
     # And the status step, given the example file's own values, accepts them all.
     box = Box(tmp_path, [])
     box.env_file.write_text("\n".join(
-        ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=claude,claude2,gemini,opencode"]
+        ["AI_USAGE_ENABLED=true", "AI_USAGE_SOURCES=claude,claude2,opencode"]
         + ["%s=%s" % (k, env[k]) for k, _ in MAPPINGS.values()]) + "\n", encoding="utf-8")
     out = _status(box, STUB_HOME_BASE="/home")
     assert "unsupported-path" not in out, out
@@ -671,25 +668,6 @@ def test_root_owned_0600_for_a_non_root_account_is_permissions_wrong_llr1117(tmp
     assert "sudo chown alice:alice %s && sudo chmod 600 %s" % (cred, cred) in out
     assert "root:root" in out and "600" in out
     assert "auth login" not in out, "a permissions problem must not offer a login recipe"
-
-
-@pytest.mark.parametrize("settings,expect,recipe", [
-    (None, "auth type not selected", True),
-    ({"security": {"auth": {"selectedType": "gemini-api-key"}}}, "wrong auth type gemini-api-key", True),
-    ({"security": {"auth": {"selectedType": "oauth-personal"}}}, "credential present (not verified)", False),
-])
-def test_gemini_needs_the_oauth_personal_auth_type_llr1117(tmp_path, settings, expect, recipe):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=gemini", "AI_USAGE_USER_ACCOUNT=alice"])
-    cred = box.cred("alice", ".gemini/oauth_creds.json").as_posix()
-    box.env_file.write_text(box.env_file.read_text(encoding="utf-8")
-                            + "AI_USAGE_GEMINI_CREDENTIALS=%s\n" % cred, encoding="utf-8")
-    if settings is not None:
-        box.cred("alice", ".gemini/settings.json", json.dumps(settings))
-    out = _status(box)
-    assert "login gemini: " + expect in out
-    assert ("NO_BROWSER=true" in out) == recipe
-    if recipe:
-        assert 'sign in with "Login with Google"' in out
 
 
 def test_no_credential_content_ever_reaches_the_output_llr1117(tmp_path):
@@ -832,14 +810,14 @@ def _run_updater(tmp_path, *args):
 
 
 def test_updater_files_have_exactly_the_documented_keys_llr1120(tmp_path):
-    etc = _run_updater(tmp_path, "--gemini")
+    etc = _run_updater(tmp_path)
     claude = json.loads((etc / "claude-code" / "managed-settings.json").read_text(encoding="utf-8"))
-    gemini = json.loads((etc / "gemini-cli" / "settings.json").read_text(encoding="utf-8"))
     assert claude == {"env": {"DISABLE_AUTOUPDATER": "1"}}
-    assert gemini == {"general": {"enableAutoUpdate": False}}
+    # Gemini CLI's file went with that CLI (HomeHub WI-214).
+    assert sorted(p.name for p in etc.iterdir()) == ["claude-code"]
 
 
-def test_gemini_file_only_when_gemini_is_a_source_and_existing_keys_survive_llr1120(tmp_path):
+def test_no_gemini_file_and_existing_keys_survive_llr1120(tmp_path):
     etc = tmp_path / "etc"
     (etc / "claude-code").mkdir(parents=True)
     (etc / "claude-code" / "managed-settings.json").write_text(
@@ -854,12 +832,12 @@ def test_gemini_file_only_when_gemini_is_a_source_and_existing_keys_survive_llr1
 
 
 def test_setup_scripts_install_the_updater_files_llr1120(tmp_path):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,gemini"])
+    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2"])
     assert box.run(SETUP_USAGE).returncode == 0
     etc = tmp_path                       # dirname(dirname(units)) is the test dir
     assert json.loads((etc / "claude-code" / "managed-settings.json").read_text(encoding="utf-8")) \
         == {"env": {"DISABLE_AUTOUPDATER": "1"}}
-    assert (etc / "gemini-cli" / "settings.json").exists()
+    assert not (etc / "gemini-cli").exists()
 
 
 def test_every_shipped_unit_keeps_the_pinned_path_llr1120():
@@ -932,7 +910,8 @@ def test_real_provisioner_contract(tmp_path):
                           env=box.env(**seams), capture_output=True, text=True)
     shape = json.loads(done.stdout)
     assert shape["provisioning"] == "incomplete", shape       # claude is needed and not installed
-    assert set(shape["clis"]) >= {"claude", "codex", "opencode", "gemini", "node"}
+    assert set(shape["clis"]) >= {"claude", "codex", "opencode"}
+    assert "gemini" not in shape["clis"] and "node" not in shape["clis"]
     one = shape["clis"]["claude"]
     assert set(one) == {"installed", "identity", "version", "link_target", "activation_state", "pending_reason"}
     assert one["installed"] is False
@@ -1067,10 +1046,10 @@ def test_firstboot_keeps_going_when_the_usage_setup_exits_3_sr067():
 # ═══════════════════════════════════════════════════════════════════════════
 
 def test_existing_state_directories_of_another_account_are_left_alone_and_reported_llr1114(tmp_path):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude2,gemini", "AI_USAGE_USER_ACCOUNT=alice"],
+    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude2", "AI_USAGE_USER_ACCOUNT=alice"],
               accounts=["alice"])
     kept = {}
-    for rel in (".claude-2", ".gemini"):
+    for rel in (".claude-2",):
         d = box.home / "alice" / rel
         d.mkdir(parents=True)
         (d / "credential").write_text(CANARY, encoding="utf-8")
@@ -1088,14 +1067,13 @@ def test_existing_state_directories_of_another_account_are_left_alone_and_report
 
 
 def test_a_rerun_leaves_credentials_and_state_byte_identical_and_a_fresh_dir_is_created_llr1114(tmp_path):
-    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2,gemini", "AI_USAGE_USER_ACCOUNT=alice"])
+    box = Box(tmp_path, USAGE_ENV + ["AI_USAGE_SOURCES=claude,claude2", "AI_USAGE_USER_ACCOUNT=alice"])
     first = box.run(SETUP_USAGE)
     assert first.returncode == 0, first.stdout + first.stderr
     assert [c for c in box.calls if c.startswith("install -d -m 0700 -o alice -g alice")
-            and c.endswith("/.gemini")], "an ABSENT directory is created for the account"
+            and c.endswith("/.claude-2")], "an ABSENT directory is created for the account"
     files = {}
-    for rel, body in ((".claude/.credentials.json", CANARY), (".claude-2/.credentials.json", CANARY + "2"),
-                      (".gemini/oauth_creds.json", CANARY + "3"), (".gemini/settings.json", "{}")):
+    for rel, body in ((".claude/.credentials.json", CANARY), (".claude-2/.credentials.json", CANARY + "2")):
         files[box.cred("alice", rel, body)] = body.encode("utf-8")
     box.codex_home.mkdir(parents=True)
     codex = box.codex_home / "auth.json"
@@ -1125,20 +1103,14 @@ def test_both_setups_keep_the_other_keys_of_an_existing_updater_file_llr1120(tmp
 # Fix round 1 - the updater merge never destroys or broadens (MAJOR)
 # ═══════════════════════════════════════════════════════════════════════════
 
-@pytest.mark.parametrize("seed,gemini", [
-    ({"env": ["owner-setting"]}, False),
-    ({"env": "a string"}, False),
-    ({"general": ["x"]}, True),
-])
-def test_a_non_object_branch_is_left_untouched_with_a_warning_llr1120(tmp_path, seed, gemini):
+@pytest.mark.parametrize("seed", [{"env": ["owner-setting"]}, {"env": "a string"}])
+def test_a_non_object_branch_is_left_untouched_with_a_warning_llr1120(tmp_path, seed):
     etc = tmp_path / "etc"
-    name = "gemini-cli/settings.json" if gemini else "claude-code/managed-settings.json"
-    path = etc / name
+    path = etc / "claude-code/managed-settings.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(seed), encoding="utf-8")
     before = path.read_bytes()
-    args = ["--gemini"] if gemini else []
-    done = subprocess.run([_bash(tmp_path), UPDATER.as_posix()] + args,
+    done = subprocess.run([_bash(tmp_path), UPDATER.as_posix()],
                           env=dict(os.environ, AI_CLI_ETC_DIR=etc.as_posix()), capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     assert path.read_bytes() == before
@@ -1342,9 +1314,9 @@ def test_the_feeders_cycle_end_line_is_the_one_the_status_step_looks_for_llr1117
 # can never put the old timer beside an active new one
 # ═══════════════════════════════════════════════════════════════════════════
 
-def test_gemini_enable_failure_never_leaves_the_migration_half_recorded_sr067(tmp_path):
-    box = _legacy_box(tmp_path, "claude,gemini")
-    first = box.run(SETUP_USAGE, STUB_SYSTEMCTL_FAIL="enable --now homehub-gemini-refresh.timer")
+def test_a_later_enable_failure_never_leaves_the_migration_half_recorded_sr067(tmp_path):
+    box = _legacy_box(tmp_path, "claude,claude2")
+    first = box.run(SETUP_USAGE, STUB_SYSTEMCTL_FAIL="enable --now homehub-claude-refresh@claude2.timer")
     assert first.returncode == 1, first.stdout + first.stderr          # reported, not aborted
     assert _refreshers(box) == [NEW_TIMER]
     assert not (box.units / OLD_TIMER).exists(), "the migration was committed before the failing step"

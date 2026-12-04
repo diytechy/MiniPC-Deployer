@@ -15,7 +15,7 @@
 # ever renumbered, ids from the superseded numbering are NOT covered and
 # may be re-pointed by a mint — record those at the registry instead.
 #
-# basis: CMP=1 IF=93 LLR=1792 SN=57 SR=197 TC=2304
+# basis: CMP=1 IF=93 LLR=1863 SN=57 SR=209 TC=2392
 #
 ASSET = 0
 B = 0
@@ -24,7 +24,7 @@ DA = 0
 DP = 0
 EXT = 0
 IF = 93
-LLR = 1792
+LLR = 1863
 MOD = 0
 OI = 2
 PART = 0
@@ -32,8 +32,8 @@ PB = 0
 REL = 0
 REPO = 0
 SN = 57
-SR = 197
+SR = 209
 STK = 0
 SUR = 0
-TC = 2304
+TC = 2392
 WI = 0

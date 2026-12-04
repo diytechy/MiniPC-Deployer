@@ -29,3 +29,6 @@ ExecStart=/usr/local/sbin/homehub-library-guard --report --label library
 # A failing report must not put the unit in a permanent failed state that
 # masks later recoveries — the REPORT is the signal, not the exit code.
 SuccessExitStatus=0 1
+# The guard keeps its count of consecutive red checks across runs here
+# (/var/lib/homehub-library-guard/consecutive-red; SR-018, LLR-1862).
+StateDirectory=homehub-library-guard

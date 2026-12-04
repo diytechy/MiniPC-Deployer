@@ -91,11 +91,39 @@ autoinstall:
   # spare mini-PC's disk is a 128 GB SATA SSD (FPT310M8SSD128G, 2026-07-28
   # baseline), so it enumerates as sd* exactly like the USB stick being booted:
   # a path: match would be a coin flip on enumeration order.
+  #
+  # EXPLICIT PARTITIONS, NOT A LAYOUT (SR-209, HomeHub open-items A80,
+  # 2026-12-03). Partition 3 is the install-image partition: it holds the
+  # kiosk's own autoinstall ISO (kids-image install), and a GRUB entry boots
+  # that ISO to reinstall. The reinstall seed (/nocloud-reinstall/, generated
+  # from this one by vmtest/lib/kids_reinstall_seed.py) keeps this geometry,
+  # recreates partitions 1, 2 and 4, and PRESERVES partition 3, so the image
+  # survives the reinstall it drives. UEFI is assumed (grub_device on the ESP).
+  # The list items sit at four spaces so that `match:` stays at six and its
+  # selector at eight: the confirm seed, the sim pin and HomeHub's materialiser
+  # all edit that selector by its indentation.
   storage:
-    layout:
-      name: lvm
+    config:
+    - type: disk
+      id: disk0
       match:
         model: FPT310M8SSD128G
+      ptable: gpt
+      wipe: superblock-recursive
+      preserve: false
+      grub_device: false
+    - {type: partition, id: part-esp, device: disk0, number: 1, size: 1G, flag: boot, grub_device: true, preserve: false}
+    - {type: format, id: fmt-esp, volume: part-esp, fstype: fat32, preserve: false}
+    - {type: partition, id: part-boot, device: disk0, number: 2, size: 2G, preserve: false}
+    - {type: format, id: fmt-boot, volume: part-boot, fstype: ext4, preserve: false}
+    - {type: partition, id: part-image, device: disk0, number: 3, size: 8G, preserve: false}
+    - {type: format, id: fmt-image, volume: part-image, fstype: ext4, label: kids-image, preserve: false}
+    - {type: partition, id: part-root, device: disk0, number: 4, size: -1, preserve: false}
+    - {type: format, id: fmt-root, volume: part-root, fstype: ext4, preserve: false}
+    - {type: mount, id: mnt-root, device: fmt-root, path: /}
+    - {type: mount, id: mnt-boot, device: fmt-boot, path: /boot}
+    - {type: mount, id: mnt-esp, device: fmt-esp, path: /boot/efi}
+    - {type: mount, id: mnt-image, device: fmt-image, path: /var/lib/kids-image}
 
   # EMPTY, DELIBERATELY AND PERMANENTLY - see ../wall/user-data. ./packages.list
   # is the one list; late-command 3c installs it from the baked repo.
@@ -256,6 +284,13 @@ autoinstall:
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-kiosk.sh /target/usr/local/bin/kids-kiosk.sh
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-outputs.sh /target/usr/local/bin/kids-outputs.sh
     - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-app-loop.sh /target/usr/local/bin/kids-app-loop.sh
+    # SR-208/SR-209: the root-only halves of the hub's two update paths, run by
+    # kidsops through sudo (kids-push.sh on the hub side).
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-app-update.sh /target/usr/local/sbin/kids-app-update
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-image.sh /target/usr/local/sbin/kids-image
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-image-verify.py /target/usr/local/sbin/kids-image-verify
+    # WI-221 M2: the operator's pre-hand-over check (parent PIN, OtterTube's keys).
+    - install -m 0755 /target/opt/kids-kiosk/stack/autoinstall/kids/kids-status.sh /target/usr/local/sbin/kids-status
     - curtin in-target --target=/target -- systemctl enable kids-firstboot.service
 
     # ---- 5b. The kiosk account: the session's, and nothing else --------------
@@ -263,7 +298,7 @@ autoinstall:
     # audio need. Refuses to finish if it somehow landed in sudo or admin.
     - >-
       curtin in-target --target=/target -- bash -c 'set -e;
-      id kiosk >/dev/null 2>&1 || useradd -m -s /bin/bash -c "Kids kiosk session" kiosk;
+      id kiosk >/dev/null 2>&1 || useradd -m -s /usr/local/sbin/kids-kiosk-shell -c "Kids kiosk session" kiosk;
       usermod -aG video,input,render,audio kiosk;
       passwd -l kiosk >/dev/null;
       if id -nG kiosk | tr " " "\n" | grep -qxE "sudo|admin|adm|lxd"; then echo "kids: FATAL - kiosk is in a privileged group: $(id -nG kiosk)"; exit 1; fi;
@@ -279,7 +314,9 @@ autoinstall:
                  /opt/kids-kiosk/app/ottertube-desktop \
                  /etc/systemd/system/kids-firstboot.service /usr/local/sbin/kids-firstboot.sh \
                  /etc/kids-kiosk/sway.config \
-                 /usr/local/bin/kids-kiosk.sh /usr/local/bin/kids-outputs.sh /usr/local/bin/kids-app-loop.sh; do
+                 /usr/local/bin/kids-kiosk.sh /usr/local/bin/kids-outputs.sh /usr/local/bin/kids-app-loop.sh \
+                 /usr/local/sbin/kids-app-update /usr/local/sbin/kids-image /usr/local/sbin/kids-image-verify \
+                 /usr/bin/xorriso /usr/local/sbin/kids-status /var/lib/kids-image; do
           [ -e "$p" ] || missing="$missing $p"
         done
         if [ -n "$missing" ]; then

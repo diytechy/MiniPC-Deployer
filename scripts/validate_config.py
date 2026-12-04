@@ -323,7 +323,10 @@ def main():
 
     # 1. compose ${VAR} coverage
     keys = env_keys(env_example)
-    missing = sorted(compose_var_refs(compose) - keys)
+    # COMPOSE_PROJECT_NAME is compose's own variable (it defaults to the stack
+    # directory's name), not a knob: the external Actual volume is named after
+    # it (SR-099), and pinning it in the template would rename every volume.
+    missing = sorted(compose_var_refs(compose) - keys - {"COMPOSE_PROJECT_NAME"})
     check(
         not missing,
         "every ${{VAR}} in compose has an .env.example key ({} vars)".format(
@@ -500,7 +503,7 @@ def main():
     env_lines = env_example.splitlines()
     for knob in ("AI_CLI_PROVISION", "AI_CLI_PROVISION_RETRY_MINUTES",
                  "AI_USAGE_CLAUDE_CREDENTIALS", "AI_USAGE_CLAUDE2_CREDENTIALS",
-                 "AI_USAGE_GEMINI_CREDENTIALS", "AI_USAGE_OPENCODE_AUTH"):
+                 "AI_USAGE_OPENCODE_AUTH"):
         n = sum(1 for l in env_lines if re.match(r"{}=.+".format(knob), l))
         check(n == 1, ".env.example sets {} exactly once".format(knob),
               ".env.example sets {} {} times (want 1, with a value)".format(knob, n))

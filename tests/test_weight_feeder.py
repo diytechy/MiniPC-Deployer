@@ -2810,7 +2810,7 @@ class TestDefinitionsPathOverride:
         On systemd 255, `EnvironmentFile=` assignments are applied AFTER every
         `Environment=` assignment REGARDLESS OF ORDER. An
         `Environment=WEIGHT_DEFINITIONS_DIR=...` in this drop-in LOSES to the
-        unit's `EnvironmentFile=/opt/homehub/stack/.env`, even though drop-ins
+        unit's own `EnvironmentFile=` (then the whole stack .env), even though drop-ins
         are parsed later, and even with both lines in one file and the
         `Environment=` second (all four orders were run). Two
         `EnvironmentFile=` lines ARE applied in parse order with the last one
@@ -3596,7 +3596,11 @@ def test_the_tick_is_stamped_by_naglights_clock_and_cannot_be_back_dated_sr022()
             "reads it from the process environment, so a TZ anywhere else in "
             "the service block (labels, a comment) changes nothing; found %r"
             % (env.get("TZ"),))
-    tracker = compose[compose.index("\n  tracker:"):compose.index("\n  actual:")]
+    # The block runs to the next service key (it was `actual:` until Actual
+    # Budget was retired on 2026-12-01), found rather than named.
+    start = compose.index("\n  tracker:")
+    end = re.compile(r"\n  [a-z][a-z0-9-]*:\n").search(compose, start + 1).start()
+    tracker = compose[start:end]
     # Guard the slice itself: if the anchors ever stop naming the real service
     # block, everything below would pass or fail for the wrong reason.
     assert "image: naglight:" in tracker and "container_name: tracker" in tracker

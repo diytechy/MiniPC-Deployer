@@ -13,13 +13,20 @@ only thing allowed to decide *when* to call in here.
 
 Schema version: SCHEMA_VERSION below. Bump it, and add a migration note, on
 any incompatible field change.
+
+Migration notes:
+  v1 -> v2 (2026-12-03, LLR-1801): `cpufreq_mhz` held the kernel's raw kHz
+    values in version 1, despite its name; from version 2 it holds whole MHz,
+    and `units` says so ("cpufreq": "mhz"). A reader of a version 1 record (or
+    one with no `v`) reads values above 100,000 as kHz (the hub's
+    homehub-metrics.py summarise_panel does, LLR-1802).
 """
 
 from __future__ import annotations
 
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # CPU field order as they appear on the aggregate "cpu" line of /proc/stat.
 # Older kernels may omit the trailing guest/guest_nice fields.
@@ -326,7 +333,8 @@ def build_record(
         "mono_s": mono_s,
         "boot_id": boot_id,
         "session_id": session_id,
-        "units": {"deg_c": "celsius", "cpu_pct": "percent_0_100", "rss": "kilobytes"},
+        "units": {"deg_c": "celsius", "cpu_pct": "percent_0_100", "rss": "kilobytes",
+                  "cpufreq": "mhz"},
         "cpu_pct": cpu_pct,
         "sensors": sensors,
         "gpu": gpu,

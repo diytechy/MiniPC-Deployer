@@ -197,6 +197,25 @@ install -d -m 0700 -o "$SLEEP_USER_ACCOUNT" -g "$SLEEP_USER_ACCOUNT" "$SLEEP_STA
 
 emit_dropin "$DROPIN_DIR"
 
+# ONLY THIS UNIT'S KEYS (SR-198, HomeHub WI-188). The unit loads
+# /etc/homehub-env/homehub-sleep.env, not the stack .env, and systemd reads that file
+# before ExecStartPre runs, so it is rendered HERE, from the .env just checked,
+# before the unit can start.
+# The seam a test uses: with UNIT_DIR redirected (an unprivileged run), the
+# file goes beside the units under it, never into /etc.
+UNIT_ENV_DIR="${HOMEHUB_UNIT_ENV_DIR:-}"
+if [ -z "$UNIT_ENV_DIR" ]; then
+    if [ "$UNIT_DIR" = /etc/systemd/system ]; then UNIT_ENV_DIR=/etc/homehub-env; else UNIT_ENV_DIR="$UNIT_DIR/homehub-env"; fi
+fi
+if [ -f "$ENV_FILE" ]; then
+    python3 "$HERE/../unit-env/render-unit-env.py" --env-file "$ENV_FILE" --out-dir "$UNIT_ENV_DIR" --unit homehub-sleep \
+        || refuse "could not render $UNIT_ENV_DIR/homehub-sleep.env from $ENV_FILE"
+else
+    # No stack .env to render from (a knob-only run): the unit keeps whatever
+    # file it has, and without one its ConditionPathExists skips it.
+    say "no $ENV_FILE: $UNIT_ENV_DIR/homehub-sleep.env not rendered"
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     # The TIMER is enabled, never the service: enabling a oneshot service means

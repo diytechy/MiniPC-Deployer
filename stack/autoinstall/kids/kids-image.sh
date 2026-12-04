@@ -200,8 +200,8 @@ do_reflash() {
     verify_reinstall_iso "$IMAGE_DIR/$ISO_NAME"
     if [ -n "$ROOT" ]; then log "(test tree: would grub-reboot $ENTRY_ID and reboot)"; return 0; fi
     grub-reboot "$ENTRY_ID" || { log "FAILED: grub-reboot"; exit 1; }
-    log "the next boot reinstalls the kiosk from its image partition; rebooting"
-    systemctl reboot
+    log "GRUB armed for one-shot reinstall ($ENTRY_ID)"
+    systemctl reboot || { log "FAILED: systemctl reboot (GRUB remains armed for $ENTRY_ID on next boot)"; exit 1; }
 }
 
 [ "${1:-}" = "--lib" ] && return 0 2>/dev/null

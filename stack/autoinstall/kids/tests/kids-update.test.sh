@@ -400,13 +400,18 @@ STUB_RUNNING="0.9.0 0000000" bash "$PUSH" app --host kiosk.example.invalid --dir
 check "push: another build reported running is a failure" 1 "$?"
 bash "$PUSH" app --host -oProxyCommand=x --dir "$B1" >/dev/null 2>&1; check "push: a host that would be an ssh option is refused" 2 "$?"
 bash "$PUSH" reflash --host kiosk.example.invalid >/dev/null 2>&1; check "push: reflash without --yes is refused" 2 "$?"
-REFLASH_ARMED="kids-image: the next boot reinstalls the kiosk from its image partition; rebooting"
+REFLASH_ARMED="kids-image: GRUB armed for one-shot reinstall (kids-reinstall)"
+! grep -q 'rebooting' "$IMG" && ok "C6 kids-image.sh does not claim rebooting before systemctl reboot" || bad "C6 kids-image.sh still prints rebooting before reboot"
 STUB_REFLASH_RC=255 STUB_REFLASH_OUT="$REFLASH_ARMED" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
 check "push: reflash counts the dropped connection of the reboot as done once armed" 0 "$?"
 STUB_REFLASH_RC=255 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
 check "M6 push: SSH disconnect without armed confirmation is a failure" 1 "$?"
 STUB_REFLASH_RC=0 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
 check "M6 push: exit 0 without armed confirmation is a failure" 1 "$?"
+out=$(STUB_REFLASH_RC=1 STUB_REFLASH_OUT="$REFLASH_ARMED"$'\n'"kids-image: FAILED: systemctl reboot" bash "$PUSH" reflash --host kiosk.example.invalid --yes 2>&1); rc=$?
+check "C6 push: armed then reboot-failed exits non-zero" 1 "$rc"
+! grep -qi 'rebooting' <<< "$out" && grep -q 'reboot failed' <<< "$out" \
+    && ok "C6 push: armed then reboot-failed reports failure without claiming rebooting" || bad "C6 output: $out"
 STUB_REFLASH_RC=2 STUB_REFLASH_OUT="kids-image: REFUSED: no image" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
 check "M6 push: kiosk refusal preserves exit 2" 2 "$?"
 : > "$STUB_LOG"

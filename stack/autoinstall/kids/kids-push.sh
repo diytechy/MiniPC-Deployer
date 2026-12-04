@@ -88,8 +88,10 @@ case "$verb" in
         [ -n "$out" ] && printf '%s\n' "$out"
         armed=0
         grep -qxF "kids-image: GRUB armed for one-shot reinstall (kids-reinstall)" <<< "$out" && armed=1
-        if { [ "$rc" -eq 0 ] || [ "$rc" -eq 255 ]; } && [ "$armed" -eq 1 ]; then
+        if [ "$rc" -eq 0 ] && [ "$armed" -eq 1 ]; then
             log "the kiosk is armed and rebooting into its reinstall"
+        elif [ "$rc" -eq 255 ] && [ "$armed" -eq 1 ]; then
+            log "GRUB armed, reboot unconfirmed (SSH disconnected with exit 255; verify the kiosk rebooted)"
         elif [ "$rc" -eq 255 ]; then
             die "SSH disconnected before the kiosk confirmed GRUB was armed (kiosk may be unchanged)"
         elif [ "$rc" -eq 0 ]; then

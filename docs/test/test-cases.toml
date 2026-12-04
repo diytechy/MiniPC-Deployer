@@ -9585,7 +9585,7 @@ level = "Shell integration"
 method = "Run stack/autoinstall/kids/tests/kids-update.test.sh (TC-2382 section): kids-push.sh against stub ssh and scp that log and answer."
 tier = "Full"
 parameters = "verb={app;image;reflash}; reported={pushed build;another build}; host={name;option-like}; reflash-exit={0;255;1;2}; reflash-ack={armed;absent}"
-expected = """The manifest, .sig and tarball are copied to the remote temp folder, installed through sudo -n and the folder removed; another build reported running exits 1; an option-like host is refused; reflash needs --yes, kids-image emits an armed-only acknowledgement before rebooting, kids-push counts 255 as the reboot only when that armed line was printed, fails on exit 0 or 255 without it, fails without claiming rebooting when armed then reboot fails (exit 1), and preserves exit 2 on kiosk refusal; an image goes with its SHA-256."""
+expected = """The manifest, .sig and tarball are copied to the remote temp folder, installed through sudo -n and the folder removed; another build reported running exits 1; an option-like host is refused; reflash needs --yes, kids-image emits an armed-only acknowledgement before rebooting, kids-push confirms rebooting only on exit 0 with that armed line, reports 'GRUB armed, reboot unconfirmed' (without claiming rebooting) on exit 255 after that armed line, fails on exit 0 or 255 without it, fails without claiming rebooting when armed then reboot fails (exit 1), and preserves exit 2 on kiosk refusal; an image goes with its SHA-256."""
 automated = "Yes"
 status = "Drafted"
 

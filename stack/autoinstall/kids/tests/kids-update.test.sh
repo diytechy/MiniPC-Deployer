@@ -450,8 +450,13 @@ bash "$PUSH" app --host -oProxyCommand=x --dir "$B1" >/dev/null 2>&1; check "pus
 bash "$PUSH" reflash --host kiosk.example.invalid >/dev/null 2>&1; check "push: reflash without --yes is refused" 2 "$?"
 REFLASH_ARMED="kids-image: GRUB armed for one-shot reinstall (kids-reinstall)"
 ! grep -q 'rebooting' "$IMG" && ok "C6 kids-image.sh does not claim rebooting before systemctl reboot" || bad "C6 kids-image.sh still prints rebooting before reboot"
-STUB_REFLASH_RC=255 STUB_REFLASH_OUT="$REFLASH_ARMED" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
-check "push: reflash counts the dropped connection of the reboot as done once armed" 0 "$?"
+out=$(STUB_REFLASH_RC=0 STUB_REFLASH_OUT="$REFLASH_ARMED" bash "$PUSH" reflash --host kiosk.example.invalid --yes 2>&1); rc=$?
+check "C14 push: reflash exit 0 with armed ack succeeds" 0 "$rc"
+grep -q 'rebooting' <<< "$out" && ok "C14 push: exit 0 with armed ack confirms rebooting" || bad "C14 exit 0 output: $out"
+out=$(STUB_REFLASH_RC=255 STUB_REFLASH_OUT="$REFLASH_ARMED" bash "$PUSH" reflash --host kiosk.example.invalid --yes 2>&1); rc=$?
+check "push: reflash counts the dropped connection of the reboot as done once armed" 0 "$rc"
+grep -q 'GRUB armed, reboot unconfirmed' <<< "$out" && ! grep -qi 'rebooting' <<< "$out" \
+    && ok "C14 push: exit 255 after armed ack reports GRUB armed, reboot unconfirmed without claiming rebooting" || bad "C14 exit 255 output: $out"
 STUB_REFLASH_RC=255 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1
 check "M6 push: SSH disconnect without armed confirmation is a failure" 1 "$?"
 STUB_REFLASH_RC=0 STUB_REFLASH_OUT="" bash "$PUSH" reflash --host kiosk.example.invalid --yes >/dev/null 2>&1

@@ -196,11 +196,12 @@ def test_tc2391_notes_change_nothing_llr1863(tmp_path):
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,finance-auditor", "ntfy,finance-auditor,actual"),
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,actual", "ntfy,actual"),
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,sure,finance-auditor", "ntfy,finance-auditor,actual"),
+    ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "ntfy,*", "ntfy,actual"),
     ("FINANCE_SERVICE=actual\nSURE_ENABLED=false\n", "", "actual"),
-    ("FINANCE_SERVICE=sure\nSURE_ENABLED=true\n", "ntfy,actual,sure,finance-auditor", "ntfy,finance-auditor"),
-    ("FINANCE_SERVICE=none\nSURE_ENABLED=false\n", "ntfy,actual,sure,finance-auditor", "ntfy"),
-    ("SURE_ENABLED=true\n", "ntfy, actual, sure", "ntfy"),                    # unset: Actual & sure out of bulk up
-    ("FINANCE_SERVICE=both\n", "finance-auditor,actual,sure", "finance-auditor"),  # refused: actual & sure out
+    ("FINANCE_SERVICE=sure\nSURE_ENABLED=true\n", "ntfy,actual,sure,*,finance-auditor", "ntfy,finance-auditor"),
+    ("FINANCE_SERVICE=none\nSURE_ENABLED=false\n", "ntfy,actual,sure,*,finance-auditor", "ntfy"),
+    ("SURE_ENABLED=true\n", "ntfy, actual, sure, *", "ntfy"),                  # unset: Actual, sure & * out of bulk up
+    ("FINANCE_SERVICE=both\n", "finance-auditor,actual,sure,*", "finance-auditor"),  # refused: actual, sure & * out
 ])
 def test_tc2391_profiles_follow_the_choice_llr1863(tmp_path, env_text, profiles, expect):
     rc, out, _ = run(tmp_path, "profiles", env_text, profiles)
@@ -338,6 +339,7 @@ case "$1" in
                 IFS=, read -ra _up_p <<< "${COMPOSE_PROFILES:-}"
                 for _p in "${_up_p[@]}"; do
                     case "$_p" in
+                        '*') printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\nactual\n' >> "$RUNNING" ;;
                         sure) printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\n' >> "$RUNNING" ;;
                         actual) printf 'actual\n' >> "$RUNNING" ;;
                     esac
@@ -493,6 +495,26 @@ def test_tc2392_firstboot_transition_from_running_sure_to_none_stops_sure_llr186
         "",
         [],
     ),
+    (
+        "FINANCE_SERVICE=none\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,*\n",
+        "ntfy",
+        [],
+    ),
+    (
+        "FINANCE_SERVICE=actual\nSURE_ENABLED=false\nCOMPOSE_PROFILES=ntfy,*\n",
+        "ntfy,actual",
+        ["actual"],
+    ),
+    (
+        "FINANCE_SERVICE=sure\nSURE_ENABLED=true\nCOMPOSE_PROFILES=ntfy,*\n",
+        "ntfy",
+        [],
+    ),
+    (
+        "FINANCE_SERVICE=both\nSURE_ENABLED=true\nCOMPOSE_PROFILES=*\n",
+        "",
+        [],
+    ),
 ])
 def test_tc2392_bulk_compose_up_never_starts_sure_from_legacy_profile_llr1863(
         tmp_path, env_text, expect_profiles, expect_running):
@@ -542,6 +564,7 @@ case "$1" in
                 IFS=, read -ra _up_p <<< "${COMPOSE_PROFILES:-}"
                 for _p in "${_up_p[@]}"; do
                     case "$_p" in
+                        '*') printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\nactual\n' >> "$RUNNING" ;;
                         sure) printf 'sure-postgres\nsure-redis\nsure-web\nsure-worker\n' >> "$RUNNING" ;;
                         actual) printf 'actual\n' >> "$RUNNING" ;;
                     esac

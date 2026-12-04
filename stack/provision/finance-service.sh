@@ -122,6 +122,9 @@ case "$cmd" in
         for p in "${_ps[@]}"; do
             case "$p" in
                 '') continue ;;
+                '*')
+                    echo "note: removed '*' from COMPOSE_PROFILES: wildcard activates both ledgers (including Sure); list explicit profiles instead" >&2
+                    continue ;;
                 actual)
                     [ "$CHOICE" = actual ] || echo "note: removed 'actual' from COMPOSE_PROFILES: FINANCE_SERVICE decides whether Actual runs" >&2
                     continue ;;

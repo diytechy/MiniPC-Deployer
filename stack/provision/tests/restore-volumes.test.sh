@@ -479,6 +479,27 @@ if [ "$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null)" = "liv
 else
     fail "R15b existing non-empty external volume was not protected: $(logline actual)"
 fi
+# C5: competing bare or differently-labelled project volumes must NEVER hijack
+# the built-in Actual row when customproj_actual_data is absent.
+rm -rf "$VOLROOT/customproj_actual_data" "$VOLROOT/stack_actual_data" "$VOLROOT/otherproj_actual_data" "$VOLROOT/actual_data" \
+       "$VOLROOT/.direct-log" "$VOLROOT/.compose-log"
+mkdir -p "$VOLROOT/stack_actual_data" "$VOLROOT/otherproj_actual_data" "$VOLROOT/actual_data"
+printf 'actual_data:otherproj\n' >"$VOLROOT/.direct-log"
+: >"$TMP/result.log"
+MOCK_VOLROOT="$VOLROOT" PATH="$MOCKBIN:$PATH" STACK_DIR="$stack_actual" \
+    RESTORE_SH="$STACK/backup/restore.sh" COMMON_SH="$STACK/backup/common.sh" \
+    HOMEHUB_RESTORE_FAILDIR="$FAILDIR" MOUNTPOINT_CMD=true MEDIA_ARR_DIR="$media_dir" \
+    bash "$SUT" "$DRIVE" "$TMP/result.log" 'actual:actual_data:actual' >"$TMP/sut.out" 2>&1
+if [ "$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null)" = "budget-db" ] \
+   && grep -qx 'actual_data:customproj' "$VOLROOT/.direct-log" 2>/dev/null \
+   && [ ! -e "$VOLROOT/stack_actual_data/budget.sqlite" ] \
+   && [ ! -e "$VOLROOT/otherproj_actual_data/budget.sqlite" ] \
+   && [ ! -e "$VOLROOT/actual_data/budget.sqlite" ]; then
+    pass "R15b C5 competing volumes do not hijack restore; customproj_actual_data is created and restored"
+else
+    fail "R15b C5 competing volume hijacked Actual restore: log=$(logline actual) custom=$(cat "$VOLROOT/customproj_actual_data/budget.sqlite" 2>/dev/null) other=$(cat "$VOLROOT/otherproj_actual_data/budget.sqlite" 2>/dev/null) bare=$(cat "$VOLROOT/actual_data/budget.sqlite" 2>/dev/null)"
+fi
+rm -rf "$VOLROOT/otherproj_actual_data" "$VOLROOT/actual_data"
 
 # Re-run legacy default so R16–R18 check the log from the full default pass cleanly.
 rm -rf "$VOLROOT"/stack_* "$VOLROOT"/customproj_* "$VOLROOT/.direct-log" "$VOLROOT/.compose-log" "$VOLROOT/.profile-log"

@@ -254,14 +254,6 @@ for entry in $TABLE; do
     # on every fresh install, silently, forever. That is the C22 shape exactly,
     # and it is the finding this whole file exists to not repeat.
     # (Adversarial review, 2026-08-29.)
-    lookup_vol="$vol"
-    if [ "$svc" = actual ]; then
-        lookup_vol="$(bash "$HERE/finance-service.sh" volume-name --env "$STACK_DIR/.env" --stack-dir "$STACK_DIR")"
-    fi
-    if vol_exists "$lookup_vol" || { [ "$lookup_vol" != "$vol" ] && vol_exists "$vol"; }; then pre_existed=1; else pre_existed=0; fi
-
-    # `create` normally gives the volume its Compose name and labels. The
-    # MediaArr fallback applies those directly if the data bind is unavailable.
     #
     # ONLY A MISSING VOLUME GOES THROUGH COMPOSE. This step runs on every
     # firstboot once the drive holds an archive, so on every deploy_stack
@@ -271,12 +263,23 @@ for entry in $TABLE; do
     # RustDesk listener) then stays down under a unit that still reads active.
     # A volume that already exists needs nothing from compose; the checks
     # below only need its mountpoint.
-    if [ "$pre_existed" = 0 ] && ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
-        printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
-        continue
-    fi
-    vmp="$(volume_mountpoint "$lookup_vol")" || vmp=""
-    if [ -z "$vmp" ] && [ "$lookup_vol" != "$vol" ]; then
+    if [ "$svc" = actual ] && [ "$vol" = actual_data ]; then
+        # actual_data is external (`${COMPOSE_PROJECT_NAME}_actual_data`): use
+        # the resolved external name exclusively so a bare or competing-project
+        # volume can never hijack the restore.
+        actual_vol="$(bash "$HERE/finance-service.sh" volume-name --env "$STACK_DIR/.env" --stack-dir "$STACK_DIR")"
+        if docker volume inspect "$actual_vol" >/dev/null 2>&1; then pre_existed=1; else pre_existed=0; fi
+        if [ "$pre_existed" = 0 ] && ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
+            printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
+            continue
+        fi
+        vmp="$(docker volume inspect -f '{{ .Mountpoint }}' "$actual_vol" 2>/dev/null)" || vmp=""
+    else
+        if vol_exists "$vol"; then pre_existed=1; else pre_existed=0; fi
+        if [ "$pre_existed" = 0 ] && ! compose_create_restore_target "$svc" "$vol" >/dev/null 2>&1; then
+            printf 'skip %s compose could not create volume %s for service %s\n' "$set_name" "$vol" "$svc" >>"$LOG"
+            continue
+        fi
         vmp="$(volume_mountpoint "$vol")" || vmp=""
     fi
     if [ -z "$vmp" ] || [ ! -d "$vmp" ]; then

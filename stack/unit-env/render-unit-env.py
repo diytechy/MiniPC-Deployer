@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import errno
 import hashlib
 import os
 import re
@@ -150,13 +151,21 @@ def make_private_dir(path: Path) -> None:
             os.chown(str(path), 0, 0)
 
 
+def _is_win_lock_contention(exc: OSError) -> bool:
+    """True only for Windows msvcrt.locking contention errors, never permanent failures."""
+    if getattr(exc, "winerror", None) in (32, 33):
+        return True
+    return exc.errno in (errno.EACCES, errno.EDEADLK)
+
+
 @contextmanager
 def render_lock(out_dir: Path):
     """Serialize renders targeting `out_dir` across the read and publish steps.
 
     On POSIX, locks `out_dir`'s own directory fd via flock(2) so no extra lock
     file is left inside `out_dir` or `/etc`. On Windows (unit tests), locks a
-    per-directory file in the system temp directory via msvcrt.locking."""
+    per-directory file in the system temp directory via msvcrt.locking, retrying
+    only lock contention and surfacing any other OSError."""
     make_private_dir(out_dir)
     if os.name == "posix":
         import fcntl
@@ -172,23 +181,28 @@ def render_lock(out_dir: Path):
     else:
         import msvcrt
         tag = hashlib.sha256(str(out_dir.resolve()).encode("utf-8")).hexdigest()[:16]
-        lock_path = Path(tempfile.gettempdir()) / ("homehub-unit-env-%s.lock" % tag)
-        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        lock_path = os.path.join(tempfile.gettempdir(), "homehub-unit-env-%s.lock" % tag)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        locked = False
         try:
             while True:
                 try:
                     os.lseek(fd, 0, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    locked = True
                     break
-                except OSError:
+                except OSError as exc:
+                    if not _is_win_lock_contention(exc):
+                        raise
                     time.sleep(0.02)
             yield
         finally:
-            try:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            except OSError:
-                pass
+            if locked:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
             os.close(fd)
 
 

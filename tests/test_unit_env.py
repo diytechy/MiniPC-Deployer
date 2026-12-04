@@ -315,6 +315,87 @@ def test_tc2318_concurrent_renders_serialize_across_read_and_publish_llr1804(tmp
     assert [p.name for p in out.iterdir()] == ["homehub-sleep.env"]
 
 
+def test_tc2318_windows_lock_retries_only_contention_and_surfaces_other_errors_llr1804(tmp_path, monkeypatch):
+    """C7: Windows lock loop retries only lock contention and surfaces permanent OSError immediately."""
+    import errno
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location("render_unit_env_win", RENDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out = tmp_path / "out"
+    calls = []
+    fake_msvcrt = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0)
+
+    def contention_then_ok(fd, mode, nbytes):
+        calls.append(mode)
+        if mode == fake_msvcrt.LK_NBLCK and len(calls) == 1:
+            raise OSError(errno.EACCES, "locked")
+
+    fake_msvcrt.locking = contention_then_ok
+    monkeypatch.setattr(mod.os, "name", "nt")
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    with mod.render_lock(out):
+        pass
+    assert calls == [fake_msvcrt.LK_NBLCK, fake_msvcrt.LK_NBLCK, fake_msvcrt.LK_UNLCK]
+
+    # Permanent OSError (EBADF) must surface immediately on the first attempt, never hang.
+    perm_calls = []
+
+    def permanent_fail(fd, mode, nbytes):
+        perm_calls.append(mode)
+        if len(perm_calls) > 2:
+            raise RuntimeError("infinite retry loop on non-contention OSError")
+        raise OSError(errno.EBADF, "bad file descriptor")
+
+    fake_msvcrt.locking = permanent_fail
+    with pytest.raises(OSError) as excinfo:
+        with mod.render_lock(out):
+            pass
+    assert excinfo.value.errno == errno.EBADF
+    assert perm_calls == [fake_msvcrt.LK_NBLCK]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows msvcrt cross-process lock test")
+def test_tc2318_windows_real_cross_process_lock_contention_llr1804(tmp_path):
+    """C7: real cross-process Windows msvcrt lock blocks renderer across read and publish."""
+    import hashlib
+    import msvcrt
+    import tempfile
+    import time
+
+    envf = tmp_path / "stack.env"
+    envf.write_bytes(b"SLEEP_ENABLED=v1\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    tag = hashlib.sha256(str(out.resolve()).encode("utf-8")).hexdigest()[:16]
+    lock_path = Path(tempfile.gettempdir()) / ("homehub-unit-env-%s.lock" % tag)
+    fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        proc = subprocess.Popen(
+            [sys.executable, str(RENDER), "--env-file", str(envf),
+             "--out-dir", str(out), "--unit", "homehub-sleep"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(0.25)
+        assert proc.poll() is None, "Windows renderer did not block on held msvcrt lock"
+        envf.write_bytes(b"SLEEP_ENABLED=v2\n")
+    finally:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)
+
+    _, stderr = proc.communicate(timeout=15)
+    assert proc.returncode == 0, stderr
+    rendered = (out / "homehub-sleep.env").read_text(encoding="utf-8")
+    assert "SLEEP_ENABLED=v2\n" in rendered and "v1" not in rendered
+
+
 # -- TC-2319: an AI tool sees none of the service's own environment ------------
 
 @pytest.mark.skipif(os.name != "posix", reason="the service runs on Linux")
